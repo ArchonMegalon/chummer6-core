@@ -1423,7 +1423,8 @@ public sealed partial class FileWorkspaceStore :
         bool reuseCurrentCaptureForRead = false,
         PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? currentRead = null,
         CancellationToken cancellation = default,
-        OrdinaryRosterRecordRead? ordinaryRosterRead = null)
+        OrdinaryRosterRecordRead? ordinaryRosterRead = null,
+        bool checkpointRead = false)
     {
         using var openTiming = StartupActivities8910.StartActivity("workspace-open");
         delegatedEditLedger = [];
@@ -1515,7 +1516,7 @@ public sealed partial class FileWorkspaceStore :
         // until an authorized private-byte copy protocol exists. Legacy paths keep working.
         // Current calculations must enter WithCurrentRuleEnvironment with retained sources.
         // Custody alone never authorizes normal reads or computations.
-        if (!privateClosureRead && (record.RetainedRuleSources?.PrivateClosureBinding is not null
+        if (!privateClosureRead && !checkpointRead && (record.RetainedRuleSources?.PrivateClosureBinding is not null
             || record.RetainedRuleSources?.CurrentEnvironment is not null)) return UnavailableRead();
         if ((continuationRead || localAdoptionRead || privateClosureRead)
             && record.AuxiliaryState?.Sr6CareerAttributeReceipts is not null)

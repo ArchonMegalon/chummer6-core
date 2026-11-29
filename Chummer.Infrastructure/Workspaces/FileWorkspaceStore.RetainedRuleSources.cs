@@ -812,7 +812,9 @@ public sealed partial class FileWorkspaceStore
     private WorkspaceStoreReadResult ReadWorkspaceForCheckpointUnderLease(OwnerScope owner, CharacterWorkspaceId id,
         string path, out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger)
     {
-        var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, privateClosureRead: true);
+        // A local checkpoint preserves SR6 receipts; continuation/private-copy reads
+        // deliberately reject them because they cannot transfer replay authority.
+        var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, checkpointRead: true);
         if (read.Success && ReadPrivateRecord(path).RetainedRuleSources?.PrivateClosureBinding is not null)
             return UnavailableRead();
         return read;

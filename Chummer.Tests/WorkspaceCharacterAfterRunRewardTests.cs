@@ -217,7 +217,16 @@ public sealed class WorkspaceCharacterAfterRunRewardTests
             : Command(new WorkspaceCharacterAfterRunRewardService(fixture.Store));
         Assert.AreEqual(atomic ? CharacterAfterRunRewardOutcome.Applied : CharacterAfterRunRewardOutcome.Unavailable,
             service.Commit(command).Outcome);
-        Assert.AreEqual(atomic ? 38 : 30, service.Read(WorkspaceId).Snapshot!.AvailableKarma);
+        var read = service.Read(WorkspaceId);
+        if (headless && !atomic)
+        {
+            Assert.AreEqual(CharacterAfterRunRewardOutcome.Unavailable, read.Outcome);
+            Assert.AreEqual("reward_current_authority_unavailable", read.Error);
+            Assert.IsNull(read.Snapshot);
+            Assert.AreEqual(30, new WorkspaceCharacterAfterRunRewardService(store).Read(WorkspaceId).Snapshot!.AvailableKarma);
+        }
+        else
+            Assert.AreEqual(atomic ? 38 : 30, read.Snapshot!.AvailableKarma);
         Assert.AreEqual(atomic ? 2L : 1L, store.Get(WorkspaceId).Value!.ContentRevision);
     }
 

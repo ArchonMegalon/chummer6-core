@@ -316,7 +316,9 @@ public sealed class Sr6CareerAttributeAdvancementTests
                 break;
             case "checkpoint":
                 Assert.IsTrue(f.Store.ReplaceWorkspaceDocument(f.Id, saved.ContentRevision, saved.Document).Success);
-                Assert.IsTrue(f.Store.SaveCheckpoint(f.Id, f.Read().ContentRevision).Success);
+                var checkpoint = f.Store.SaveCheckpoint(f.Id, f.Read().ContentRevision);
+                Assert.IsTrue(checkpoint.Success, checkpoint.Error);
+                Assert.AreEqual(f.Read().ContentRevision, f.Read().SavedRevision);
                 break;
             case "replace-checkpoint":
                 Assert.IsTrue(f.Store.ReplaceWorkspaceDocumentAndCheckpoint(f.Id, saved.ContentRevision, saved.Document).Success);
@@ -385,8 +387,12 @@ public sealed class Sr6CareerAttributeAdvancementTests
         var dispositionType = typeof(FileWorkspaceStore).GetNestedType("WorkspaceWriteDisposition", flags)!;
         var writer = typeof(FileWorkspaceStore).GetMethod("WriteRecordAtomically", flags | System.Reflection.BindingFlags.Instance)!;
         var record = JsonSerializer.Deserialize(candidate.ToJsonString(), recordType)!;
-        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => writer.Invoke(f.Store,
-            [f.RecordPath, record, Enum.Parse(dispositionType, "ReplaceExisting"), null, null]));
+        // Reflection requires the complete parameter list, including optional admissions.
+        var arguments = Enumerable.Repeat<object?>(Type.Missing, writer.GetParameters().Length).ToArray();
+        arguments[0] = f.RecordPath;
+        arguments[1] = record;
+        arguments[2] = Enum.Parse(dispositionType, "ReplaceExisting");
+        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => writer.Invoke(f.Store, arguments));
         Assert.IsInstanceOfType<IOException>(error.InnerException);
         Assert.AreEqual("SR6 advancement history cannot be removed or rewritten.", error.InnerException!.Message);
         CollectionAssert.AreEqual(before, File.ReadAllBytes(f.RecordPath));

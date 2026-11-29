@@ -3872,7 +3872,9 @@ public sealed class CharacterCreationBootstrapServiceTests
         var quote = CharacterCreationKarmaAttributesRules.Evaluate(human,
             talents.Options.Single(item => item.OptionId == talent), attributePolicy, attributes ?? []);
         Assert.IsNotNull(quote);
-        return CharacterCreationKarmaSkillsRules.Evaluate(catalog, policy, talents, human, talent, quote, karma, selection);
+        Assert.IsTrue(context.TryResolveCreationKarmaGrantSources(human.OptionId, talent, out var racial, out var purchasedTalent));
+        return CharacterCreationKarmaSkillsRules.Evaluate(catalog, policy, talents, human, talent, quote, karma, selection,
+            nativeSources: new(racial, purchasedTalent));
     }
 
     [TestMethod]
@@ -5051,6 +5053,35 @@ public sealed class CharacterCreationBootstrapServiceTests
         CollectionAssert.Contains(service.Confirm(request).Blockers.ToArray(), CharacterCreationKarmaMetatypeBlockers.IdempotencyConflict);
         var next = service.Preview(state.Binding, "a53d885d-a4a4-443d-b6a6-b0a55b0a96c7", talentId, allocations, skills).Value!;
         Assert.IsNotNull(service.Confirm(new(next.Binding, next.Metatype.OptionId, next.QuoteDigest, Guid.NewGuid(), true, talentId, allocations, skills)).Value);
+    }
+
+    [TestMethod]
+    public void Karma_continuation_grant_sources_are_frozen_scoped_and_recaptured()
+    {
+        using var fixture = new KarmaDiskFixture(includeSkills: true);
+        var skills = GroupAndKnowledge(KarmaSkillsSources(fixture).Catalog);
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Request(ElfId, MagicianId, [], skills)).Value);
+        var workspace = fixture.Store.Get(fixture.Id).Value!;
+        var context = fixture.Resolver.TryCreateContext(workspace.Document.Content)!;
+        var modules = new XmlLifeModulesCatalogService(Path.Combine(FindCoreRoot(), "Chummer", "data", "lifemodules.xml"));
+        Assert.IsTrue(WorkspaceContinuationSourceCapture.TryCapture(context, workspace.Document.Content, modules,
+            out var capture, workspace: workspace, resolver: fixture.Resolver));
+        var frozen = capture!.CreateResolver().TryCreateContext(workspace.Document.Content)!;
+        Assert.IsTrue(frozen.TryResolveCreationKarmaGrantSources(ElfId, MagicianId, out var racial, out var talent));
+        Assert.IsNotEmpty(racial);
+        Assert.IsNotNull(talent);
+        string original = JsonSerializer.Serialize(new CharacterCreationNativeSkillCostSources(racial, talent));
+        Assert.IsFalse(frozen.TryResolveCreationKarmaGrantSources(HumanId, MagicianId, out _, out _));
+        Assert.IsFalse(frozen.TryResolveCreationKarmaGrantSources(ElfId, "mundane", out _, out _));
+        // A caller cannot mutate the capture through a previously returned DTO.
+        ((IList<CharacterCreationTalentQualitySource>)racial)[0] = racial[0] with { Name = "changed copy" };
+        fixture.EditQuality(MagicianId, row => row.SetElementValue("karma", 99));
+        Assert.IsTrue(frozen.TryResolveCreationKarmaGrantSources(ElfId, MagicianId, out racial, out talent));
+        Assert.AreEqual(original, JsonSerializer.Serialize(new CharacterCreationNativeSkillCostSources(racial, talent)));
+        var fresh = fixture.Resolver.TryCreateContext(workspace.Document.Content)!;
+        Assert.IsTrue(WorkspaceContinuationSourceCapture.TryCapture(fresh, workspace.Document.Content, modules,
+            out var changed, workspace: workspace, resolver: fixture.Resolver));
+        Assert.AreNotEqual(capture.Digest, changed!.Digest);
     }
 
     [TestMethod]
