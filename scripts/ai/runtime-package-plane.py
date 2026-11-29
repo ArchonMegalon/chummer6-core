@@ -835,6 +835,36 @@ def _property_values(root: ET.Element, name: str) -> list[str]:
     ]
 
 
+def _matches_source_blob(repo_root: Path, member: str) -> bool:
+    # Some legacy blobs contain CRLF despite text/eol attributes. Git's clean
+    # conversion can report these unchanged checkout bytes as modified. Admit
+    # only the exact raw source blob and Git executable mode, never normalized
+    # text, symlinks, missing files, or a content/permission exception by path.
+    try:
+        mode = (repo_root / member).lstat().st_mode
+    except OSError:
+        return False
+    if not stat.S_ISREG(mode):
+        return False
+    entry = _run(("git", "--literal-pathspecs", "ls-tree", SOURCE_COMMIT, "--", member), cwd=repo_root)
+    metadata = entry.split("\t", 1)[0].split()
+    expected_mode = "100755" if mode & stat.S_IXUSR else "100644"
+    if len(metadata) != 3 or metadata[:2] != [expected_mode, "blob"]:
+        return False
+    return _run(("git", "hash-object", "--no-filters", "--", member), cwd=repo_root) == metadata[2]
+
+
+def _recipe_changes(repo_root: Path) -> set[str]:
+    changed = _run(("git", "diff", "--name-only", SOURCE_COMMIT), cwd=repo_root).splitlines()
+    # Check committed topology independently: restoring an unauthorized HEAD
+    # change in the worktree must not turn that commit into an admitted recipe.
+    committed = _run(("git", "diff", "--name-only", SOURCE_COMMIT, "HEAD"), cwd=repo_root).splitlines()
+    return (set(committed) - set(ALLOWED_RECIPE_DELTA)) | {
+        member for member in changed
+        if member in ALLOWED_RECIPE_DELTA or not _matches_source_blob(repo_root, member)
+    }
+
+
 def validate_repository(repo_root: Path, lock: dict[str, Any]) -> None:
     validate_lock_payload(lock)
     if _run(("git", "cat-file", "-t", SOURCE_COMMIT), cwd=repo_root) != "commit":
@@ -855,10 +885,7 @@ def validate_repository(repo_root: Path, lock: dict[str, Any]) -> None:
                    *PRIVATE_WORKSPACE_RUNTIME_AUTHORITY_PATHS):
         _run(("git", "cat-file", "-e", f"{SOURCE_COMMIT}:{member}"), cwd=repo_root)
 
-    changed = _run(
-        ("git", "diff", "--name-only", SOURCE_COMMIT),
-        cwd=repo_root,
-    ).splitlines()
+    changed = _recipe_changes(repo_root)
     untracked = _run(
         (
             "git",

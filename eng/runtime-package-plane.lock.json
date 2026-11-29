@@ -60,7 +60,7 @@
     },
     {
       "path": "scripts/ai/runtime-package-plane.py",
-      "sha256": "24685b4325594bd2445d874f9b6b0cc9e7ce566cc2b1d7622c861e68dff759ed"
+      "sha256": "6df254c8c577fd16cb86e5ff07023a29168005f96a64992d628789e142522a07"
     },
     {
       "path": "scripts/ai/verify-no-siblings-package-plane.sh",

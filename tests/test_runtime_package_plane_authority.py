@@ -669,7 +669,10 @@ class RuntimePackageLockTests(unittest.TestCase):
                        *runtime.WORKSPACE_RULE_QUESTION_AUTHORITY_PATHS,
                        *runtime.PRIVATE_WORKSPACE_RUNTIME_AUTHORITY_PATHS):
             def semantic_drift(command, *, cwd):
-                if tuple(command) == ("git", "diff", "--name-only", runtime.SOURCE_COMMIT):
+                # This fixture represents a changed committed source member,
+                # not Git reporting clean conversion of identical raw bytes.
+                if tuple(command) in (("git", "diff", "--name-only", runtime.SOURCE_COMMIT),
+                                      ("git", "diff", "--name-only", runtime.SOURCE_COMMIT, "HEAD")):
                     return "\n".join((*runtime.ALLOWED_RECIPE_DELTA, member))
                 return real_run(command, cwd=cwd)
 
@@ -688,7 +691,10 @@ class RuntimePackageLockTests(unittest.TestCase):
                          "Chummer.Application/packages.lock.json",
                          "Chummer.Contracts/packages.lock.json"):
             def altered_delta(command, *, cwd):
-                if tuple(command) == ("git", "diff", "--name-only", runtime.SOURCE_COMMIT):
+                # Keep committed and live recipe mutations aligned. Real Git
+                # checkout-only false positives are covered separately below.
+                if tuple(command) in (("git", "diff", "--name-only", runtime.SOURCE_COMMIT),
+                                      ("git", "diff", "--name-only", runtime.SOURCE_COMMIT, "HEAD")):
                     files = list(runtime.ALLOWED_RECIPE_DELTA)
                     if mutation == "missing":
                         files.pop()
@@ -2189,6 +2195,137 @@ printf 'continued\\n' >>"$marker"
         self.assertGreater(final_validate, 0)
         self.assertGreater(receipt, final_validate)
         self.assertGreater(export, receipt)
+
+
+class RuntimeRecipeCheckoutTests(unittest.TestCase):
+    """Exercise real Git blobs, filters and parent trees without a package build."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.repo = Path(temporary.name)
+        self.git("init", "--quiet")
+        self.git("config", "user.name", "Recipe checkout test")
+        self.git("config", "user.email", "recipe-test@example.invalid")
+        self.git("config", "core.autocrlf", "false")
+        self.legacy = "Classic Forms/Legacy.resx"
+        self.original = b"<root>\r\n  <value>reviewed</value>\r\n</root>\r\n"
+        files = {
+            ".gitattributes": b"*.resx text eol=crlf\n*.props text eol=crlf\n*.cs text eol=crlf\n",
+            self.legacy: self.original,
+            "Directory.Build.props": b"<Project>\r\n</Project>\r\n",
+            "runtime.cs": b"// reviewed runtime\n",
+            **{p: b"source\n" for p in runtime.ALLOWED_RECIPE_DELTA},
+        }
+        for member, content in files.items():
+            self.write(member, content)
+            self.stage_raw(member)
+        self.source = self.commit()
+        source_patch = mock.patch.object(runtime, "SOURCE_COMMIT", self.source)
+        source_patch.start()
+        self.addCleanup(source_patch.stop)
+        for member in runtime.ALLOWED_RECIPE_DELTA:
+            self.write(member, b"recipe\n")
+            self.stage_raw(member)
+        self.recipe = self.commit(self.source)
+        # A normal LF blob checked out with CRLF is still governed by Git's
+        # existing conversion rules; the new exception is raw-blob equality.
+        self.write("runtime.cs", b"// reviewed runtime\r\n")
+
+    def git(self, *args: str, data: bytes | None = None) -> str:
+        result = subprocess.run(("git", *args), cwd=self.repo, input=data,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        return result.stdout.decode().strip()
+
+    def write(self, member: str, content: bytes) -> None:
+        path = self.repo / member
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    def stage_raw(self, member: str) -> None:
+        # Deliberately preserve the legacy CRLF blob instead of normalizing it
+        # through git add. This is the actual CI failure's repository condition.
+        blob = self.git("hash-object", "-w", "--stdin", data=(self.repo / member).read_bytes())
+        self.git("update-index", "--add", "--cacheinfo", "100644", blob, member)
+
+    def commit(self, *parents: str) -> str:
+        args = ["commit-tree", self.git("write-tree")]
+        for parent in parents:
+            args.extend(("-p", parent))
+        commit = self.git(*args, data=b"recipe checkout fixture\n")
+        self.git("update-ref", "HEAD", commit)
+        return commit
+
+    def test_legacy_crlf_blobs_pass_without_normalizing_bytes(self) -> None:
+        self.assertIn(self.legacy, self.git("diff", "--name-only", self.source).splitlines())
+        self.assertTrue(runtime._matches_source_blob(self.repo, self.legacy))
+        self.assertEqual(set(runtime.ALLOWED_RECIPE_DELTA), runtime._recipe_changes(self.repo))
+        self.assertEqual(self.original, (self.repo / self.legacy).read_bytes())
+
+    def test_synthetic_merge_preserves_both_real_parents_and_recipe_delta(self) -> None:
+        merge = self.commit(self.source, self.recipe)
+        self.assertEqual(f"{self.source} {self.recipe}", self.git("show", "-s", "--format=%P", merge))
+        self.assertEqual(set(runtime.ALLOWED_RECIPE_DELTA), runtime._recipe_changes(self.repo))
+
+    def test_legacy_resource_content_edit_is_not_ignored(self) -> None:
+        self.write(self.legacy, self.original.replace(b"reviewed", b"changed"))
+        self.assertIn(self.legacy, runtime._recipe_changes(self.repo))
+
+    def test_build_property_edit_is_not_ignored(self) -> None:
+        self.write("Directory.Build.props", b"<Project>changed</Project>\r\n")
+        self.assertIn("Directory.Build.props", runtime._recipe_changes(self.repo))
+
+    def test_line_ending_only_drift_is_not_a_raw_blob_match(self) -> None:
+        self.write(self.legacy, self.original.replace(b"\r\n", b"\n"))
+        self.assertFalse(runtime._matches_source_blob(self.repo, self.legacy))
+        self.assertIn(self.legacy, runtime._recipe_changes(self.repo))
+
+    def test_executable_mode_drift_is_not_ignored(self) -> None:
+        (self.repo / self.legacy).chmod(0o755)
+        self.assertFalse(runtime._matches_source_blob(self.repo, self.legacy))
+        self.assertIn(self.legacy, runtime._recipe_changes(self.repo))
+
+    def test_symlink_to_exact_bytes_is_not_ignored(self) -> None:
+        self.write("target", self.original)
+        (self.repo / self.legacy).unlink()
+        (self.repo / self.legacy).symlink_to(self.repo / "target")
+        self.assertFalse(runtime._matches_source_blob(self.repo, self.legacy))
+        self.assertIn(self.legacy, runtime._recipe_changes(self.repo))
+
+    def test_missing_legacy_resource_is_not_ignored(self) -> None:
+        (self.repo / self.legacy).unlink()
+        self.assertIn(self.legacy, runtime._recipe_changes(self.repo))
+
+    def test_filename_cannot_select_another_source_blob_as_a_pathspec(self) -> None:
+        member = ":(top)Directory.Build.props"
+        self.write(member, b"original literal filename\n")
+        self.stage_raw(member)
+        source = self.commit(self.recipe)
+        self.write(member, (self.repo / "Directory.Build.props").read_bytes())
+        with mock.patch.object(runtime, "SOURCE_COMMIT", source):
+            self.assertFalse(runtime._matches_source_blob(self.repo, member))
+            self.assertIn(member, runtime._recipe_changes(self.repo))
+
+    def test_committed_runtime_edit_cannot_hide_behind_restored_worktree(self) -> None:
+        self.write("runtime.cs", b"// unreviewed runtime\n")
+        self.stage_raw("runtime.cs")
+        self.commit(self.recipe)
+        self.write("runtime.cs", b"// reviewed runtime\n")
+        self.assertTrue(runtime._matches_source_blob(self.repo, "runtime.cs"))
+        self.assertIn("runtime.cs", runtime._recipe_changes(self.repo))
+
+    def test_committed_attribute_edit_cannot_hide_behind_restored_worktree(self) -> None:
+        original = (self.repo / ".gitattributes").read_bytes()
+        self.write(".gitattributes", b"* -text\n")
+        self.stage_raw(".gitattributes")
+        self.commit(self.recipe)
+        self.write(".gitattributes", original)
+        self.assertIn(".gitattributes", runtime._recipe_changes(self.repo))
+
+    def test_missing_live_recipe_member_is_not_supplied_by_head(self) -> None:
+        member = runtime.ALLOWED_RECIPE_DELTA[0]
+        self.write(member, b"source\n")
+        self.assertNotIn(member, runtime._recipe_changes(self.repo))
 
 
 if __name__ == "__main__":
