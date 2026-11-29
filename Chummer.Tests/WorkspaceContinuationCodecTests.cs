@@ -540,6 +540,47 @@ public sealed class WorkspaceContinuationCodecTests
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
+    [TestMethod]
+    public void Transport_keeps_small_legacy_bytes_and_recovers_large_canonical_bytes()
+    {
+        var small = Fixture();
+        byte[] ordinary = WorkspaceContinuationCodec.Encode(small, MaximumBytes);
+        CollectionAssert.AreEqual(ordinary, WorkspaceContinuationTransport.Encode(small, MaximumBytes));
+
+        var large = Fixture(new string('x', 900_000));
+        byte[] canonical = WorkspaceContinuationCodec.Encode(large, WorkspaceContinuationTransport.MaximumCanonicalBytes);
+        byte[] wire = WorkspaceContinuationTransport.Encode(large, WorkspaceContinuationTransport.MaximumWireBytes);
+        Assert.IsTrue(canonical.Length > WorkspaceContinuationTransport.MaximumWireBytes);
+        Assert.IsTrue(wire.Length <= WorkspaceContinuationTransport.MaximumWireBytes);
+        Assert.IsFalse(WorkspaceContinuationCodec.TryDecodeCandidate(canonical, WorkspaceContinuationTransport.MaximumWireBytes, out _));
+        Assert.IsTrue(WorkspaceContinuationTransport.TryDecodeCanonical(wire, WorkspaceContinuationTransport.MaximumWireBytes,
+            out var recovered, out var recoveredBytes));
+        Assert.AreEqual(large.SnapshotDigest, recovered!.SnapshotDigest);
+        CollectionAssert.AreEqual(canonical, recoveredBytes!);
+    }
+
+    [TestMethod]
+    public void Transport_rejects_oversize_expansion_and_tampered_segment_before_returning_a_candidate()
+    {
+        var oversized = Fixture(new string('x', WorkspaceContinuationTransport.MaximumCanonicalBytes));
+        Assert.ThrowsExactly<JsonException>(() => WorkspaceContinuationTransport.Encode(oversized, WorkspaceContinuationTransport.MaximumWireBytes));
+
+        var large = Fixture(new string('x', 900_000));
+        JsonObject envelope = JsonNode.Parse(WorkspaceContinuationTransport.Encode(large, MaximumBytes))!.AsObject();
+        envelope["Length"] = WorkspaceContinuationTransport.MaximumCanonicalBytes + 1;
+        Assert.IsFalse(WorkspaceContinuationTransport.TryDecodeCanonical(JsonSerializer.SerializeToUtf8Bytes(envelope), MaximumBytes,
+            out var candidate, out var canonical));
+        Assert.IsNull(candidate);
+        Assert.IsNull(canonical);
+
+        envelope = JsonNode.Parse(WorkspaceContinuationTransport.Encode(large, MaximumBytes))!.AsObject();
+        envelope["Segments"]![0]!["Sha256"] = new string('0', 64);
+        Assert.IsFalse(WorkspaceContinuationTransport.TryDecodeCanonical(JsonSerializer.SerializeToUtf8Bytes(envelope), MaximumBytes,
+            out candidate, out canonical));
+        Assert.IsNull(candidate);
+        Assert.IsNull(canonical);
+    }
+
     private static WorkspaceContinuationExport Fixture(string payload = UnicodePayload)
     {
         // This is content-transport data, not a rule-valid imported character.
