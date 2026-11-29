@@ -90,6 +90,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         SelectedSkillEffects1950 SelectedEffects)
     {
         public PrioritySkillMovement1990? PriorityMovement { get; init; }
+        public CharacterCreationSkillsAuthority? PendingTalentSkills { get; init; }
     }
     private sealed record PrioritySkillMovement1990(CharacterCreationMetatypeMovementProjection Movement, string Digest);
     private static readonly ConditionalWeakTable<CharacterCurrentRuleCatalogValidation, SkillsCatalog1949>
@@ -378,6 +379,29 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         // These selectors use only the context's immutable character XML,
         // ruleset, stage and semantics. Resolve them lazily once for the row
         // walk; each row still performs its existing mutable/source observation.
+        CharacterCreationSkillsAuthority? pendingTalentSkills = null;
+        var saved = current.Current.Document.AuxiliaryState;
+        if (current.Stage == CharacterCurrentRuleStage.Creation && UsesPriorityCurrent3027(current)
+            && saved.CharacterCreationSkillsDraft is { } draft && saved.CharacterCreationPrerequisiteDraft is { } prerequisite
+            && (draft.Skills.Any(skill => RequiresCreationAccess(skill.Category))
+                || prerequisite.TalentSelection?.GrantPlan?.ActiveSkills.Any(grant => RequiresCreationAccess(grant.Category)) == true))
+        {
+            // Verify the saved choice against both its original catalog and today's rules from the retained archive.
+            // The ordinary skills service binds the exact talent grants to the effective skills.xml digest.
+            if (!source.TryResolveCreationPrerequisiteAuthority(out var priority)
+                || !CharacterCreationPrerequisiteDraftIntegrity.TryEvaluateCurrentPending3053(prerequisite,
+                    current.Current.Id, current.Current.ContentRevision, draft.BaseRawCharacterXmlDigest, priority, source, out _)
+                || !source.TryResolveCreationSkillsAuthority(out var skills) || !CharacterCreationSkillsDraftIntegrity.IsValidAuthority(skills)
+                || skills.SettingsProfileId != priority.SettingsProfileId || skills.RawProfileInputsDigest != priority.RawProfileInputsDigest
+                || skills.EffectiveSkillsInputsDigest != priority.EffectiveSkillsInputsDigest
+                || !CharacterCreationSkillsAccessRules.TryBind(prerequisite, source, skills, out pendingTalentSkills)
+                || !CharacterCreationTalentSkillGrants.TryResolve(prerequisite, pendingTalentSkills, out _))
+                return Fail("current-skills-creation-talent-authority");
+        }
+        var pendingAccess = pendingTalentSkills?.TalentAccess is { } access
+            ? access.AllowedActiveSkillSourceIds.ToHashSet(StringComparer.Ordinal)
+            : pendingTalentSkills?.ActiveSkills.Where(CharacterCreationSkillsAccessRules.IsOrdinary)
+                .Select(skill => skill.SourceSkillId).ToHashSet(StringComparer.Ordinal);
         bool? nativeMovement9641 = null;
         bool? nativePriorityCareer9641 = null;
         foreach (var entry in input.Entries.Where(entry => entry.Key != "$global"))
@@ -392,7 +416,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                     out var row, out var reason, reusePriority9627
                         ? priorityEvaluation9627!.Allows(current, source) && retainedPriority9627
                         : priorityRead9627?.HasPrioritySelection9569 == true,
-                    (nativePriorityCareer9641 ??= UsesNativePriorityCareer9569(current)) == true))
+                    (nativePriorityCareer9641 ??= UsesNativePriorityCareer9569(current)) == true, pendingAccess))
                 return Fail("current-skills-entry-grammar:" + entry.Key);
             if (reason is not null) { unavailable.Add(entry.Key, reason); continue; }
             if (!ids.Add(Guid.Parse(row.Option.SourceSkillId))) return Fail("current-skills-entry-identity:" + entry.Key);
@@ -457,17 +481,20 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 policy.MaxActiveSkillRatingCreate, policy.MaxKnowledgeSkillRatingCreate), string.Empty);
         authority = authority with { AuthorityDigest = CharacterCreationSkillsDigest.Compute(authority) };
         if (!CharacterCreationSkillsDraftIntegrity.IsValidAuthority(authority)) return Fail("current-skills-canonical-catalog");
-        return new(current, source, string.Empty, authority, policy, settingsXml, settingsState, activeMaximum, knowledgeMaximum, rows, unavailable, selectedEffects) { PriorityMovement = priorityMovement };
+        return new(current, source, string.Empty, authority, policy, settingsXml, settingsState, activeMaximum, knowledgeMaximum, rows, unavailable, selectedEffects) { PriorityMovement = priorityMovement, PendingTalentSkills = pendingTalentSkills };
 
         SkillsCatalog1949? Fail(string blocker) { blockers.Add(blocker); return null; }
         static bool SetNoPolicy(out CharacterCreationKarmaSkillsPolicy? missing) { missing = null; return false; }
     }
 
+    private static bool RequiresCreationAccess(string category)
+        => category is "Magical Active" or "Resonance Active" or "Pseudo-Magical Active";
+
     private static bool TrySkillRow1949(CharacterCurrentRuleCatalogEntry entry, string inputsDigest,
         ICharacterSourceDataContext source, IReadOnlySet<string> enabledBooks, bool nativeMovement,
         IReadOnlyList<string> magicUnlocks,
         out SkillsRow1949 row, out string? unavailable, bool importedPriority5699 = false,
-        bool nativePriorityCareer9569 = false)
+        bool nativePriorityCareer9569 = false, IReadOnlySet<string>? pendingCreationAccess = null)
     {
         row = null!;
         unavailable = null;
@@ -515,10 +542,11 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         // The native Priority producer uses IsOrdinary for pseudo-magical
         // skills (including Arcana). V10 consumes those same current source
         // rows; older interpreter profiles retain their previous refusal.
+        bool allowedAtCreation = pendingCreationAccess?.Contains(id.ToString("D")) == true;
         if (exotic || !nativeMovement && (ground || swim || fly)
-            || category == "Pseudo-Magical Active" && !nativePriorityCareer9569
-            || category == "Resonance Active" && (!importedPriority5699 || !magicUnlocks.Contains("Technomancer"))
-            || category == "Magical Active" && magicUnlocks.Count == 0)
+            || !allowedAtCreation && (category == "Pseudo-Magical Active" && !nativePriorityCareer9569
+                || category == "Resonance Active" && (!importedPriority5699 || !magicUnlocks.Contains("Technomancer"))
+                || category == "Magical Active" && magicUnlocks.Count == 0))
         {
             // The exact row is local, but its current access/specific-identity join is
             // not yet implemented here. Exclude it from every query and quote rather
@@ -564,7 +592,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         };
         // A category, saved MAG flag or saved SpecialSkills row grants no access.
         // These filters came from a freshly compiled and reconciled owner graph.
-        if (category == "Magical Active" && !magicUnlocks.Any(filter => CharacterCreationSkillsAccessRules.Matches(optionRow, filter)))
+        if (!allowedAtCreation && category == "Magical Active" && !magicUnlocks.Any(filter => CharacterCreationSkillsAccessRules.Matches(optionRow, filter)))
         {
             unavailable = "current-skills-access-compiler-required";
             return true;
@@ -626,12 +654,13 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         if (assignments is not [var assignment]
             || !CharacterCreationStandardPrioritySkillsRules.TryGetBudget(assignment.Rank, out int activePoints, out int groupPoints))
             return Fail("current-skills-creation-budget");
+        var evaluationAuthority = catalog.PendingTalentSkills ?? catalog.Authority;
         var groups = new List<CharacterCreationSkillGroupAllocation>();
         foreach (var allocation in draft.GroupAllocations)
         {
             var historical = draft.SkillGroups.Where(group => group.GroupId == allocation.GroupId).ToArray();
             if (historical is not [var oldGroup]) return Fail("current-skills-creation-group-binding");
-            var matches = catalog.Authority.SkillGroups.Where(group => group.Name == oldGroup.Name
+            var matches = evaluationAuthority.SkillGroups.Where(group => group.Name == oldGroup.Name
                 && group.MemberSkillSourceIds.SequenceEqual(oldGroup.MemberSkillSourceIds, StringComparer.Ordinal)).ToArray();
             if (matches is not [var group]) return Fail("current-skills-creation-group-source");
             groups.Add(new(group.GroupId, allocation.Rating));
@@ -648,7 +677,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                     != CharacterCreationFinalizationDigest.Compute(prerequisite.HeritageSelection)))
             return Fail("current-skills-creation-movement-authority");
         // Saved allocations are re-evaluated; historical Skills/SkillGroups results are not a result delegate.
-        var result = CharacterCreationSkillsService.EvaluateCurrentAllocations1949(catalog.Authority, prerequisite,
+        var result = CharacterCreationSkillsService.EvaluateCurrentAllocations1949(evaluationAuthority, prerequisite,
             attributes, activePoints, groupPoints, draft.Allocations, groups, catalog.SelectedEffects.Knowledge);
         foreach (var blocker in result.Blockers)
         {

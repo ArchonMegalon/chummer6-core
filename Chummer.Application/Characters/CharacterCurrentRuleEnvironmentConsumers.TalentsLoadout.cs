@@ -1,3 +1,4 @@
+using Chummer.Application.Workspaces;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Xml;
@@ -1216,19 +1217,39 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         }
         else if (configured.Length != 0)
         {
+            // Re-evaluate the confirmed pending graph from retained sources before native magic policy.
+            (XElement Graph, string AuthorityDigest)? pendingAttributes = null;
+            if (pendingAttributes is null && current.Stage == CharacterCurrentRuleStage.Creation
+                && UsesPriorityCurrent3027(current) && draft is not null
+                && canonical is CharacterCreationMagicResonanceFinalizationContribution magic)
+            {
+                // The original XML still has an empty metatype and no natural attributes during Creation.
+                // Reuse the unfinalized, read-only projection of the recorded purchases, qualities and talent.
+                var resolver = new CreationExactSource1949(current.CharacterXml, source);
+                var attributes = new CharacterCreationAttributesService(new WorkspaceContinuationReadView(current.Current), resolver)
+                    .LoadCurrentObservation3053(new(current.Current.Id));
+                if (attributes.Value?.PendingDraft is { } verified && verified.DraftDigest == magic.AttributesDraftDigest
+                    && attributes.Blockers.All(code => code == CharacterCreationAttributesBlockers.PersistenceAuthorityRequired)
+                    && CharacterCreationContactsDraftRules.TryLoad(current.Current, resolver, out _, out var projected)
+                    && projected is not null && current.IsUnchanged)
+                    pendingAttributes = (ParseTalents1949(projected.Content), attributes.Value.SnapshotDigest);
+            }
+            var calculationRoot = pendingAttributes?.Graph ?? root;
             bool attributeBranch = configured.Any(name => name is "boundspiritexpression" or "registeredspriteexpression")
-                || configured.Contains("spiritforcebasedontotalmag") && BoolTalents1949(root, "magenabled", false)
-                || configured.Contains("ignorecomplexformlimit") && BoolTalents1949(root, "resenabled", false)
-                || configured.Contains("freespiritpowerpointsmag") && TextTalents1949(root, "metatype", "") == "Free Spirit";
-            if (attributeBranch) ValidateCurrentNaturalAttributeSources1949(current, root, source, careerEffects);
+                || configured.Contains("spiritforcebasedontotalmag") && BoolTalents1949(calculationRoot, "magenabled", false)
+                || configured.Contains("ignorecomplexformlimit") && BoolTalents1949(calculationRoot, "resenabled", false)
+                || configured.Contains("freespiritpowerpointsmag") && TextTalents1949(calculationRoot, "metatype", "") == "Free Spirit";
+            if (attributeBranch && pendingAttributes is null) ValidateCurrentNaturalAttributeSources1949(current, root, source, careerEffects);
             native = careerEffects?.Imported is { } imported
                 ? CharacterCreationNativeMagic1430.EvaluateImportedCurrent5699(root,
                     resolved.PriorityAuthority!.MysticAdeptPowerPointPolicy, imported.Read,
                     ImportedSettingsFile5691(current, source))
                 : resolved.NativePolicy is { } nativePolicy
                 ? CharacterCreationNativeMagic1430.EvaluateCurrent(root, nativePolicy, current, source)
-                : CharacterCreationNativeMagic1430.EvaluateCurrent(root, resolved.PriorityAuthority!.MysticAdeptPowerPointPolicy,
+                : CharacterCreationNativeMagic1430.EvaluateCurrent(calculationRoot, resolved.PriorityAuthority!.MysticAdeptPowerPointPolicy,
                     TextTalents1949(root, "settings"), TextTalents1949(root, "buildmethod"), source);
+            if (native is not null && pendingAttributes is not null)
+                native = new { Projection = native, PendingAttributes = pendingAttributes.Value.AuthorityDigest };
         }
         RequireTalents1949(native is not null, "magic-current-native-policy-unavailable");
         state = choices.Count == 0 && (configured.Length == 0 || missingCreationGraph) && !selectionKernelExecuted
