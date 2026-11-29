@@ -457,6 +457,25 @@ class PublicRuntimePackageHandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(handoff.PublicHandoffError, "byte authority differs"):
             handoff.verify_public_release(**args)
 
+    def test_public_download_uses_the_archive_limit_and_retains_member_limits(self) -> None:
+        metadata, tag, receipt, archive, downloaded, _ = self._release_fixture(local=True)
+        args = dict(release_metadata_path=metadata, tag_metadata_path=tag, receipt_path=receipt,
+                    downloaded_bundle_path=archive, downloaded_receipt_path=downloaded)
+        readers = []
+        original = handoff._read_bound_file
+
+        def capture(path, label, *, maximum_bytes=handoff.MAX_MEMBER_BYTES):
+            readers.append((label, maximum_bytes))
+            return original(path, label, maximum_bytes=maximum_bytes)
+
+        with patch.object(handoff, "_read_bound_file", side_effect=capture):
+            handoff.verify_public_release(**args)
+        self.assertIn(("downloaded public bundle", handoff.MAX_BUNDLE_BYTES), readers)
+        self.assertIn(("downloaded public receipt", handoff.MAX_MEMBER_BYTES), readers)
+        with patch.object(handoff, "MAX_BUNDLE_BYTES", archive.stat().st_size - 1):
+            with self.assertRaises(handoff.PublicHandoffError):
+                handoff.verify_public_release(**args)
+
     def test_local_public_receipt_rejects_cross_mode_and_digest_tampering(self) -> None:
         _, path = self._prepare_local()
         original = json.loads(path.read_bytes())
