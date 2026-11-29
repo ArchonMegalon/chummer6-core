@@ -164,8 +164,17 @@ public sealed class WorkspaceContinuationCompletionReader(
                     return Unavailable();
                 // Reconstruct the preliminary observation from exactly this capture and
                 // grammar. No second lease or source transition can change its identity.
+                // A supplied sourcebook capture tells the composite reader that its
+                // resolver already carries execution accounting. Recreate that exact
+                // V4 resolution for replay too; a raw historical resolver drops the
+                // supported lifestyle catalogue projection and changes input digests.
+                // This still requires the active frozen admission for amended inputs.
+                var replaySources = currentSchema is not null && sourcebookSelection
+                    ? capture.CreateExecutionResolution(currentSchema) : null;
+                if (currentSchema is not null && sourcebookSelection && replaySources is null)
+                    return Unavailable();
                 var replay = OwnerBoundCharacterCreationCompletionReader.LoadFromObservation(
-                    view, capture.CreateReplayResolver(), characterQueries,
+                    view, replaySources?.Resolver ?? capture.CreateReplayResolver(), characterQueries,
                     new(identity.WorkspaceId) { IncludeKarmaPurchasePolicy = true }, cancellationToken,
                     includeLoadout: true, includeEffectivePolicy: true, includeConsumerPolicy: true,
                     knowledgeModifiers: true, policyConsumption: true,

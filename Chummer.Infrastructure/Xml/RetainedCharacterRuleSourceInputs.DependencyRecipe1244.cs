@@ -11,12 +11,19 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
     // A successful live workshop read selects this enlarged observation recipe.
     // The serialized name preserves the underlying recipe and never upgrades old archives.
     private const string VehicleRecipePrefix2330 = "chummer-private-dependencies-vehicle-workshop-v1:";
+    private const string DroneAttackRecipePrefix11100 = "chummer-private-dependencies-vehicle-workshop-v2:";
+    internal static bool HasDroneAttackRecipe11100(string recipe)
+        => recipe.StartsWith(DroneAttackRecipePrefix11100, StringComparison.Ordinal);
     internal static bool HasVehicleWorkshopRecipe2330(string recipe)
-        => recipe.StartsWith(VehicleRecipePrefix2330, StringComparison.Ordinal);
+        => recipe.StartsWith(VehicleRecipePrefix2330, StringComparison.Ordinal) || HasDroneAttackRecipe11100(recipe);
     internal static string WithoutVehicleWorkshopRecipe2330(string recipe)
-        => HasVehicleWorkshopRecipe2330(recipe) ? recipe[VehicleRecipePrefix2330.Length..] : recipe;
+        => HasDroneAttackRecipe11100(recipe) ? recipe[DroneAttackRecipePrefix11100.Length..]
+            : HasVehicleWorkshopRecipe2330(recipe) ? recipe[VehicleRecipePrefix2330.Length..] : recipe;
     internal static string WithVehicleWorkshopRecipe2330(string recipe)
-        => ValidateDependencyRecipe1244(VehicleRecipePrefix2330 + recipe);
+        // Preserve this branch's ordinary workshop recipe. Only the complete export
+        // selects V2 and thereby promises the additional range observations.
+        => ValidateDependencyRecipe1244((HasFinishV4Recipe11202(recipe)
+            ? DroneAttackRecipePrefix11100 : VehicleRecipePrefix2330) + recipe);
     internal string BaseDependencyRecipe2330 => BaseDependencyRecipe2193(DependencyRecipe1244);
 
     private const string LocalRecipeFormat1244 = "chummer-private-rule-inputs-local-v2";
@@ -42,6 +49,10 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         recipe = WithoutFreeSpriteRecipe5732(recipe);
         if (recipe.StartsWith(CurrentGradesRecipePrefix5719, StringComparison.Ordinal))
             recipe = recipe[CurrentGradesRecipePrefix5719.Length..];
+        if (recipe.StartsWith(FinishV4RecipePrefix11202, StringComparison.Ordinal))
+            recipe = recipe[FinishV4RecipePrefix11202.Length..];
+        else if (recipe.StartsWith(SourcebookRecipePrefix11202, StringComparison.Ordinal))
+            recipe = recipe[SourcebookRecipePrefix11202.Length..];
         return recipe.EndsWith(MartialDependencySuffix2421, StringComparison.Ordinal)
             ? recipe[..^MartialDependencySuffix2421.Length]
             : recipe.EndsWith(MartialDependencySuffix2193, StringComparison.Ordinal)
@@ -68,6 +79,33 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
             ? recipe[FreeSpriteRecipePrefix5732.Length..] : recipe;
     internal static string WithFreeSpriteRecipe5732(string recipe)
         => ValidateDependencyRecipe1244(FreeSpriteRecipePrefix5732 + recipe);
+
+    // Complete source exports observe sourcebook authority as well as policy.
+    // This is an input recipe, not permission to execute imported effects.
+    // It sits inside vehicle/sprite/grade prefixes and before the base recipe.
+    // Additive complete-export recipe. Old sourcebook-only archives keep V1 and
+    // remain readable; they cannot claim the V4 workshop/essence observations.
+    private const string FinishV4RecipePrefix11202 = "chummer-private-dependencies-finish-v4-v1:";
+    internal static string WithFinishV4Recipe11202(string recipe)
+        => ValidateDependencyRecipe1244(FinishV4RecipePrefix11202 + recipe);
+    internal static bool HasFinishV4Recipe11202(string recipe)
+    {
+        recipe = WithoutFreeSpriteRecipe5732(WithoutVehicleWorkshopRecipe2330(recipe));
+        if (recipe.StartsWith(CurrentGradesRecipePrefix5719, StringComparison.Ordinal))
+            recipe = recipe[CurrentGradesRecipePrefix5719.Length..];
+        return recipe.StartsWith(FinishV4RecipePrefix11202, StringComparison.Ordinal);
+    }
+    private const string SourcebookRecipePrefix11202 = "chummer-private-dependencies-sourcebooks-v1:";
+    internal static string WithSourcebookRecipe11202(string recipe)
+        => ValidateDependencyRecipe1244(SourcebookRecipePrefix11202 + recipe);
+    internal static bool HasSourcebookRecipe11202(string recipe)
+    {
+        recipe = WithoutFreeSpriteRecipe5732(WithoutVehicleWorkshopRecipe2330(recipe));
+        if (recipe.StartsWith(CurrentGradesRecipePrefix5719, StringComparison.Ordinal))
+            recipe = recipe[CurrentGradesRecipePrefix5719.Length..];
+        return recipe.StartsWith(SourcebookRecipePrefix11202, StringComparison.Ordinal)
+            || recipe.StartsWith(FinishV4RecipePrefix11202, StringComparison.Ordinal);
+    }
 
     private static string ValidateDependencyRecipe1244(string recipe)
         => BaseDependencyRecipe2193(recipe) is LegacyDependencyRecipe1244 or EssenceDependencyRecipe1244

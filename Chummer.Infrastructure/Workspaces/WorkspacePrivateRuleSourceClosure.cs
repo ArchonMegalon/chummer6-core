@@ -124,7 +124,62 @@ public sealed class WorkspacePrivateRuleSourceClosure
         catch (Exception error) when (IsFailure(error)) { throw Rejected(); }
     }
 
-    // Only the store's custody transaction consumes this graph. No execution authority is added.
+    /// <summary>
+    /// Observes Finish inputs from an exact V2 frozen archive, without restoring a
+    /// workspace or consulting installation rules. The caller retains linked
+    /// snapshot/custody authority; Core admits owner, history and frozen sources.
+    /// </summary>
+    public static TResult EvaluateFrozenCompletionInputs<TResult>(ReadOnlyMemory<byte> archive,
+        WorkspacePrivateRuleSourceClosureBinding binding, IOwnerContextAccessor owners,
+        OwnerContextStamp expectedOwner, ICharacterFileQueries queries, ILifeModulesCatalogService lifeModules,
+        string executionSchema,
+        Func<WorkspaceContinuationCompletionResult, CharacterCreationRuleSourceExecutionContext?,
+            WorkspacePrivateRuleSourceClosureBinding, TResult> evaluate,
+        CancellationToken cancellationToken = default, bool sourcebookSelection = false)
+    {
+        if (binding.Schema != WorkspacePrivateRuleSourceClosureBinding.SchemaV2
+            || binding.OwnerId != expectedOwner.Owner.NormalizedValue
+            || archive.IsEmpty || archive.Length > WorkspacePrivateRuleSourceClosureBinding.MaximumBytes
+            || !OwnerContextAdmission.TryAcquire(owners, expectedOwner, out var lease)) throw Rejected();
+        // Preflight without retaining a lease across Core's own non-reentrant
+        // admission. Evaluate reacquires the exact stamp after archive decoding.
+        using (lease) { }
+        {
+            byte[] bytes = archive.ToArray();
+            try
+            {
+                var decoded = DecodeForRestore(bytes, binding, queries, cancellationToken);
+                if (decoded.CurrentEnvironment is not { } environment
+                    || !decoded.Captures.TryGetValue(environment.CaptureDigest, out var capture)) throw Rejected();
+                using var recovery = new ObservationRecovery(decoded.Captures, decoded.Campaigns, queries);
+                if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(decoded.Snapshot, capture,
+                    environment, queries, cancellationToken, out var admitted, out _, null,
+                    recovery: recovery) || admitted is null) throw Rejected();
+                string? blocker = null;
+                using var sourcebooks = sourcebookSelection
+                    ? FileSystemCharacterSourceDataResolver.BeginFrozenSourcebookExecution11202(capture,
+                        environment.ExecutionProfile, environment.ExecutionProfileFingerprint, executionSchema, out blocker)
+                    : null;
+                if (blocker is not null)
+                    throw new WorkspaceCurrentRuleEnvironmentUnavailableException([blocker]);
+                // Preserve the frozen interpretation and all source diagnostics.
+                // Missing Finish dependencies or unsupported execution must refuse;
+                // never rewrite the archive or borrow installation source files.
+                TResult result = WorkspacePrivateRuleSourceClosureCompletion.Evaluate(owners, expectedOwner,
+                    capture.CreateReplayResolver(), queries, lifeModules, decoded.Continuation,
+                    WorkspacePrivateRuleSourceClosureBinding.MaximumContinuationBytes, binding, recovery,
+                    executionSchema, (fresh, sources, observedBinding) =>
+                    {
+                        var evaluated = evaluate(fresh, sources, observedBinding);
+                        admitted.Revalidate(cancellationToken);
+                        return evaluated;
+                    }, cancellationToken, sourcebookSelection);
+                return result;
+            }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+        }
+    }
+
     internal static Decoded DecodeForRestore(byte[] detachedBytes, WorkspacePrivateRuleSourceClosureBinding expected,
         ICharacterFileQueries queries, CancellationToken cancellationToken)
     {

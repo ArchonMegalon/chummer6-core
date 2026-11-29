@@ -1264,6 +1264,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 if (operation.TryCreateContext(characterXml, captureBounded: true) is not SourceDataContext context)
                     return false;
                 reads.ValidateOperationBoundary([context]);
+                if (bindLegacyImportProfile is not null && reads.IsCompleteLiveSourceExport11202)
+                    context.SourceInputs.ObserveCompleteSourcebookCapture11202();
                 if (!context.TryCaptureInputs(characterXml, out var inputs) || inputs is null) return false;
                 if (!context.SourceInputs.TrySelectCaptureInputs1266(inputs, out retained)) return false;
                 reads.ValidateOperationBoundary([context]);
@@ -1594,6 +1596,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         private bool _disposed;
 
         internal ValidatedReadScope(FileSystemCharacterSourceDataResolver resolver) => this.resolver = resolver;
+
+        internal bool IsCompleteLiveSourceExport11202
+            => resolver._retainedInputs is null && resolver._standaloneSettingsExport5691;
 
         internal bool IsRetainedCreationSheetScope8573()
         {

@@ -12,6 +12,120 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     private bool _sourcebooks800;
     private static readonly byte[] SourcebookEnvelope800 = Encoding.ASCII.GetBytes("CHMR-SOURCEBOOKS-800\0");
 
+    // Only the owner/history/current-environment admitted, synchronous frozen
+    // operation can mint this evidence. It is never serialized as authority.
+    [ThreadStatic] private static FrozenSourcebookExecution11202? _frozenSourcebookExecution11202;
+
+    internal static IDisposable? BeginFrozenSourcebookExecution11202(CharacterCreationRuleSourceCapture capture,
+        string profile, string fingerprint, string schema, out string? blocker)
+    {
+        blocker = null;
+        if (capture is not RuleSourceCapture retained || retained.CompatibilityProfile is null) return null;
+        if (!retained.HasSourcebookRecipe11202)
+        {
+            blocker = "creation-sourcebooks-reexport-required";
+            return null;
+        }
+        if (schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            && !RetainedCharacterRuleSourceInputs.HasVehicleWorkshopRecipe2330(
+                retained.SourcebookExecutionInputs11202.DependencyRecipe1244))
+        {
+            blocker = "creation-vehicles-reexport-required";
+            return null;
+        }
+        if (retained.HasCompatibilityExecution11202) return null;
+        blocker = "creation-sourcebooks-execution-authority-required";
+        if (schema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4) return null;
+        try
+        {
+            var inputs = retained.SourcebookExecutionInputs11202;
+            if (CharacterRetainedSettingsFile.IsFileSelector(inputs.ProfileId)
+                || !VerifySourcebookInputs800(inputs, out var authority, out var payload)) return null;
+            var historical = ProjectFrozenSourcebooks11202(inputs, capture.IntegrityDigest, authority!, null, null);
+            var current = ProjectFrozenSourcebooks11202(inputs, capture.IntegrityDigest, authority!, profile, fingerprint);
+            // Complete per-domain equivalence, including catalogue, profile book
+            // list, every source-bearing row, filtering exceptions and eligibility.
+            // A changed/unsupported current interpretation must keep its refusal.
+            if (historical is null || current is null
+                || CharacterCreationFinalizationDigest.Compute(historical)
+                    != CharacterCreationFinalizationDigest.Compute(current)) return null;
+            var execution = new FrozenSourcebookExecution11202(
+                RetainedCharacterRuleSourceInputs.Digest(payload!), authority!, current);
+            _frozenSourcebookExecution11202 = execution;
+            blocker = null;
+            return execution;
+        }
+        catch (Exception error) when (IsCaptureRejection(error)) { return null; }
+    }
+
+    private static P.Result? ProjectFrozenSourcebooks11202(RetainedCharacterRuleSourceInputs inputs,
+        string captureDigest, CharacterCreationSourcebookSelectionAuthority authority,
+        string? profile, string? fingerprint)
+    {
+        var accounting = new RuleSourceAccounting(inputs, captureDigest, sourcebooks800: true,
+            sourceExecutionSchema: CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4);
+        if (profile is not null && !accounting.EnableCurrentEnvironmentSourceSemantics(profile, fingerprint!)) return null;
+        using var operation = ((ICharacterSourceDataResolverOperationScopeFactory)accounting.Resolver).CreateOperationScope();
+        if (operation.TryCreateContext(inputs.CharacterXml) is not SourceDataContext context
+            || !context.MatchesRetainedSelection(inputs)
+            || !context.TryResolveCreationEffectivePolicy(out var policy) || policy?.PolicyDigest != inputs.PolicyDigest)
+            return null;
+        string probe = CharacterCreationFinalizationDigest.Compute("frozen-sourcebook-execution11202");
+        var result = context.ProjectSourcebooks800(new(probe, policy.ProfileInputsDigest,
+            policy.BooksInputsDigest!, captureDigest, probe));
+        return context.SourcebookAuthority800() == authority ? result : null;
+    }
+
+    private sealed class FrozenSourcebookExecution11202(string payloadDigest,
+        CharacterCreationSourcebookSelectionAuthority authority, P.Result projection) : IDisposable
+    {
+        private readonly FrozenSourcebookExecution11202? previous = _frozenSourcebookExecution11202;
+        private bool retired;
+        internal bool IsActive => !retired && ReferenceEquals(_frozenSourcebookExecution11202, this);
+        internal bool Matches(ReadOnlySpan<byte> payload, CharacterCreationSourcebookSelectionAuthority selection)
+            => IsActive && payloadDigest == RetainedCharacterRuleSourceInputs.Digest(payload) && authority == selection;
+        internal CharacterCreationRuleSourceResolution? CreateResolution(RetainedCharacterRuleSourceInputs inputs,
+            string digest, string? schema)
+            => IsActive && schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                ? new FrozenSourcebookResolution11202(this,
+                    new RuleSourceAccounting(inputs, digest, sourcebooks800: true, sourceExecutionSchema: schema)) : null;
+        internal bool MatchesProjection(P.Result result)
+            => IsActive && result.Schema == projection.Schema
+                && result.CatalogueInputsDigest == projection.CatalogueInputsDigest
+                && result.CatalogueXmlDigest == projection.CatalogueXmlDigest
+                && CharacterCreationFinalizationDigest.Compute(result.EnabledBooks)
+                    == CharacterCreationFinalizationDigest.Compute(projection.EnabledBooks)
+                && CharacterCreationFinalizationDigest.Compute(result.Scopes)
+                    == CharacterCreationFinalizationDigest.Compute(projection.Scopes);
+        public void Dispose()
+        {
+            if (retired) return;
+            retired = true;
+            _frozenSourcebookExecution11202 = previous;
+        }
+    }
+
+    // This adapter grants only the executed domain. All other consumption,
+    // scope-report and Complete capabilities retain the base refusal. Merely
+    // reading a spell/lifestyle row does not execute its imported effects.
+    private sealed class FrozenSourcebookResolution11202(FrozenSourcebookExecution11202 evidence,
+        RuleSourceAccounting accounting) : CharacterCreationRuleSourceResolution
+    {
+        public override ICharacterSourceDataResolver Resolver => evidence.IsActive
+            ? accounting.Resolver : throw RetainedCharacterRuleSourceInputs.Rejected();
+        public override bool EnableCandidateSourcebookSelection()
+            => evidence.IsActive && accounting.EnableCandidateSourcebookSelection();
+        public override IReadOnlyDictionary<string, string> ConsumeSkillLimits(IReadOnlyDictionary<string, int> completedLimits)
+            => new Dictionary<string, string>(StringComparer.Ordinal);
+        public override P.Result? ConsumeSourcebookSelection(CharacterCreationCompletionReviewInputs current,
+            CharacterCreationCompletionReviewRequest request)
+        {
+            if (!evidence.IsActive) return null;
+            var result = accounting.ConsumeSourcebookSelection(current, request);
+            return result is not null && evidence.MatchesProjection(result) ? result : null;
+        }
+    }
+
     public bool TryCaptureSourcebookRuleSources(string characterXml, out CharacterCreationRuleSourceCapture? capture)
     {
         using var reads = CreateValidatedReadScope();
@@ -49,9 +163,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     {
         authority = null;
         verifiedPayload = null;
-        // This profile has no sourcebook-filtered execution contract yet. Do not
-        // strip its metadata or bypass its diagnostics through another envelope.
-        if (!inputs.IsPortable || inputs.CompatibilityProfile is not null) return false;
+        // A compatibility label alone is not authority. Require its supported
+        // interpretation, complete dependency recipe and exact retained replay.
+        // Preserve diagnostics and execution restrictions in the new envelope.
+        if (!inputs.IsPortable || inputs.CompatibilityProfile is not null
+            && (!Chummer5aLegacyImportCompatibility.IsSupportedProfile(inputs.CompatibilityProfile)
+                || !RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(inputs.DependencyRecipe1244)
+                || inputs.CompatibilityDiagnostics.Any(row => row.Severity
+                    == Chummer.Contracts.Content.RulePackResolutionSeverityLevels.Error))) return false;
         var resolver = CreateRetainedResolver(inputs);
         using var reads = resolver.CreateValidatedReadScope();
         using var operation = reads.CreateOperationScope();
@@ -83,6 +202,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         return RetainedCharacterRuleSourceInputs.Import(payload, RetainedCharacterRuleSourceInputs.Digest(payload));
     }
 
+    private sealed partial class RuleSourceCapture
+    {
+        internal RetainedCharacterRuleSourceInputs SourcebookExecutionInputs11202 => _inputs;
+        internal bool HasSourcebookRecipe11202
+            => RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(_inputs.DependencyRecipe1244);
+        internal bool HasCompatibilityExecution11202 => CanCreateCompatibilityExecution;
+    }
+
     private static bool RestoreSourcebooks800(ReadOnlySpan<byte> bytes, string digest,
         out CharacterCreationRuleSourceCapture? capture)
     {
@@ -104,10 +231,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     {
         private readonly RetainedCharacterRuleSourceInputs inputs;
         private readonly byte[] archive;
+        private readonly FrozenSourcebookExecution11202? frozenExecution;
+        private readonly RuleSourceCapture metadata;
         public SourcebookCapture800(RetainedCharacterRuleSourceInputs inputs,
             CharacterCreationSourcebookSelectionAuthority authority, ReadOnlySpan<byte> payload)
         {
             this.inputs = inputs;
+            metadata = new RuleSourceCapture(inputs);
+            frozenExecution = _frozenSourcebookExecution11202 is { } execution && execution.Matches(payload, authority)
+                ? execution : null;
             SourcebookSelection = authority;
             if (payload.Length > RetainedCharacterRuleSourceInputs.MaximumArchiveBytes - SourcebookEnvelope800.Length)
                 throw RetainedCharacterRuleSourceInputs.Rejected();
@@ -118,15 +250,27 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         }
         public override string IntegrityDigest { get; }
         public override string EffectivePolicyDigest => inputs.PolicyDigest;
+        public override string? CompatibilityProfile => metadata.CompatibilityProfile;
+        public override string CompatibilityStatus => inputs.CompatibilityProfile is null ? base.CompatibilityStatus : metadata.CompatibilityStatus;
+        public override string? RequiredPackageSetDigest => metadata.RequiredPackageSetDigest;
+        public override IReadOnlyList<Chummer.Contracts.Content.ArtifactVersionReference> RequiredRulePacks => metadata.RequiredRulePacks;
+        public override IReadOnlyList<Chummer.Contracts.Content.RulePackAssetDescriptor> RequiredAssets => metadata.RequiredAssets;
+        public override IReadOnlyList<Chummer.Contracts.Content.RulePackAssetDescriptor> OrderedCustomSources => metadata.OrderedCustomSources;
+        public override IReadOnlyList<Chummer.Contracts.Content.RulePackResolutionDiagnostic> CompatibilityDiagnostics
+            => inputs.CompatibilityProfile is null ? base.CompatibilityDiagnostics : metadata.CompatibilityDiagnostics;
         public override CharacterCreationSourcebookSelectionAuthority SourcebookSelection { get; }
         public override byte[] ExportPrivateInputs() => archive.ToArray();
         public override bool MatchesOriginalCharacter(string characterXml) => inputs.CharacterXml == characterXml;
         // Existing original/history comparisons retain the original resolver semantics.
         // Explicit current/selected execution obtains its filtered resolver below.
         public override ICharacterSourceDataResolver CreateReplayResolver() => CreateRetainedResolver(inputs);
-        public override CharacterCreationRuleSourceResolution CreateExecutionResolution() => new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true);
+        private bool CanExecute => inputs.CompatibilityProfile is null
+            || !CharacterRetainedSettingsFile.IsFileSelector(inputs.ProfileId) && inputs.CompatibilityDiagnostics.Count == 0;
+        public override CharacterCreationRuleSourceResolution? CreateExecutionResolution()
+            => CanExecute ? new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true) : null;
         public override CharacterCreationRuleSourceResolution? CreateExecutionResolution(string? schema)
-            => schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            => !CanExecute ? frozenExecution?.CreateResolution(inputs, IntegrityDigest, schema)
+                : schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                 ? new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true, sourceExecutionSchema: schema)
                 : base.CreateExecutionResolution(schema);
         public override string ToString() => nameof(CharacterCreationRuleSourceCapture);
@@ -441,6 +585,19 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (!authority.IsValid() || !_sourceInputs.TryAdmitReuse(_catalog)) return false;
             retained = _sourceInputs.Export(_catalog, characterXml, policy.PolicyDigest, _settingsProfileId, RetainedSelection());
             return !_sourceInputs.HasSourceDrift;
+        }
+
+        private void CaptureSourcebookDependencies11202()
+        {
+            // Reuse the real authority consumers, including absence checks and
+            // catalogue contributors. Never synthesize inventories or add files
+            // from the host when replaying a retained archive.
+            if (!TryResolveCreationEffectivePolicy(out var policy) || policy is null)
+                throw SourcebooksRejected800();
+            var authority = SourcebookAuthority800();
+            string probe = CharacterCreationFinalizationDigest.Compute("sourcebooks800-capture");
+            _ = ProjectSourcebooks800(new(probe, policy.ProfileInputsDigest, policy.BooksInputsDigest!, probe, probe));
+            if (!authority.IsValid()) throw SourcebooksRejected800();
         }
     }
 }

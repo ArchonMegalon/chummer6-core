@@ -11,6 +11,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     {
         private bool _captureLifeModules2040;
         private bool _captureVehicleWorkshop2330;
+        private bool _captureSourcebooks11202;
+        public void ObserveCompleteSourcebookCapture11202()
+        {
+            // A retained resolver must preserve its serialized observation recipe.
+            if (_retained is null) _captureSourcebooks11202 = true;
+        }
+        public bool HasSourcebookRecipe11202
+            => RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(DependencyRecipe1244);
         // Only the real, successful source consumer selects the new live recipe.
         // Retained contexts always keep the recipe serialized in their own archive.
         public void ObserveVehicleWorkshopInputs2330() => _captureVehicleWorkshop2330 = true;
@@ -29,11 +37,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             => RetainedCharacterRuleSourceInputs.BaseDependencyRecipe2193(DependencyRecipe1244);
         public bool HasVehicleWorkshopRecipe2330
             => RetainedCharacterRuleSourceInputs.HasVehicleWorkshopRecipe2330(DependencyRecipe1244);
-        private string LiveDependencyRecipe1244 => (_captureLifeModules2040
-                ? CreationSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+        private string LiveDependencyRecipe1244 => _captureSourcebooks11202
+            ? RetainedCharacterRuleSourceInputs.WithFinishV4Recipe11202(LiveBaseDependencyRecipe11202)
+            : LiveBaseDependencyRecipe11202;
+        private string LiveBaseDependencyRecipe11202 => (_captureLifeModules2040
+                ? _captureSourcebooks11202 || CreationSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                     ? RetainedCharacterRuleSourceInputs.EssenceLifeModuleDependencyRecipe2040
                     : RetainedCharacterRuleSourceInputs.LifeModuleDependencyRecipe2040
-                : CreationSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                : _captureSourcebooks11202 || CreationSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                     ? RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244
                     : RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244)
                 + RetainedCharacterRuleSourceInputs.MartialDependencySuffix2421;
@@ -153,6 +164,13 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
         private bool CaptureDependencyRecipe1244()
         {
+            // Complete exports observe actual workshop, range and essence inputs.
+            // Retained contexts only replay the recipe sealed by their producer.
+            if (RetainedCharacterRuleSourceInputs.HasFinishV4Recipe11202(_sourceInputs.DependencyRecipe1244)
+                && (!TryResolveVehicleWorkshopCatalog(out _)
+                    || !RetainedCharacterRuleSourceInputs.HasDroneAttackRecipe11100(_sourceInputs.DependencyRecipe1244)
+                    || _sourceInputs.BaseDependencyRecipe2330 is not (RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244
+                        or RetainedCharacterRuleSourceInputs.EssenceLifeModuleDependencyRecipe2040))) return false;
             if (!CaptureCurrentGradeDependencies5719() || !CaptureSpriteDependencies5751()
                 || !CaptureFreeSpriteDependencies5732()) return false;
             if (_sourceInputs.HasMartialDependencyRecipe2193 && !CaptureMartialDependencyInputs2193()) return false;
@@ -161,6 +179,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             // Re-run exactly the consumer that enlarged the live snapshot. The same
             // bytes, existence observations and selected-file queries must replay cold.
             if (_sourceInputs.HasVehicleWorkshopRecipe2330 && !TryResolveVehicleWorkshopCatalog(out _)) return false;
+            if (RetainedCharacterRuleSourceInputs.HasDroneAttackRecipe11100(_sourceInputs.DependencyRecipe1244)
+                && !TryReadDroneAttackRanges11100(out _, out _)) return false;
+            if (_sourceInputs.HasSourcebookRecipe11202) CaptureSourcebookDependencies11202();
             if (_sourceInputs.BaseDependencyRecipe2330 is RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244
                 or RetainedCharacterRuleSourceInputs.LifeModuleDependencyRecipe2040) return true;
             _ = ReadEssenceDependencyInventory1244();
