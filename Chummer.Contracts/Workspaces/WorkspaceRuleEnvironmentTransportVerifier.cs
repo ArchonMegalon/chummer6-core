@@ -24,8 +24,54 @@ public sealed class WorkspaceRuleEnvironmentTransportVerifier
     public int Campaigns { get; set; }
     public Dictionary<string, string> Identity { get; set; } = new(StringComparer.Ordinal);
     public string? ContinuationDigest { get; set; }
+    [System.Text.Json.Serialization.JsonInclude]
+    public string? CanonicalContinuationDigest { get; private set; }
     public string? EnvironmentDigest { get; set; }
     public string? HistoryDigest { get; set; }
+
+    // The lossless Codec preserves receipt dictionary order. Its semantic digest
+    // still sorts object members, so the raw streaming hash is not always that
+    // digest. Bind a bounded, strictly decoded ORIGINAL continuation to the
+    // previously observed raw snapshot before accepting its canonical digest.
+    // No caller-supplied digest or success flag can perform this binding.
+    public void BindCanonicalContinuation(ReadOnlyMemory<byte> original)
+    {
+        if (Stage is < 4 or > 15 || ContinuationDigest is null
+            || original.IsEmpty || original.Length > WorkspacePrivateRuleSourceClosureBinding.MaximumContinuationBytes)
+            throw Invalid();
+        var observed = new WorkspaceRuleEnvironmentJsonObservation();
+        try
+        {
+            foreach (byte value in original.Span) observed.Append(value);
+            observed.Finish();
+        }
+        catch (JsonException) { throw Invalid(); }
+        if (observed.Snapshot.Digest() != ContinuationDigest
+            || observed.Values.Count != Identity.Count
+            || observed.Values.Any(pair => Identity.GetValueOrDefault(pair.Key) != pair.Value)
+            || !WorkspaceContinuationCodec.TryDecodeCandidate(original,
+                WorkspacePrivateRuleSourceClosureBinding.MaximumContinuationBytes, out var decoded)
+            || decoded.SnapshotDigest != Identity.GetValueOrDefault("SnapshotDigest"))
+            throw Invalid();
+        CanonicalContinuationDigest = decoded.SnapshotDigest;
+    }
+
+    /// <summary>Reuse a completed private server checkpoint only after both observations
+    /// match the selected snapshot and exact archive. This is custody, not Core admission.
+    /// The checkpoint must come from the owner's normal private persistence, never a client.</summary>
+    public void ReuseCanonicalContinuation(WorkspaceRuleEnvironmentTransportVerifier checkpoint,
+        WorkspaceRoamingRuleEnvironmentSnapshot snapshot, string authenticatedOwner)
+    {
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        checkpoint.Complete(snapshot, authenticatedOwner);
+        if (checkpoint.CanonicalContinuationDigest is null
+            || ContinuationDigest != checkpoint.ContinuationDigest
+            || Stage != checkpoint.Stage || HistoryDigest != checkpoint.HistoryDigest)
+            throw Invalid();
+        // Validate before assigning, so refusal cannot leave an accepted digest behind.
+        Complete(snapshot, authenticatedOwner, checkpoint.CanonicalContinuationDigest);
+        CanonicalContinuationDigest = checkpoint.CanonicalContinuationDigest;
+    }
 
     public void Append(ReadOnlySpan<byte> bytes)
     {
@@ -92,9 +138,13 @@ public sealed class WorkspaceRuleEnvironmentTransportVerifier
     /// Publication still requires the server's existing owner scope, remote CAS and
     /// durable original-operation transaction. A client-supplied checkpoint is never accepted.</summary>
     public void Complete(WorkspaceRoamingRuleEnvironmentSnapshot snapshot, string authenticatedOwner)
+        => Complete(snapshot, authenticatedOwner, CanonicalContinuationDigest);
+
+    private void Complete(WorkspaceRoamingRuleEnvironmentSnapshot snapshot, string authenticatedOwner,
+        string? canonicalContinuationDigest)
     {
         if (!snapshot.IsValid(authenticatedOwner)) throw Invalid();
-        Complete(snapshot.RuleEnvironment);
+        Complete(snapshot.RuleEnvironment, canonicalContinuationDigest);
         if (!Enum.TryParse<WorkspaceDocumentFormat>(snapshot.Format, true, out var format)
             || Identity.GetValueOrDefault("Snapshot.Workspace.Document.Format") != ((int)format).ToString(System.Globalization.CultureInfo.InvariantCulture)
             || Identity.GetValueOrDefault("Snapshot.Workspace.Document.State.RulesetId") != snapshot.RulesetId
@@ -106,6 +156,9 @@ public sealed class WorkspaceRuleEnvironmentTransportVerifier
     }
 
     public void Complete(WorkspaceRuleEnvironmentTransfer transfer)
+        => Complete(transfer, CanonicalContinuationDigest);
+
+    private void Complete(WorkspaceRuleEnvironmentTransfer transfer, string? canonicalContinuationDigest)
     {
         var b = transfer.Binding;
         if ((Stage != 13 && Stage != 15) || IntegerBytes != 0 || Archive.Length != transfer.ByteLength || "sha256:" + Archive.Digest() != b.ClosureDigest
@@ -114,7 +167,8 @@ public sealed class WorkspaceRuleEnvironmentTransportVerifier
             || Identity.GetValueOrDefault("Snapshot.Workspace.Id.Value") != b.WorkspaceId.Value
             || Identity.GetValueOrDefault("Snapshot.Workspace.ContentRevision") != b.ContentRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)
             || Identity.GetValueOrDefault("Snapshot.Workspace.SavedRevision") != b.SavedRevision.ToString(System.Globalization.CultureInfo.InvariantCulture)
-            || Identity.GetValueOrDefault("SnapshotDigest") != b.ContinuationDigest || ContinuationDigest != b.ContinuationDigest
+            || Identity.GetValueOrDefault("SnapshotDigest") != b.ContinuationDigest
+            || (canonicalContinuationDigest ?? ContinuationDigest) != b.ContinuationDigest
             || Archives != b.ArchiveCount || ArchiveBytes != b.ArchiveBytes || Campaigns != b.CampaignCount
             || EnvironmentDigest != b.CurrentEnvironmentDigest) throw Invalid();
     }
