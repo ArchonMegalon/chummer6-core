@@ -36,9 +36,9 @@ CANDIDATE_ENGINE_INVENTORY_NAME = "chummer-core-candidate-engine-contract.invent
 CANDIDATE_GM_INVENTORY_NAME = "chummer-core-candidate-gm-edit-runtime.inventory.json"
 # Date/sequence must advance for new candidates; commit hashes do not sort by
 # release order. Keep the source suffix for identity, not version precedence.
-PACKAGE_VERSION = "0.0.0-packageplane.candidate.v20261126.10846.sh5ff17bbc636ec"
+PACKAGE_VERSION = "0.0.0-packageplane.candidate.v20261129.11204.shf6c0f41de9973"
 SOURCE_REPOSITORY = "https://github.com/ArchonMegalon/chummer6-core.git"
-SOURCE_COMMIT = "5ff17bbc636ec160e26a46ef4a89eef73da37a3a"
+SOURCE_COMMIT = "f6c0f41de9973d3d9085deb5c25f53c904b371db"
 SDK_VERSION = "10.0.103"
 SDK_RID = "linux-x64"
 SDK_ARCHIVE_URL = (
@@ -176,7 +176,7 @@ PACKAGE_SPECS = (
     PackageSpec(
         "Chummer.Engine.GmCharacterEdits",
         "Chummer.GmCharacterEdits/Chummer.GmCharacterEdits.csproj",
-        "301bc2ce096d1393364ee3ff6cc0759e19075ab80c562e343b30caea54560e7b",
+        "527b68de82b36057747c55b124d4bcd89be6a3daee66856db5db8c986a44b641",
         "Chummer.Engine.GmCharacterEdits.dll",
         (
             "Chummer.Application",
