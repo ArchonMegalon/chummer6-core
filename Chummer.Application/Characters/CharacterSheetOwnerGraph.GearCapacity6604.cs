@@ -13,6 +13,28 @@ internal sealed partial class CharacterSheetOwnerGraph
         int Rating, decimal Quantity, decimal Remaining, decimal PluginCapacity,
         decimal ArmorCapacity, decimal ArmorPluginCapacity);
 
+    // The same canonical included tree used by Creation, reached through the
+    // reconciled current owner graph. No saved zero or parent marker is proof.
+    internal IReadOnlySet<XElement> CurrentZeroCapacityIncludedGear(XElement calculation)
+    {
+        var result = new HashSet<XElement>();
+        if (!MatchesAmmunitionGraph5701(calculation)) return result;
+        var sourceRows = owners.Where(owner => owner.Kind == "Gear")
+            .DistinctBy(owner => owner.SourceId).Select(owner => owner.Source).ToArray();
+        foreach (var node in calculation.Elements("gears").Elements("gear"))
+        {
+            var matches = owners.Where(owner => owner.Kind == "Gear"
+                && (string?)node.Element("guid") == owner.Id.ToString("D")
+                && ReferenceEquals(owner.Saved.Parent?.Parent, root)).ToArray();
+            if (matches is not [var owner] || owner.Source.Element("gears") is null
+                || !CharacterCreationOwnedGearGraph1233.SameStructure1277(owner.Saved, node)
+                || !CharacterCreationLegacySourceProjector.IsZeroCapacityIncludedStock(
+                    owner.Source.ToString(SaveOptions.DisableFormatting), sourceRows, node)) continue;
+            result.UnionWith(node.DescendantsAndSelf("gear"));
+        }
+        return MatchesAmmunitionGraph5701(calculation) ? result : new HashSet<XElement>();
+    }
+
     internal bool TryEvaluateStandaloneGearCapacity6604(XElement calculation, XElement node,
         out StandaloneGearCapacity6604? capacity)
     {

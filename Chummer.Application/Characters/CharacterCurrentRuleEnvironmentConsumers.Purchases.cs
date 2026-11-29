@@ -132,7 +132,9 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                                 0, 1m, DateTime.UnixEpoch), gearPricePolicy ??= new(settings))
                         || TryCurrentRetainedAmmunition(current, source, item, out var ammunition)
                         && ammunition!.ValidateCatalog(new(current.Current.Id, Guid.Empty, id, 0, 1m, DateTime.UnixEpoch),
-                            gearPricePolicy ??= new(settings)));
+                            gearPricePolicy ??= new(settings))
+                        || careerEffects is not null
+                            && HasCurrentRetainedGearPackage(current, source, careerEffects, item, settings));
                 if (!available && careerEffects is not null)
                     available = careerEffects.NativeGrants.SelectMany(grant => grant.GrantedGearSources ?? [])
                         .Any(grant => grant.SourceId == id.ToString("D") && MatchesSourceXml8074(grant.CanonicalSourceXml));
@@ -342,7 +344,6 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 || !Guid.TryParse(node.Element("guid")?.Value, out var instance)
                 || !int.TryParse(node.Element("rating")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int rating)
                 || !decimal.TryParse(node.Element("qty")?.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal quantity)
-                || node.Elements("children").Any(child => child.HasElements)
                 || !TryAvailablePurchaseEntry(catalog, id, out string key)
                 || !source.TryResolveCareerGearPurchaseSource(id, out var item) || item is null) return null;
             var request = new CharacterCareerGearPurchaseRequest(current.Current.Id, Guid.Empty, id, rating,
@@ -352,8 +353,17 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             int availability;
             string? weaponAuthority = null;
             string? focusAuthority = null;
+            string? packageAuthority = null;
             XElement[] focusEffects = [];
-            if (ParsePurchaseXml(item.SourceXml)?.Element("ammoforweapontype") is not null)
+            if (ParsePurchaseXml(item.SourceXml)?.Element("gears") is not null)
+            {
+                if (native is null || !TryCurrentRetainedGearPackage(source, item, node, settings, request, instance,
+                    out var package)) return null;
+                projectedXml = package!.Payload; unit = package.UnitCost; total = package.TotalCost;
+                availability = package.Availability; legality = package.Legality; packageAuthority = package.SourceDigest;
+            }
+            else if (node.Elements("children").Any(child => child.HasElements)) return null;
+            else if (ParsePurchaseXml(item.SourceXml)?.Element("ammoforweapontype") is not null)
             {
                 if (!TryCurrentRetainedAmmunition(current, source, item, out var ammunition)
                     || !ammunition!.TryProjectSaved(node, request, settings, instance,
@@ -385,6 +395,10 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 if (!TryRetainedFocusValues6511(character, node, settings, focusEffects, out var focusValues)) return null;
                 derived.AddRange(focusValues);
             }
+            else if (packageAuthority is not null)
+                outcomes.Add(new { Saved = node.ToString(SaveOptions.DisableFormatting), Unit = unit, Total = total,
+                    Availability = availability, Legality = legality, item.CatalogDigest, item.ProfileDigest, item.CustomDataDigest,
+                    PackageAuthority = packageAuthority });
             else if (weaponAuthority is null)
                 outcomes.Add(new { Saved = node.ToString(SaveOptions.DisableFormatting), Unit = unit, Total = total,
                     Availability = availability, Legality = legality, item.CatalogDigest, item.ProfileDigest, item.CustomDataDigest });

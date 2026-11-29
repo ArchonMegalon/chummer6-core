@@ -175,6 +175,38 @@ public static partial class CharacterCreationLegacySourceProjector
         => TryBuildCareerPurchasedGearCore(authority, request, settingsXml, null, gearId,
             out payload, out unitCost, out total, out availability, out legality, out error);
 
+    // Existing, source-backed stock packages are replacement-price reads, not
+    // acquisition authority. Keep the ordinary purchase grammar unchanged.
+    internal static bool TryProjectRetainedGearPackage(CharacterCareerGearPurchaseSource authority,
+        IReadOnlyList<CharacterRetainedGearIncludedSource> includedSources, XElement actual,
+        CharacterCareerGearPurchaseRequest request, string settingsXml, Guid gearId,
+        out string payload, out decimal unitCost, out decimal total, out int availability,
+        out string legality)
+    {
+        payload = legality = string.Empty; unitCost = total = 0m; availability = 0;
+        var source = ReadIncludedSource(authority.SourceXml);
+        if (source?.Element("gears") is null || gearId == Guid.Empty
+            || request.SourceId != authority.SourceId || request.Quantity < 1
+            || request.Quantity > int.MaxValue || request.Quantity != decimal.Truncate(request.Quantity)
+            || !TryBuildIncludedTree(source, includedSources, gearId.ToString("D"),
+                (int)request.Quantity, out var expected)
+            || !CharacterCreationOwnedGearGraph1233.SameStructure1277(expected, actual)) return false;
+
+        // Native CreateChild grants the recursively projected children at zero
+        // cost. Prove that persisted tree before decomposing the root for the
+        // shared quantity, legality and settings price policy.
+        var scalar = new XElement(source);
+        scalar.Element("gears")!.Remove();
+        if (!TryBuildCareerPurchasedGear(authority with { SourceXml = scalar.ToString(SaveOptions.DisableFormatting) },
+            request, settingsXml, gearId, out var scalarPayload, out unitCost, out total,
+            out availability, out legality, out _)) return false;
+        var projected = XElement.Parse(scalarPayload);
+        projected.Element("children")!.ReplaceWith(new XElement(expected.Element("children")!));
+        if (!CharacterCreationOwnedGearGraph1233.SameStructure1277(projected, actual)) return false;
+        payload = projected.ToString(SaveOptions.DisableFormatting);
+        return true;
+    }
+
     private static bool TryBuildCareerPurchasedGearCore(CharacterCareerGearPurchaseSource authority,
         CharacterCareerGearPurchaseRequest request, string? settingsXml,
         CharacterCareerGearPurchaseRules.PricePolicy? policy, Guid gearId,

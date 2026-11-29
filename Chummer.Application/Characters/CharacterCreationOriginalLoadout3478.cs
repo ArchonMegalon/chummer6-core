@@ -108,6 +108,7 @@ internal static class CharacterCreationOriginalLoadout3478
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             { "armor", "gear", "cyberware", "bioware", "vehicle", "accessory", "armormod", "weaponmount" };
         var gearCapacities = new List<CharacterSheetOwnerGraph.StandaloneGearCapacity6604>();
+        var includedGear = sourceOwners5925?.CurrentZeroCapacityIncludedGear(graph) ?? new HashSet<XElement>();
         bool StandaloneGear(XElement node)
         {
             if (sourceOwners5925 is null
@@ -126,6 +127,7 @@ internal static class CharacterCreationOriginalLoadout3478
                     && !node.HasAttributes && !node.HasElements && bool.TryParse(node.Value, out bool installed) && !installed
                 || capacityFreeAmmunition(node)
                 || sourceOwners5925?.IsCapacityFreeRetainedFocus6511(graph, node) == true
+                || includedGear.Contains(node)
                 || StandaloneGear(node)
                 || sourceOwners5925?.IsCurrentCritterArmorBonus5925(graph, node) == true);
 
@@ -133,11 +135,11 @@ internal static class CharacterCreationOriginalLoadout3478
         // complete capacity traversal. Neither an empty inventory nor a partly
         // supported graph can manufacture the stock proof. Creation's original
         // inventory and existing weapon/armor branches keep their prior result.
-        if (armor.Length + weapons.Length == 0 && (gearCapacities.Count == 0 || !capacityComplete)) return false;
+        if (armor.Length + weapons.Length == 0 && (gearCapacities.Count + includedGear.Count == 0 || !capacityComplete)) return false;
 
         // The caller rechecks freshness after traversal, including every effect.
         // The digest is output evidence, never authority.
-        result = new(armorEncumbrance, armor.Length, weapons.Length, capacities.Count + gearCapacities.Count,
+        result = new(armorEncumbrance, armor.Length, weapons.Length, capacities.Count + gearCapacities.Count + includedGear.Count,
             capacities.Sum(row => (decimal)row.Remaining),
             gearCapacities.Count == 0
                 ? CharacterCreationFinalizationDigest.Compute(capacities.OrderBy(row => row.InstanceId).ToArray())
@@ -147,6 +149,9 @@ internal static class CharacterCreationOriginalLoadout3478
                     StandaloneGear = gearCapacities.OrderBy(row => row.InstanceId).ToArray()
                 }),
             capacityComplete, noUnarmedTargets, authorityDigest);
+        if (includedGear.Count != 0)
+            result = result with { CapacityDigest = CharacterCreationFinalizationDigest.Compute(new
+                { Stock = result.CapacityDigest, RetainedZeroCapacityIncludedGear = CharacterCreationOwnedGearGraph1233.GraphDigest(graph.Element("gears")!) }) };
         return true;
     }
 
