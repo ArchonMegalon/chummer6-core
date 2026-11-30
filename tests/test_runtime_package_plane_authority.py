@@ -1864,11 +1864,11 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         )
         return source, consumer, publisher
 
-    def test_source_and_consumer_have_independent_unchanged_job_budgets(self) -> None:
+    def test_source_and_consumer_have_independent_job_budgets(self) -> None:
         source, consumer, publisher = self.workflow_jobs()
-        for job in (source, consumer):
+        for job, minutes in ((source, 45), (consumer, 75)):
             with self.subTest(job=job[:80]):
-                self.assertIn("    timeout-minutes: 45\n", job)
+                self.assertIn(f"    timeout-minutes: {minutes}\n", job)
                 self.assertNotIn("continue-on-error", job)
                 self.assertIn("ref: ${{ github.sha }}", job)
                 self.assertIn("persist-credentials: false", job)
