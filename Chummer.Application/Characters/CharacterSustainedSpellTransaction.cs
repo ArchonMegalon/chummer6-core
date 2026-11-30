@@ -104,8 +104,32 @@ public static class CharacterSustainedSpellTransaction
             : new(CharacterSustainedSpellOutcome.Conflict);
     }
 
+    // Imported Priority ranges and owner shapes require the already admitted
+    // current-character context. Never substitute saved totals or ambient sources.
+    internal static CharacterSheetDerivedSection? ReadSheet(WorkspaceStoredDocument saved,
+        ICharacterSourceDataResolver sources, CharacterCreationRuleSourceCapture? captured,
+        CharacterCurrentRuleEnvironmentContext? current)
+    {
+        if (current is null)
+            return CharacterSheetDerivedQuery.ParseWithPriorityGrants3563(saved.Document.Content, sources,
+                CharacterCreationPriorityGrantAuthority3563.Capture(saved, sources));
+        if (captured is null || !ReferenceEquals(current.Current, saved)
+            || current.Stage != CharacterCurrentRuleStage.Career
+            || current.CaptureDigest != captured.IntegrityDigest
+            || !CurrentCharacterRuleSourceSemantics.IsImportedPriorityCareerProfile5667(
+                current.SemanticsProfile, current.SemanticsFingerprint)
+            || !current.VerifyRetainedArchive()) return null;
+        var read = CharacterSheetDerivedQuery.ParseImportedCareer5688(current);
+        return read.IsCurrent ? read.Sheet : null;
+    }
+
     public static bool TryRead(OwnerContextStamp owner, WorkspaceStoredDocument saved,
         ICharacterSourceDataResolver sources, string runtime, string? slot, out CharacterSustainedSpellCatalog? catalog, CharacterCreationRuleSourceCapture? captured = null)
+        => TryRead(owner, saved, sources, runtime, slot, out catalog, captured, null);
+
+    public static bool TryRead(OwnerContextStamp owner, WorkspaceStoredDocument saved,
+        ICharacterSourceDataResolver sources, string runtime, string? slot, out CharacterSustainedSpellCatalog? catalog,
+        CharacterCreationRuleSourceCapture? captured, CharacterCurrentRuleEnvironmentContext? current)
     {
         catalog = null;
         if (!owner.IsValid || !ValidOwner(owner.Owner) || !Gear.IsDigest(runtime) || !Gear.IsGeneration(slot)
@@ -122,9 +146,8 @@ public static class CharacterSustainedSpellTransaction
             ? Gear.TryEnvironment(resolver, saved.Document.Content, out digest)
             : Gear.TryCapturedEnvironment(captured, resolver, saved.Document.Content, out digest);
         if (!Environment(out string environment)) return false;
-        var grants = CharacterCreationPriorityGrantAuthority3563.Capture(saved, resolver);
-        var sheet = CharacterSheetDerivedQuery.ParseWithPriorityGrants3563(saved.Document.Content, resolver, grants);
-        if (sheet.UnavailableReason is not null || sheet.SustainedSpellPreparation is not { } preparation
+        var sheet = ReadSheet(saved, resolver, captured, current);
+        if (sheet is null || sheet.UnavailableReason is not null || sheet.SustainedSpellPreparation is not { } preparation
             || !Environment(out string after) || environment != after) return false;
         var binding = new CharacterSustainedSpellPreparationBinding(owner.Owner.NormalizedValue, owner.Owner.IsLocalSingleUser,
             saved.Id, saved.ContentRevision, saved.SavedRevision, SourceDigest(saved.Document),
@@ -137,6 +160,12 @@ public static class CharacterSustainedSpellTransaction
         CharacterSustainedSpellCatalog current, CharacterSustainedSpellCommand command,
         out WorkspaceDocument? replacement, out CharacterSustainedSpellReceipt? receipt, CharacterCreationRuleSourceCapture? captured = null,
         CharacterCurrentRuleEnvironmentExecution? currentExecution = null)
+        => TryBuild(owner, saved, sources, current, command, out replacement, out receipt, captured, currentExecution, null);
+
+    public static bool TryBuild(OwnerContextStamp owner, WorkspaceStoredDocument saved,
+        ICharacterSourceDataResolver sources, CharacterSustainedSpellCatalog current, CharacterSustainedSpellCommand command,
+        out WorkspaceDocument? replacement, out CharacterSustainedSpellReceipt? receipt, CharacterCreationRuleSourceCapture? captured,
+        CharacterCurrentRuleEnvironmentExecution? currentExecution, CharacterCurrentRuleEnvironmentContext? currentContext)
     {
         replacement = null; receipt = null;
         if (!ValidCommand(command) || !Gear.Same(command.Binding, current.Binding)
@@ -146,7 +175,7 @@ public static class CharacterSustainedSpellTransaction
             || saved.Document.AuxiliaryState.CharacterSustainedSpellReceipts is { Count: >= MaximumReceipts }
             || saved.Document.AuxiliaryState.CharacterSustainedSpellReceipts?.Any(r => r.Command.OperationId == command.OperationId) == true
             || !CharacterSustainedSpellPreparationPlanner.TryBuildConfirmedReplacement(owner.Owner, saved, sources,
-                command.Review, command.ExplicitlyConfirmed, out var proposed, captured, currentExecution) || proposed is null) return false;
+                command.Review, command.ExplicitlyConfirmed, out var proposed, captured, currentExecution, currentContext) || proposed is null) return false;
         receipt = new(command, CommandDigest(command), saved.ContentRevision + 1, Gear.Hash(proposed.Content), "");
         receipt = receipt with { ReceiptDigest = ReceiptDigest(receipt) };
         var entries = (saved.Document.AuxiliaryState.CharacterSustainedSpellReceipts ?? []).Append(receipt).ToArray();

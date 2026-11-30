@@ -20,7 +20,13 @@ public static class CharacterSustainedSpellPreparationPlanner
         ICharacterSourceDataResolver sources, CharacterSustainedSpellPreparationRequest request,
         out CharacterSustainedSpellPreparationReview? review, CharacterCreationRuleSourceCapture? captured = null,
         CharacterCurrentRuleEnvironmentExecution? currentExecution = null)
-        => TryBuild(owner, saved, sources, request, out review, out _, captured, currentExecution);
+        => TryBuild(owner, saved, sources, request, out review, out _, captured, currentExecution, null);
+
+    public static bool TryPreview(OwnerScope owner, WorkspaceStoredDocument saved,
+        ICharacterSourceDataResolver sources, CharacterSustainedSpellPreparationRequest request,
+        out CharacterSustainedSpellPreparationReview? review, CharacterCreationRuleSourceCapture? captured,
+        CharacterCurrentRuleEnvironmentExecution? currentExecution, CharacterCurrentRuleEnvironmentContext? current)
+        => TryBuild(owner, saved, sources, request, out review, out _, captured, currentExecution, current);
 
     // Producing this replacement is NOT committing it. In particular this method
     // cannot prove one commit or recover an unknown result. Do not expose it as an
@@ -29,10 +35,17 @@ public static class CharacterSustainedSpellPreparationPlanner
         ICharacterSourceDataResolver sources, CharacterSustainedSpellPreparationReview reviewed,
         bool explicitlyConfirmed, out WorkspaceDocument? replacement, CharacterCreationRuleSourceCapture? captured = null,
         CharacterCurrentRuleEnvironmentExecution? currentExecution = null)
+        => TryBuildConfirmedReplacement(owner, current, sources, reviewed, explicitlyConfirmed,
+            out replacement, captured, currentExecution, null);
+
+    public static bool TryBuildConfirmedReplacement(OwnerScope owner, WorkspaceStoredDocument current,
+        ICharacterSourceDataResolver sources, CharacterSustainedSpellPreparationReview reviewed,
+        bool explicitlyConfirmed, out WorkspaceDocument? replacement, CharacterCreationRuleSourceCapture? captured,
+        CharacterCurrentRuleEnvironmentExecution? currentExecution, CharacterCurrentRuleEnvironmentContext? currentContext)
     {
         replacement = null;
         if (!explicitlyConfirmed || reviewed is null
-            || !TryBuild(owner, current, sources, reviewed.Request, out var fresh, out var candidate, captured, currentExecution)
+            || !TryBuild(owner, current, sources, reviewed.Request, out var fresh, out var candidate, captured, currentExecution, currentContext)
             || !CharacterCareerGearEquipmentTransaction.Same(reviewed, fresh)) return false;
         replacement = candidate;
         return true;
@@ -41,7 +54,7 @@ public static class CharacterSustainedSpellPreparationPlanner
     private static bool TryBuild(OwnerScope owner, WorkspaceStoredDocument saved,
         ICharacterSourceDataResolver sources, CharacterSustainedSpellPreparationRequest request,
         out CharacterSustainedSpellPreparationReview? review, out WorkspaceDocument? replacement, CharacterCreationRuleSourceCapture? captured,
-        CharacterCurrentRuleEnvironmentExecution? currentExecution)
+        CharacterCurrentRuleEnvironmentExecution? currentExecution, CharacterCurrentRuleEnvironmentContext? current)
     {
         review = null;
         replacement = null;
@@ -66,9 +79,14 @@ public static class CharacterSustainedSpellPreparationPlanner
                 ? CharacterCareerGearEquipmentTransaction.TryEnvironment(resolver, xml, out digest)
                 : CharacterCareerGearEquipmentTransaction.TryCapturedEnvironment(captured, resolver, xml, out digest);
             if (!Environment(out string environment)) return false;
-            var grants = CharacterCreationPriorityGrantAuthority3563.Capture(saved, resolver);
-            var before = CharacterSheetDerivedQuery.ParseWithPriorityGrants3563(xml, resolver, grants);
-            if (before.UnavailableReason is not null || before.AuthorityDigest is null
+            if (current is not null && (currentExecution is null
+                || current.SemanticsProfile != currentExecution.ExecutionProfile
+                || current.SemanticsFingerprint != currentExecution.ExecutionProfileFingerprint)) return false;
+            var grants = current is null ? CharacterCreationPriorityGrantAuthority3563.Capture(saved, resolver) : null;
+            var before = current is null
+                ? CharacterSheetDerivedQuery.ParseWithPriorityGrants3563(xml, resolver, grants)
+                : CharacterSustainedSpellTransaction.ReadSheet(saved, resolver, captured, current);
+            if (before is null || before.UnavailableReason is not null || before.AuthorityDigest is null
                 || before.SustainedSpellPreparation is not { } preparation || preparation.Objects.Count >= 1024)
                 return false;
             var option = preparation.Options.SingleOrDefault(o => o.SpellId == request.SpellId);
@@ -97,9 +115,12 @@ public static class CharacterSustainedSpellPreparationPlanner
             // the proposal from the same private source closure with the admitted
             // semantics; never relax that resolver's original-character fence.
             var afterResolver = resolver;
+            var proposedSaved = saved with { Document = saved.Document with { State = saved.Document.State with { Payload = proposed } } };
+            CharacterCreationRuleSourceCapture? afterCapture = null;
+            CharacterCurrentRuleEnvironmentContext? afterContext = null;
             if (captured is not null)
             {
-                var afterCapture = captured.RecaptureCurrentEnvironment(proposed,
+                afterCapture = captured.RecaptureCurrentEnvironment(proposed,
                     currentExecution!.ExecutionProfile, currentExecution.ExecutionProfileFingerprint);
                 if (afterCapture is null || !afterCapture.MatchesOriginalCharacter(proposed)
                     || afterCapture.EffectivePolicyDigest != captured.EffectivePolicyDigest) return false;
@@ -107,9 +128,18 @@ public static class CharacterSustainedSpellPreparationPlanner
                     currentExecution.ExecutionProfile, currentExecution.ExecutionProfileFingerprint);
                 if (afterResolution is null) return false;
                 afterResolver = afterResolution.Resolver;
+                if (current is not null)
+                {
+                    afterContext = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(
+                        proposedSaved, afterCapture, current.Queries);
+                    if (afterContext is null || afterContext.SemanticsProfile != current.SemanticsProfile
+                        || afterContext.SemanticsFingerprint != current.SemanticsFingerprint) return false;
+                }
             }
-            var after = CharacterSheetDerivedQuery.ParseWithPriorityGrants3563(proposed, afterResolver, grants);
-            if (after.UnavailableReason is not null || after.AuthorityDigest is null
+            var after = current is null
+                ? CharacterSheetDerivedQuery.ParseWithPriorityGrants3563(proposed, afterResolver, grants)
+                : CharacterSustainedSpellTransaction.ReadSheet(proposedSaved, afterResolver, afterCapture, afterContext);
+            if (after is null || after.UnavailableReason is not null || after.AuthorityDigest is null
                 || after.SustainedSpellPreparation is not { } next
                 || next.Objects.Count != preparation.Objects.Count + 1
                 || !next.Objects.Take(preparation.Objects.Count).SequenceEqual(preparation.Objects)

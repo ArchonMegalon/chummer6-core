@@ -45,7 +45,8 @@ public sealed partial class FileWorkspaceStore
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return new(CharacterSustainedSpellOutcome.Unavailable);
         var resolver = SustainedResolver(current, sources);
-        if (!Tx.TryRead(owner, saved, resolver, SustainedSpellRuntimeDigest, ReadContinuationSlotUnderLease(path), out var catalog, current?.Capture))
+        var currentContext = LearningContext5703(current, saved);
+        if (!Tx.TryRead(owner, saved, resolver, SustainedSpellRuntimeDigest, ReadContinuationSlotUnderLease(path), out var catalog, current?.Capture, currentContext))
             return new(CharacterSustainedSpellOutcome.Unavailable);
         CharacterSustainedSpellCommand? command = null;
         if (displayed is not null)
@@ -53,10 +54,10 @@ public sealed partial class FileWorkspaceStore
             if (!Gear.Same(displayed, catalog!.Binding) || operationId == Guid.Empty || request is null
                 || ReadSustainedCancellations(path).Entries.Any(r => r.Command.OperationId == operationId)
                 || saved.Document.AuxiliaryState.CharacterSustainedSpellReceipts?.Any(r => r.Command.OperationId == operationId) == true
-                || !CharacterSustainedSpellPreparationPlanner.TryPreview(owner.Owner, saved, resolver, request, out var review, current?.Capture, current?.Execution)
+                || !CharacterSustainedSpellPreparationPlanner.TryPreview(owner.Owner, saved, resolver, request, out var review, current?.Capture, current?.Execution, currentContext)
                 || review is null || !Gear.Same(review.Binding, displayed.Preparation)) return new(CharacterSustainedSpellOutcome.Conflict);
             command = new(operationId, displayed, review);
-            if (!Tx.TryBuild(owner, saved, resolver, catalog!, command with { ExplicitlyConfirmed = true }, out _, out _, current?.Capture, current?.Execution))
+            if (!Tx.TryBuild(owner, saved, resolver, catalog!, command with { ExplicitlyConfirmed = true }, out _, out _, current?.Capture, current?.Execution, currentContext))
                 return new(CharacterSustainedSpellOutcome.Unavailable);
         }
         current?.ValidateReadObservation();
@@ -233,8 +234,9 @@ public sealed partial class FileWorkspaceStore
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return new(CharacterSustainedSpellOutcome.Unavailable);
         var resolver = SustainedResolver(current, sources);
-        if (!Tx.TryRead(owner, saved, resolver, SustainedSpellRuntimeDigest, ReadContinuationSlotUnderLease(path), out var catalog, current?.Capture)
-            || !Tx.TryBuild(owner, saved, resolver, catalog!, command, out var replacement, out var receipt, current?.Capture, current?.Execution))
+        var currentContext = LearningContext5703(current, saved);
+        if (!Tx.TryRead(owner, saved, resolver, SustainedSpellRuntimeDigest, ReadContinuationSlotUnderLease(path), out var catalog, current?.Capture, currentContext)
+            || !Tx.TryBuild(owner, saved, resolver, catalog!, command, out var replacement, out var receipt, current?.Capture, current?.Execution, currentContext))
             return new(CharacterSustainedSpellOutcome.Conflict);
         var after = saved with { Document = replacement!, ContentRevision = receipt!.CommittedRevision, SavedRevision = receipt.CommittedRevision };
         if (!IsValidAuxiliaryState(id, after.ContentRevision, after.Document.AuxiliaryState, current?.Recovery))
@@ -264,8 +266,8 @@ public sealed partial class FileWorkspaceStore
             token.ThrowIfCancellationRequested(); CheckSustainedOwner(owner, owners, lease);
             if (Tx.CommandDigest(command) != originalDigest
                 || LookupSustainedUnderLease(owner.Owner, path, Tx.Original(command)).Outcome != CharacterSustainedSpellOutcome.NotFound
-                || !Tx.TryRead(owner, saved, resolver, SustainedSpellRuntimeDigest, ReadContinuationSlotUnderLease(path), out var fresh, current?.Capture)
-                || !Tx.TryBuild(owner, saved, resolver, fresh!, command, out var finalDocument, out var finalReceipt, current?.Capture, current?.Execution)
+                || !Tx.TryRead(owner, saved, resolver, SustainedSpellRuntimeDigest, ReadContinuationSlotUnderLease(path), out var fresh, current?.Capture, currentContext)
+                || !Tx.TryBuild(owner, saved, resolver, fresh!, command, out var finalDocument, out var finalReceipt, current?.Capture, current?.Execution, currentContext)
                 || !Gear.Same(finalDocument, after.Document) || !Gear.Same(finalReceipt, receipt))
                 throw new IOException("sustained_original_review_changed");
         });
@@ -343,7 +345,8 @@ public sealed partial class FileWorkspaceStore
             || previous.ContentRevision != receipt.Command.Binding.Preparation.ContentRevision
             || record.ContentRevision != receipt.CommittedRevision || record.SavedRevision != record.ContentRevision
             || !Gear.Same(previous.LocalHistory, record.LocalHistory)
-            || !Gear.Same(record.AuxiliaryState! with { CharacterSustainedSpellReceipts = before }, previous.AuxiliaryState))
+            || !Gear.Same(record.AuxiliaryState! with { CharacterSustainedSpellReceipts = before },
+                previous.AuxiliaryState ?? WorkspaceDocumentAuxiliaryState.Empty))
             throw new IOException("Sustained operation must preserve the full auxiliary state and append exactly one receipt.");
         admission.ValidateRecordBinding(record);
     }
