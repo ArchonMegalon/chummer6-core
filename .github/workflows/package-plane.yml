@@ -321,7 +321,7 @@ jobs:
       runtime-artifact-id: ${{ steps.upload-runtime-package-bundle.outputs.artifact-id }}
       runtime-artifact-digest: ${{ steps.upload-runtime-package-bundle.outputs.artifact-digest }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
