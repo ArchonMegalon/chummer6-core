@@ -65,8 +65,8 @@ class RuntimePackageLockTests(unittest.TestCase):
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
     def test_candidate_is_bound_to_exact_workspace_native_payload_integration(self) -> None:
-        self.assertEqual("1e8ac91bcca402b9618cf3ae0e9875235d61924a", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261130.11215.sh1e8ac91bcca40", runtime.PACKAGE_VERSION)
+        self.assertEqual("da41fa5342681f77e33db9cd0caef91ae2473d39", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261204.12041.shda41fa534268", runtime.PACKAGE_VERSION)
 
     def test_workspace_native_payload_roundtrips_are_in_the_required_consumer(self) -> None:
         verifier = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
