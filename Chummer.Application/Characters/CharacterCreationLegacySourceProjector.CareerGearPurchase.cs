@@ -175,10 +175,9 @@ public static partial class CharacterCreationLegacySourceProjector
         => TryBuildCareerPurchasedGearCore(authority, request, settingsXml, null, gearId,
             out payload, out unitCost, out total, out availability, out legality, out error);
 
-    // Existing, source-backed stock packages are replacement-price reads, not
-    // acquisition authority. Keep the ordinary purchase grammar unchanged.
+    // Replacement pricing for existing stock uses its saved tree and retained sources.
     internal static bool TryProjectRetainedGearPackage(CharacterCareerGearPurchaseSource authority,
-        IReadOnlyList<CharacterRetainedGearIncludedSource> includedSources, XElement actual,
+        IReadOnlyList<CharacterCreationGearIncludedSource> includedSources, XElement actual,
         CharacterCareerGearPurchaseRequest request, string settingsXml, Guid gearId,
         out string payload, out decimal unitCost, out decimal total, out int availability,
         out string legality)
@@ -197,7 +196,7 @@ public static partial class CharacterCreationLegacySourceProjector
         // shared quantity, legality and settings price policy.
         var scalar = new XElement(source);
         scalar.Element("gears")!.Remove();
-        if (!TryBuildCareerPurchasedGear(authority with { SourceXml = scalar.ToString(SaveOptions.DisableFormatting) },
+        if (!TryBuildCareerPurchasedGear(authority with { Included = null, SourceXml = scalar.ToString(SaveOptions.DisableFormatting) },
             request, settingsXml, gearId, out var scalarPayload, out unitCost, out total,
             out availability, out legality, out _)) return false;
         var projected = XElement.Parse(scalarPayload);
@@ -221,6 +220,8 @@ public static partial class CharacterCreationLegacySourceProjector
         { error = "gear_ammunition_category_required_or_stale"; return false; }
         if (!TryBuildCareerGearFromSource(source!, request, settingsXml, policy, gearId,
             out payload, out unitCost, out total, out availability, out legality, out error)) return false;
+        if (authority.Included is not null
+            && !TryAppendCareerIncludedGear(authority, request, gearId, ref payload, out error)) return false;
         if (request.Ammunition is { } choice)
         {
             var gear = XElement.Parse(payload);
@@ -328,6 +329,16 @@ public static partial class CharacterCreationLegacySourceProjector
                 { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = CharacterCreationGearRules.MaximumSourceNodeLength });
             var original = XElement.Load(reader);
             if (original.Name != "gear" || original.HasAttributes || original.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value))) return false;
+            if (original.Element("gears") is not null)
+            {
+                if (!TryReadCareerIncludedSources(authority, out _))
+                { error = "gear_included_sources_unresolved"; return false; }
+                // Only the scalar price reader omits the already validated tree.
+                // The quote retains the full source and materializes its free children.
+                original.Element("gears")!.Remove();
+            }
+            else if (authority.Included is not null)
+            { error = "gear_included_source_mismatch"; return false; }
             var unsupported = original.Elements().FirstOrDefault(e => e.Name.NamespaceName.Length != 0 || (!s_GearSourceChildren.Contains(e.Name.LocalName) && e.Name != "addoncategory"));
             if (unsupported is not null) { error = "gear_source_field_unsupported:" + unsupported.Name.LocalName; return false; }
             // Like the existing granted-gear adapter, retain addon categories in source evidence;

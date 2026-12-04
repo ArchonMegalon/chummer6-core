@@ -345,3 +345,6 @@ public sealed record CharacterCreationGearResult<T>(
 
 /// <summary>Real ApplyDraft review identity and funding replayed at the purchase revision; never permission.</summary>
 public sealed record CharacterCreationCompositePurchaseBinding(string BaselineDigest, string BaselineReviewDigest, decimal TotalStartingNuyen);
+
+/// <summary>Unmodified effective gear.xml dependency, bound into source and receipt digests.</summary>
+public sealed record CharacterCreationGearIncludedSource(Guid SourceId, string SourceNodeXml, string SourceNodeDigest);

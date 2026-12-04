@@ -4,19 +4,17 @@ using Chummer.Contracts.Characters;
 
 namespace Chummer.Application.Characters;
 
-internal sealed record CharacterRetainedGearIncludedSource(Guid SourceId, string SourceNodeXml, string SourceNodeDigest);
-
 public static partial class CharacterCreationLegacySourceProjector
 {
-    // Read-only reconstruction of already owned stock; no Creation receipt or purchase authority.
+    // Resolve the included source graph. The caller verifies ownership or purchase authority.
     internal static bool TryResolveIncludedGearSources(string sourceXml, IEnumerable<XElement> rows,
-        out IReadOnlyList<CharacterRetainedGearIncludedSource>? sources)
+        out IReadOnlyList<CharacterCreationGearIncludedSource>? sources)
     {
         sources = null;
         XElement? root = ReadIncludedSource(sourceXml);
         if (root?.Element("gears") is null) return false;
         XElement[] catalog = rows.ToArray();
-        var resolved = new Dictionary<Guid, CharacterRetainedGearIncludedSource>();
+        var resolved = new Dictionary<Guid, CharacterCreationGearIncludedSource>();
         var visiting = new HashSet<Guid>();
         bool Visit(XElement source, int depth)
         {
@@ -36,7 +34,7 @@ public static partial class CharacterCreationLegacySourceProjector
             return true;
         }
         if (!Visit(root, 0)) return false;
-        CharacterRetainedGearIncludedSource[] captured = resolved.Values.ToArray();
+        CharacterCreationGearIncludedSource[] captured = resolved.Values.ToArray();
         if (!TryBuildIncludedTree(root, captured, "00000000-0000-0000-0000-000000000001", 1, out _)) return false;
         sources = captured;
         return true;
@@ -83,13 +81,13 @@ public static partial class CharacterCreationLegacySourceProjector
             && reference.Nodes().All(n => n is not XText t || string.IsNullOrWhiteSpace(t.Value)));
     }
 
-    private static bool TryBuildIncludedTree(XElement root, IReadOnlyList<CharacterRetainedGearIncludedSource> sources,
+    private static bool TryBuildIncludedTree(XElement root, IReadOnlyList<CharacterCreationGearIncludedSource> sources,
         string rootId, int quantity, out XElement gear)
     {
         gear = new XElement("gear");
         if (sources.Count is < 1 or > 32) return false;
         var catalog = new Dictionary<Guid, XElement>();
-        foreach (CharacterRetainedGearIncludedSource item in sources)
+        foreach (CharacterCreationGearIncludedSource item in sources)
         {
             if (item is null || !CharacterCreationGearRules.DigestsEqual(item.SourceNodeDigest,
                     CharacterCreationGearRules.ComputeSourceNodeDigest(item.SourceNodeXml))) return false;

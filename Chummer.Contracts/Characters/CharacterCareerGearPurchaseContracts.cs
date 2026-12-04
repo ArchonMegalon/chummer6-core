@@ -29,9 +29,20 @@ public sealed record CharacterCareerGearPurchaseAmmunitionAuthority(string Weapo
 public sealed record CharacterCareerGearPurchaseSource(Guid SourceId, string Name, string SourceBook,
     string SourceXml, string CatalogDigest, string ProfileDigest, string CustomDataDigest)
 {
+    /// <summary>Core-captured default children and current source-policy proof; never request attachments.
+    /// Null for ordinary single-node gear, preserving existing serialized receipts.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCareerGearPurchaseIncludedAuthority? Included { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCareerGearPurchaseAmmunitionAuthority? Ammunition { get; init; }
 }
+
+/// <summary>Sources retain exact effective child XML and node digests from the Creation resolver.
+/// AuthorityDigest binds the root/child source receipts, including ordered profile/custom-data policy.
+/// Display and holdings use the existing quote's GearXml; this is replay evidence, not a price list.</summary>
+public sealed record CharacterCareerGearPurchaseIncludedAuthority(
+    IReadOnlyList<CharacterCreationGearIncludedSource> Sources, string AuthorityDigest);
 
 public sealed record CharacterCareerGearPurchaseBinding(string OwnerId, CharacterWorkspaceId WorkspaceId,
     long WorkspaceRevision, string SourceDigest, string AuxiliaryStateDigest, string RuleStateDigest, string RuntimeDigest);

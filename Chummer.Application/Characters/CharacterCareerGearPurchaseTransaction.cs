@@ -197,7 +197,8 @@ public static class CharacterCareerGearPurchaseTransaction
             || source.ProfileDigest != resolved[0].ProfileDigest || source.CustomDataDigest != resolved[0].CustomDataDigest))
         { error = "gear_catalog_source_identity_mismatch"; return false; }
         sources = Array.AsReadOnly(resolved.OrderBy(source => source.SourceId)
-            .Select(source => CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context)).ToArray());
+            .Select(source => CharacterCreationLegacySourceProjector.BindCareerIncludedSource(
+                CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context), context)).ToArray());
         error = string.Empty;
         return true;
     }
@@ -221,7 +222,8 @@ public static class CharacterCareerGearPurchaseTransaction
             || string.IsNullOrWhiteSpace(settings) || string.IsNullOrWhiteSpace(authority)
             || !context.TryResolveCareerGearPurchaseSource(sourceId, out source) || !IsValidSource(source)
             || source!.SourceId != sourceId) return false;
-        source = CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context);
+        source = CharacterCreationLegacySourceProjector.BindCareerIncludedSource(
+            CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context), context);
         digest = RuleDigest(source, settings, authority);
         return true;
     }
@@ -250,7 +252,12 @@ public static class CharacterCareerGearPurchaseTransaction
         if (!IsBoundCommand(command) || snapshot.Source.SourceId != request.SourceId
             || snapshot.Binding.RuleStateDigest != RuleDigest(snapshot.Source, snapshot.SettingsXml, snapshot.SettingsAuthority)) return false;
         if (!TryQuote(command, snapshot.Source, snapshot.SettingsXml, snapshot.SettingsAuthority, snapshot.Nuyen, out var quote, out error)) return false;
-        if (snapshot.ExpenseIds.Contains(quote!.ExpenseId) || snapshot.GearIds.Contains(quote.GearId))
+        var purchasedIds = XElement.Parse(quote!.GearXml).DescendantsAndSelf("gear")
+            .Select(gear => Guid.Parse(gear.Element("guid")!.Value)).ToArray();
+        if (snapshot.ExpenseIds.Contains(quote.ExpenseId)
+            || purchasedIds.Any(id => id == Guid.Empty || snapshot.GearIds.Contains(id))
+            || purchasedIds.Distinct().Count() != purchasedIds.Length
+            || snapshot.GearIds.Count + purchasedIds.Length >= 100_000)
         { error = "gear_instance_identity_conflict"; return false; }
         preview = CreatePreview(command, quote); error = string.Empty; return true;
     }
