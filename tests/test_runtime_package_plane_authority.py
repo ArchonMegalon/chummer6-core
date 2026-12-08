@@ -64,9 +64,20 @@ class RuntimePackageLockTests(unittest.TestCase):
         self.assertIn(f'candidate_version="{runtime.PACKAGE_VERSION}"',
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
-    def test_candidate_is_bound_to_exact_workspace_native_payload_integration(self) -> None:
-        self.assertEqual("295c008c678c2d4f5f3012c9ff56842d5e432960", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261208.91946.sh295c008c678c2", runtime.PACKAGE_VERSION)
+    def test_candidate_is_bound_to_exact_sr5_recovery_backport(self) -> None:
+        self.assertEqual("01fec7f0e4c427ea2d0b70f032ab6c05b2f5ba3c", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261208.195323.sh01fec7f0e4c42", runtime.PACKAGE_VERSION)
+
+    def test_recovery_transaction_rows_are_in_the_required_consumer(self) -> None:
+        verifier = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
+        selected = verifier.split("natural_recovery_filter='", 1)[1].split("'", 1)[0]
+        self.assertEqual("FullyQualifiedName~CharacterSr5NaturalRecoveryTransactionTests", selected)
+        isolated_test = verifier.split('dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1]
+        self.assertIn("$portable_workspace_filter|$natural_recovery_filter|", isolated_test)
+
+    def test_recovery_candidate_advances_past_previous_shared_release(self) -> None:
+        dated = runtime.PACKAGE_VERSION.split("candidate.v", 1)[1].split(".")
+        self.assertGreater((int(dated[0]), int(dated[1])), (20261208, 91946))
 
     def test_workspace_native_payload_roundtrips_are_in_the_required_consumer(self) -> None:
         verifier = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
@@ -501,7 +512,7 @@ class RuntimePackageLockTests(unittest.TestCase):
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(encoding="utf-8")
         self.assertIn("\nprivate_runtime_filter='FullyQualifiedName~PrivateWorkspaceRuleRuntimeTests|FullyQualifiedName~RequestOwnerContextLifetimeTests'\n", script)
         invocation = script.split('dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1].split('\n\n', 1)[0]
-        self.assertIn('$source_input_filter|$private_runtime_filter|$career_magic_filter|$sr6_spell_runtime_filter|$portable_workspace_filter|FullyQualifiedName~WorkspaceContinuation', invocation)
+        self.assertIn('$source_input_filter|$private_runtime_filter|$career_magic_filter|$sr6_spell_runtime_filter|$portable_workspace_filter|$natural_recovery_filter|FullyQualifiedName~WorkspaceContinuation', invocation)
         self.assertIn('--no-restore', invocation)
 
     def test_isolated_consumer_compiles_and_executes_complete_continuation_boundaries(self) -> None:
