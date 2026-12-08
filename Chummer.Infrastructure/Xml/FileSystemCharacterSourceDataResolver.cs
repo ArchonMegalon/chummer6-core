@@ -90,6 +90,25 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
 
         public string PathOrderKey(string path) => _retained?.PathOrderKey(path) ?? path;
 
+        // Policy receipts include the serialized <books> element. Historical captures
+        // used the XML writer's native newline convention, retained by the archive.
+        public string BooksPolicyXml(XElement books)
+        {
+            if (_retained is not { IsPortable: true } inputs ||
+                inputs.SourcePathSeparator == Path.DirectorySeparatorChar)
+                return books.ToString(SaveOptions.DisableFormatting);
+
+            var buffer = new StringBuilder();
+            var settings = new XmlWriterSettings
+            {
+                OmitXmlDeclaration = true,
+                NewLineChars = inputs.SourcePathSeparator == '\\' ? "\r\n" : "\n"
+            };
+            using (var writer = XmlWriter.Create(buffer, settings))
+                books.WriteTo(writer);
+            return buffer.ToString();
+        }
+
         // Only the private retained resolver can supply this immutable byte and
         // inventory owner. A digest, public context or live-file snapshot cannot.
         public bool HasImmutableRetainedInputs7956 => _retained is not null;
@@ -3246,7 +3265,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             XElement[] bookNodes = settings.Elements("books").Take(2).ToArray();
             string? booksDigest = bookNodes.Length == 1 && bookNodes[0].Elements().All(node =>
                 node.Name == "book" && !node.HasElements && !node.HasAttributes)
-                ? CharacterCreationFinalizationDigest.Compute(bookNodes[0].ToString(SaveOptions.DisableFormatting)) : null;
+                ? CharacterCreationFinalizationDigest.Compute(_sourceInputs.BooksPolicyXml(bookNodes[0])) : null;
 
             List<CharacterCreationPolicySettingCoverage> rows;
             if (nativeMethod)
