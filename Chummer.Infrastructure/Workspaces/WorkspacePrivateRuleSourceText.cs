@@ -18,6 +18,47 @@ internal static class WorkspacePrivateRuleSourceText
         // or execution capability. Only these exact typed members carry it.
         switch (model)
         {
+            case CharacterCareerGearPurchaseSource source when member == nameof(source.SourceXml):
+            {
+                // Career retains the effective catalog gear node, including selecttext
+                // XPath. Only this typed source member gets rule-schema interpretation;
+                // receipt rule digests and retained-source replay still bind its authority.
+                if (value != source.SourceXml || source.SourceId == Guid.Empty
+                    || !IsCareerRuleDigest(source.CatalogDigest)
+                    || !IsCareerRuleDigest(source.ProfileDigest)
+                    || !IsCareerRuleDigest(source.CustomDataDigest))
+                    throw WorkspacePrivateRuleSourceClosure.Rejected();
+                RetainedCharacterRuleSourceInputs.ValidatePortableRuleSourceNodeXml(value, "gears", "gear");
+                var root = System.Xml.Linq.XElement.Parse(value);
+                var ids = root.Elements("id").Take(2).ToArray();
+                if (ids.Length != 1 || ids[0].HasElements || ids[0].HasAttributes
+                    || !Guid.TryParse(ids[0].Value, out var sourceId) || sourceId != source.SourceId)
+                    throw WorkspacePrivateRuleSourceClosure.Rejected();
+                return true;
+            }
+            case CharacterCareerGearPurchaseQuote quote when member == nameof(quote.SettingsAuthority):
+            {
+                // The production Career witness frames four scalar identifiers and
+                // the exact settings XML with NUL separators. Its XML closing tags
+                // are markup, not absolute paths. Only this typed witness gets the
+                // split; prose and every XML value keep the existing privacy gate.
+                string[] parts = value.Split('\0');
+                if (value != quote.SettingsAuthority || parts.Length != 5
+                    || parts[0] != "sr5-career-settings-profile/v1"
+                    || !(Guid.TryParse(parts[1], out _) || CharacterRetainedSettingsFile.IsFileSelector(parts[1]))
+                    || quote.Source is null || parts[2] != quote.Source.ProfileDigest
+                    || !IsCareerSourceDigest(parts[2]) || !IsCareerSourceDigest(parts[3])
+                    || parts[4] != quote.SettingsXml || !parts[4].StartsWith("<settings>", StringComparison.Ordinal))
+                    throw WorkspacePrivateRuleSourceClosure.Rejected();
+                foreach (string scalar in parts.Take(4))
+                    RetainedCharacterRuleSourceInputs.ValidatePortableTransferText(scalar);
+                RetainedCharacterRuleSourceInputs.ValidatePortableTransferDocumentText(parts[4]);
+                // Unlike ordinary prose beginning with '<', this member must be
+                // a complete settings document, exactly as the producer emits it.
+                try { _ = System.Xml.Linq.XElement.Parse(parts[4]); }
+                catch (System.Xml.XmlException) { throw WorkspacePrivateRuleSourceClosure.Rejected(); }
+                return true;
+            }
             case WorkspaceDocumentState document when member == nameof(document.Payload)
                 && document.RulesetId == RulesetDefaults.Sr5 && document.SchemaVersion == 1
                 && document.PayloadKind is "sr5/chum5-xml" or "workspace":
@@ -110,6 +151,14 @@ internal static class WorkspacePrivateRuleSourceText
         RetainedCharacterRuleSourceInputs.ValidatePortableRuleSourceNodeXml(value, sourceNode.Container, sourceNode.Element);
         return true;
     }
+
+    private static bool IsCareerSourceDigest(string value)
+        => value.Length == 71 && value.StartsWith("sha256:", StringComparison.Ordinal)
+            && value.AsSpan(7).IndexOfAnyExcept("0123456789abcdef") < 0;
+
+    private static bool IsCareerRuleDigest(string value)
+        => value is not null && (IsCareerSourceDigest(value)
+            || value.Length == 64 && value.AsSpan().IndexOfAnyExcept("0123456789abcdef") < 0);
 
     private static int ValidateLifestyleLocationPath(string value, string? path, string? digest, Guid? sourceId)
     {

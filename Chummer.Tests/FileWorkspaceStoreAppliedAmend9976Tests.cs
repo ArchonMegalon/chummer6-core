@@ -17,7 +17,7 @@ using Owners9976 = Chummer.Tests.CharacterCreationAttributesServiceTests.Allocat
 namespace Chummer.Tests;
 
 [TestClass]
-public sealed class FileWorkspaceStoreAppliedAmend9976Tests
+public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
 {
     [DataTestMethod]
     [DataRow(false, 80)]
@@ -1008,6 +1008,7 @@ public sealed class FileWorkspaceStoreAppliedAmend9976Tests
             {
                 string target = Path.Combine(destination, Path.GetRelativePath(source, file));
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!); File.Copy(file, target, true);
+                File.SetAttributes(target, FileAttributes.Normal); // Frozen inputs may be read-only; only the disposable copy is mutable.
             }
         }
     }
