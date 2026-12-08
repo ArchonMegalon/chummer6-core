@@ -40,6 +40,8 @@ public static class CharacterSr5NaturalRecoveryTransaction
         && new OwnerScope(c.OwnerId).NormalizedValue == c.OwnerId
         && IsDigest(c.AuxiliaryDigest) && IsDigest(c.LedgerDigest) && IsDigest(c.QuoteDigest) && IsDigest(c.ActivityDigest)
         && (c.CurrentEnvironmentDigest is null || IsDigest(c.CurrentEnvironmentDigest))
+        && (c.LocalIncarnationId is null || (Guid.TryParseExact(c.LocalIncarnationId, "N", out var incarnation)
+            && incarnation != Guid.Empty && incarnation.ToString("N") == c.LocalIncarnationId))
         && c.ReviewDigest == ReviewDigest(c);
 
     public static IReadOnlyList<Sr5RecoveryActivity> Activities(Sr5RecoveryLedger? ledger) =>
@@ -104,6 +106,7 @@ public static class CharacterSr5NaturalRecoveryTransaction
                 else
                 {
                     if (prior is null || prior.Command.OwnerId != op.Command.OwnerId
+                        || prior.Command.LocalIncarnationId != op.Command.LocalIncarnationId
                         || Digest(prior.Activity) != op.Command.ActivityDigest
                         || !Allowed(prior.Activity.Phase, op.Command.Request.Action)
                         || Digest(prior.Activity.Quote) != Digest(op.Activity.Quote)
@@ -137,12 +140,19 @@ public static class CharacterSr5NaturalRecoveryTransaction
             && (ledger is null || saved.ContentRevision != ledger.Operations[^1].RecordedRevision
                 || Hash(saved.Document.Content) == ledger.Operations[^1].PayloadDigest);
     }
+    private static bool CanReplayOperation(WorkspaceStoredDocument saved, Sr5RecoveryOperation operation) =>
+        operation.Command.LocalIncarnationId is { } incarnation
+            ? saved.LocalHistory is { } history && history.IsValid(saved.ContentRevision)
+                && history.IncarnationId == incarnation
+                && operation.RecordedRevision > 0 && operation.RecordedRevision <= saved.ContentRevision
+            : saved.CanReplayReceipt(operation.RecordedRevision);
+
     public static Sr5RecoveryResult Lookup(OwnerScope owner, WorkspaceStoredDocument saved, Guid operation, string digest)
     {
         if (!ValidOwner(owner) || !IsDigest(digest) || !IsValidHistory(saved)) return new(Sr5RecoveryOutcome.Conflict);
         var entry = saved.Document.AuxiliaryState.Sr5NaturalRecovery?.Operations.SingleOrDefault(o => o.Command.Request.OperationId == operation);
         if (entry is null) return new(Sr5RecoveryOutcome.NotFound);
-        if (entry.Command.OwnerId != owner.NormalizedValue || entry.CommandDigest != digest || !saved.CanReplayReceipt(entry.RecordedRevision))
+        if (entry.Command.OwnerId != owner.NormalizedValue || entry.CommandDigest != digest || !CanReplayOperation(saved, entry))
             return new(Sr5RecoveryOutcome.Conflict);
         return new(entry.Activity.Phase == Sr5RecoveryPhase.RollUnresolved ? Sr5RecoveryOutcome.Unknown : Sr5RecoveryOutcome.Recovered, entry);
     }
@@ -277,7 +287,7 @@ public static class CharacterSr5NaturalRecoveryTransaction
         {
             Require(activity is not null && Allowed(activity.Phase, request.Action)
                 && activity.Quote.Track == request.Track && activity.Reservation.Plan.StartsAtUtc == request.StartsAtUtc
-                && saved.CanReplayReceipt(activity.Quote.WorkspaceRevision)
+                && CanReplayOperation(saved, ledger!.Operations.First(o => o.Activity.Quote.ActivityId == request.ActivityId))
                 && ledger!.Operations.First(x => x.Activity.Quote.ActivityId == request.ActivityId).Command.OwnerId == owner.NormalizedValue
                 && activity.OtherAuxiliaryDigest == OtherAuxiliaryDigest(saved.Document));
             var current = Quote(saved, sources, runtime, request.ActivityId, request.Track, activity!.Quote.EarliestStartUtc);
@@ -303,7 +313,11 @@ public static class CharacterSr5NaturalRecoveryTransaction
         }
         var command = new Sr5RecoveryCommand(request, owner.NormalizedValue, saved.ContentRevision, saved.Document.AuxiliaryStateDigest,
             LedgerDigest(ledger), activity.Quote.QuoteDigest, priorDigest, false)
-            { CurrentEnvironmentDigest = currentEnvironmentDigest };
+        {
+            CurrentEnvironmentDigest = currentEnvironmentDigest,
+            LocalIncarnationId = request.Action == Sr5RecoveryAction.Reserve ? saved.LocalHistory?.IncarnationId
+                : ledger!.Operations.First(o => o.Activity.Quote.ActivityId == request.ActivityId).Command.LocalIncarnationId
+        };
         command = command with { ReviewDigest = ReviewDigest(command) };
         return new(command, activity, completion, cancellation);
     }

@@ -19,6 +19,11 @@ public sealed record Sr5RecoveryCommand(Sr5RecoveryRequest Request, string Owner
     // Omit null so existing serialized command/operation digests remain unchanged.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? CurrentEnvironmentDigest { get; init; }
+
+    // Auxiliary-only operations can share a revision with the imported snapshot.
+    // Bind new receipts to their local incarnation without granting imported replay.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LocalIncarnationId { get; init; }
 }
 
 public sealed record Sr5RecoveryActivity(CharacterSr5HealingQuote Quote,
