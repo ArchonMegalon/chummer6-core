@@ -682,7 +682,7 @@ public sealed class CharacterCreationAugmentationContinuationTests
         Assert.AreEqual(expected.GradeId, grade.SourceId);
         Assert.AreEqual(expected.Grade, grade.Name);
         using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(
-            decoded.Captures, decoded.Campaigns, source.Queries);
+            decoded, source.Queries);
         var workspace = decoded.Snapshot.Workspace;
         var stored = new WorkspaceStoredDocument(workspace.Id, workspace.Document,
             workspace.ContentRevision, workspace.SavedRevision, workspace.LastUpdatedUtc)
@@ -761,7 +761,7 @@ public sealed class CharacterCreationAugmentationContinuationTests
         byte[] recordBefore = File.ReadAllBytes(recordPath);
         byte[] sourcesBefore = capture.ExportPrivateInputs();
         using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(
-            decoded.Captures, decoded.Campaigns, source.Queries);
+            decoded, source.Queries);
         var valid = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(
             saved.WithValidatedCreationReceiptHistory(recovery), capture, source.Queries);
         Assert.IsNotNull(valid.Execution, "The unchanged owner must be admitted before testing malformed owners."
@@ -1102,7 +1102,7 @@ public sealed class CharacterCreationAugmentationContinuationTests
         // An unproven snapshot can fail native history before reaching the
         // selected-owner/source blocker and cannot diagnose this route.
         using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(
-            decoded.Captures, decoded.Campaigns, source.Queries);
+            decoded, source.Queries);
         stored = stored.WithValidatedCreationReceiptHistory(recovery);
         var current = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(stored, capture, source.Queries);
         if (current is null) return "; diagnostic: context-unavailable";
@@ -1173,7 +1173,7 @@ public sealed class CharacterCreationAugmentationContinuationTests
         var capture = decoded.Captures[decoded.CurrentEnvironment!.CaptureDigest];
         var workspace = decoded.Snapshot.Workspace;
         using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(
-            decoded.Captures, decoded.Campaigns, source.Queries);
+            decoded, source.Queries);
         var stored = new WorkspaceStoredDocument(workspace.Id, workspace.Document,
             workspace.ContentRevision, workspace.SavedRevision, workspace.LastUpdatedUtc)
             .WithValidatedCreationReceiptHistory(recovery);
