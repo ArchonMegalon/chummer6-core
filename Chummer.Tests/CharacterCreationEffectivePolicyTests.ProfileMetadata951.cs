@@ -52,8 +52,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsTrue(CharacterCreationFinalizationDigest.IsCanonical(invocation.GraphDigest));
         AssertMetadataName951(report, policy.SettingsProfileId, expected, invocation);
         Assert.AreEqual(policy.ProfileInputsDigest, report.SourceDigest);
-        AssertUnconsumedMetadataField951(report, policy.SettingsProfileId, "gameplayoptionname");
-        AssertUnconsumedMetadataField951(report, policy.SettingsProfileId, "contactpointsexpression");
+        // This request does not opt into profile-setting mechanics. The gameplay
+        // label is bound structural metadata; contact points have their own execution.
+        Assert.IsNull(request.ProfileSettingsExecutionSchema);
+        AssertGameplayMetadata951(report, prepared.Inputs, invocation);
+        AssertContactExecution962(prepared.Inputs, request, observed.Review, invocation, report);
         if (unknownSibling) AssertUnconsumedMetadataField951(report, policy.SettingsProfileId, "unknown951");
         Assert.IsFalse(report.IsComplete);
         AssertSource696(prepared.Inputs, observed.Review.CompleteAssessment, "profile", CharacterCreationCompleteCoverage.Unresolved);
@@ -194,6 +197,45 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsTrue(operations.Length > 0, field);
         Assert.IsTrue(operations.All(row => row.Disposition == D951.Unconsumed && row.ExecutionDigest is null
             && row.OperationResult718 is null && row.ConsumedValue718 is null), field);
+    }
+
+    private static void AssertGameplayMetadata951(CharacterCreationRuleSourceScopeResult report,
+        CharacterCreationCompletionReviewInputs inputs, CharacterCreationRuleSourceScopeInvocation invocation)
+    {
+        var policy = inputs.EffectivePolicy!;
+        var profile = XElement.Parse(inputs.Magic.Authority.MysticAdeptPowerPointPolicy!.CanonicalSourceXml,
+            LoadOptions.PreserveWhitespace);
+        var source = policy.Sources.Single(row => row.SourceId == "profile");
+        var leaf = profile.Elements("gameplayoptionname").Single();
+        var operations = MetadataField951(report, policy.SettingsProfileId, "gameplayoptionname");
+        Assert.AreEqual(2, operations.Length, "Account for exactly the gameplay label element and its text.");
+        Assert.AreEqual(1, operations.Count(row => row.Path.Contains("/text()", StringComparison.Ordinal)));
+        Assert.IsTrue(invocation.TryGetCompletedConsumer("profile", out string consumer));
+        Assert.AreEqual(consumer, report.ConsumerDigest);
+        var metadata = new
+        {
+            Operation = "selected-profile-metadata-structure1202", ProfileId = policy.SettingsProfileId,
+            ProfileNodeDigest = CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
+            source.SourceId, SourceKind = source.Kind, SourceOrder = source.Order,
+            SourceIdentityDigest = source.IdentityDigest, SourceDigest = source.ContentDigest,
+            Field = "gameplayoptionname", Value = leaf.Value,
+            MinimumDecimals = (int?)null, MaximumDecimals = (int?)null, MechanicalCoverage = false
+        };
+        foreach (var operation in operations)
+        {
+            var result = new { report.ObligationId, operation.Order, operation.Path, operation.SourceDigest, Metadata = metadata };
+            Assert.AreEqual(D951.Structural, operation.Disposition);
+            Assert.AreEqual(leaf.Value, operation.ConsumedValue718);
+            string original = operation.Path.Contains("/text()", StringComparison.Ordinal) ? leaf.Value
+                : leaf.ToString(SaveOptions.DisableFormatting);
+            Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(original), operation.SourceDigest);
+            Assert.AreEqual(JsonSerializer.Serialize(result), operation.OperationResult718);
+            Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(new
+            {
+                invocation.PolicyDigest, invocation.CaptureDigest, invocation.RequestDigest, invocation.GraphDigest,
+                Consumer = consumer, Disposition = D951.Structural, Result = result
+            }), operation.ExecutionDigest);
+        }
     }
 
     private static void AssertMetadataName951(CharacterCreationRuleSourceScopeResult report, string profileId,
