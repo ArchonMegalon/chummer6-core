@@ -397,7 +397,10 @@ internal static partial class CharacterCreationMetatypeCatalogProjector
         if (bonus.HasAttributes || bonus.Name != "bonus"
             || bonus.Nodes().Any(node => node is not XElement && (node is not XText text || !string.IsNullOrWhiteSpace(text.Value))))
             return false;
-        if (!bonus.HasElements) return true;
+        // Dwarf/Troll paths claim mandatory base bonuses. Empty content cannot
+        // satisfy that authority; other races may legitimately have no effects.
+        // Keep condition-monitor and Pixie admission in the per-effect checks.
+        if (!bonus.HasElements) return !allowed;
         if (bonus.Elements().GroupBy(item => item.Name).Any(group => group.Count() != 1)) return false;
         int armor = 0, reach = 0, lifestyle = 0;
         int? overflow = null;
