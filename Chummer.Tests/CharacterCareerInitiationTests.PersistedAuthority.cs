@@ -27,7 +27,7 @@ public sealed partial class CharacterCareerInitiationTests
         f.Owners.Set(owner);
         Assert.IsTrue(f.Store.CreateWorkspaceDocument(owner, f.Id, document).Success);
         Assert.IsTrue(f.Store.SaveCheckpoint(owner, f.Id, 1).Success);
-        var selection = new CharacterCareerInitiationSelection(Centering, AcceptObligations: true);
+        var selection = BenefitSelection(Centering);
         var quote = f.Service.Read(f.Owners.Capture(), f.Id, selection);
         Assert.IsNotNull(quote);
         Assert.IsTrue(quote!.CanApply);
@@ -38,7 +38,7 @@ public sealed partial class CharacterCareerInitiationTests
         var beforeHistory = f.Store.Get(owner, f.Id).Value!;
         // Capture a real fresh quote before history arrives; the store must recheck under its lease.
         var freshQuote = f.Service.Read(f.Owners.Capture(), f.Id,
-            new(Masking, AcceptObligations: true));
+            BenefitSelection(Masking));
         Assert.IsNotNull(freshQuote);
         Assert.IsTrue(freshQuote!.CanApply);
         var fresh = new CharacterCareerInitiationPlan(Guid.NewGuid(), freshQuote, Date);
@@ -117,7 +117,7 @@ public sealed partial class CharacterCareerInitiationTests
         var historical = saved with { Document = saved.Document with { State = saved.Document.State with
             { AuxiliaryState = saved.Document.AuxiliaryState with { CharacterCreationFinalizationArchive = null } } } };
         using var admission = f.Authority.Open(owners.Capture(), historical,
-            new(Centering, AcceptObligations: true), store.CareerInitiationRuntimeFingerprint);
+            BenefitSelection(Centering), store.CareerInitiationRuntimeFingerprint);
         Assert.IsNotNull(admission);
         Assert.IsTrue(admission!.Quote.CanApply);
         var original = new CharacterCareerInitiationPlan(Guid.NewGuid(), admission.Quote, Date);
@@ -149,7 +149,7 @@ public sealed partial class CharacterCareerInitiationTests
         historical = saved with { Document = saved.Document with { State = saved.Document.State with
             { AuxiliaryState = saved.Document.AuxiliaryState with { CharacterCreationFinalizationArchive = null } } } };
         using var freshAdmission = f.Authority.Open(owners.Capture(), historical,
-            new(Masking, AcceptObligations: true), store.CareerInitiationRuntimeFingerprint);
+            BenefitSelection(Masking), store.CareerInitiationRuntimeFingerprint);
         Assert.IsNotNull(freshAdmission);
         Assert.IsTrue(freshAdmission!.Quote.CanApply);
         var freshQuote = freshAdmission.Quote with { Binding = freshAdmission.Quote.Binding with
