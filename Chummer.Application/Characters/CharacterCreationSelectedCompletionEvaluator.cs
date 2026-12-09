@@ -494,7 +494,8 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                 { LoadoutCost = loadout?.PurchaseCost };
             var selectedPrerequisites = CharacterCreationSelectedPrerequisiteConsumer.EvaluateSelected(
                 witness.Skills.PrerequisiteDraft, originalAttributes.Attributes, witness.Magic, skills, qualities,
-                witness.ProvenanceInputsSnapshotDigest, CharacterCreationFinalizationDigest.Compute(choices), completeAuthority);
+                witness.ProvenanceInputsSnapshotDigest, CharacterCreationFinalizationDigest.Compute(choices), completeAuthority,
+                ruleSourceExecution?.Inputs.RuleSourceExecutionSchema);
             if (selectedPrerequisites is null)
                 return Refuse<CharacterCreationSelectedCompletionEvaluation>(CharacterCreationSelectedPrerequisiteConsumer.Blocker);
             var prerequisiteEvidence = completeAuthority is null ? null : selectedPrerequisites.Evaluation;

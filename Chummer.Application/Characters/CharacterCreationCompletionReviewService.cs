@@ -240,7 +240,8 @@ public static partial class CharacterCreationCompletionReviewService
         {
             selectedPrerequisites = CharacterCreationSelectedPrerequisiteConsumer.EvaluateFull(inputs.Magic,
                 prerequisiteUpstream.Magic, prerequisiteSkills, prerequisiteUpstream.Qualities.Qualities,
-                inputs.SnapshotDigest, CharacterCreationFinalizationDigest.Compute(choices), completeAuthority);
+                inputs.SnapshotDigest, CharacterCreationFinalizationDigest.Compute(choices), completeAuthority,
+                ruleSourceExecution?.Inputs.RuleSourceExecutionSchema);
             if (selectedPrerequisites is null) blockers.Add(CharacterCreationSelectedPrerequisiteConsumer.Blocker);
         }
         string[] normalized = Normalize(blockers);
