@@ -126,6 +126,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
                 long length = stream.Length;
                 if (length > RetainedCharacterRuleSourceInputs.MaximumFileBytes
+                    || IsRuleReferencePath(path) && length > MaximumRuleReferenceBytes
                     || _capturedBytes + length > RetainedCharacterRuleSourceInputs.MaximumTotalBytes)
                     throw RetainedCharacterRuleSourceInputs.Rejected();
                 byte[] bytes = new byte[checked((int)length)];
@@ -209,11 +210,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 if (_retained is not null)
                 {
                     byte[] detached = _retained.ReadAllBytes(identity);
+                    if (IsRuleReferencePath(identity) && detached.Length > MaximumRuleReferenceBytes)
+                        throw new InvalidDataException("Rule-reference input exceeds the byte limit.");
                     _bytes.Add(identity, detached);
                     return detached;
                 }
                 FileSnapshot before = CaptureRequiredFileSnapshot(identity);
-                byte[] bytes = _captureBounded ? ReadCaptureBytes(identity) : File.ReadAllBytes(identity);
+                byte[] bytes = _captureBounded ? ReadCaptureBytes(identity)
+                    : IsRuleReferencePath(identity) ? ReadBoundedRuleReferenceBytes(identity)
+                    : File.ReadAllBytes(identity);
                 _afterSourceBytesRead?.Invoke(identity);
                 FileSnapshot after;
                 try
@@ -398,6 +403,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 return true;
             }
             catch (Exception exception) when (exception is IOException
+                                              or InvalidDataException
                                               or UnauthorizedAccessException
                                               or XmlException)
             {
@@ -1748,6 +1754,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
 
             var context = new SourceDataContext(
                 catalog,
+                _overlays,
                 sourceInputs,
                 new XElement(character),
                 CharacterCreationSkillsDigest.ComputeUtf8(characterXml),
@@ -2585,6 +2592,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         private CharacterCreationLifeModuleMagicCatalog? _lifeModuleMagicCatalogSnapshot;
         private CharacterCreationLifeModuleTalentCatalog? _lifeModuleTalentCatalogSnapshot;
         private readonly ContentOverlayCatalog _catalog;
+        private readonly IContentOverlayCatalogService _overlayAuthority;
         private readonly SourceInputSnapshot _sourceInputs;
         private readonly XElement _character;
         private readonly string _rawCharacterXmlDigest;
@@ -2642,6 +2650,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
 
         public SourceDataContext(
             ContentOverlayCatalog catalog,
+            IContentOverlayCatalogService overlayAuthority,
             SourceInputSnapshot sourceInputs,
             XElement character,
             string rawCharacterXmlDigest,
@@ -2696,6 +2705,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             string reputationRuleState)
         {
             _catalog = catalog;
+            _overlayAuthority = overlayAuthority;
             _sourceInputs = sourceInputs;
             _character = character;
             _rawCharacterXmlDigest = rawCharacterXmlDigest;

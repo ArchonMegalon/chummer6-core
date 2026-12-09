@@ -19,6 +19,14 @@ public interface ICharacterSourceDataResolver
 
 public interface ICharacterSourceDataContext
 {
+    /// <summary>Detached saved-profile reference evidence, never runtime, owner or policy authority.
+    /// Missing, ambiguous, oversized or drifted inputs fail closed.</summary>
+    bool TryCaptureRuleSources(out CharacterRuleSourceCapture capture)
+    {
+        capture = CharacterRuleSourceCapture.Unavailable;
+        return false;
+    }
+
     /// <summary>Bounded effective-policy evidence; absence is never standard-policy authority.</summary>
     bool TryResolveCreationEffectivePolicy(out CharacterCreationEffectivePolicyContext? policy)
     {
