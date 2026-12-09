@@ -122,12 +122,19 @@ public sealed class CharacterCreationAugmentationContinuationTests
         Assert.IsNotNull(parse);
         // A malformed synthetic document fails before the resolver is touched.
         // Exercise the real parser's catch, not a manufactured exception report.
-        object?[] arguments = ["<private-sentinel><unclosed>", null, false, null, null, false, null, null, false, null, null];
+        // Reflection does not supply omitted optional arguments as a C# call does.
+        // Keep the required malformed-document inputs explicit and use the parser's
+        // declared defaults for every optional projection, including newer ones.
+        var optionalParameters = parse.GetParameters().Skip(4).ToArray();
+        Assert.IsTrue(optionalParameters.All(parameter => parameter.HasDefaultValue));
+        object?[] arguments = ["<private-sentinel><unclosed>", null, false, null,
+            .. optionalParameters.Select(parameter => parameter.DefaultValue)];
         var faults = new List<string>();
         object? result = null;
         CaptureSheetParserFaults(() => result = parse.Invoke(null, arguments), faults);
         Assert.IsTrue(result is CharacterSheetDerivedSection);
         Assert.IsNotNull(((CharacterSheetDerivedSection)result!).UnavailableReason);
+        Assert.IsNull(arguments[3], "The failed parser must not return owner values.");
         Assert.IsTrue(faults.Any(code => code.StartsWith(
             "current-sheet-parser-xml-derived-parseinsourceoperation6371-", StringComparison.Ordinal)));
         Assert.IsTrue(faults.All(code => !code.Contains("private-sentinel", StringComparison.Ordinal)
@@ -613,8 +620,11 @@ public sealed class CharacterCreationAugmentationContinuationTests
         var environment = decoded.CurrentEnvironment!;
         var capture = decoded.Captures[environment.CaptureDigest];
         var inputs = RetainedCharacterRuleSourceInputs.Import(capture.ExportPrivateInputs(), capture.IntegrityDigest);
-        Assert.AreEqual(finalized ? RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244
-            : RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244, inputs.BaseDependencyRecipe2330);
+        // A live complete-sourcebook export captures essence dependencies even
+        // before finalization. This observation recipe does not upgrade the
+        // consumer's execution profile or any previously sealed legacy capture.
+        Assert.IsTrue(RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(inputs.DependencyRecipe1244));
+        Assert.AreEqual(RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244, inputs.BaseDependencyRecipe2330);
         if (!finalized) return null;
 
         // The ordinary producer has no explicit V4 Creation execution request.
