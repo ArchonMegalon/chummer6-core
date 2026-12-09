@@ -1855,6 +1855,64 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     }
 
     [TestMethod]
+    [DataRow("", true)]
+    [DataRow("<rating /><minrating />", true)]
+    [DataRow("<minrating>0</minrating>", true)]
+    [DataRow("<rating>0</rating><minrating>0</minrating>", true)]
+    [DataRow("<rating>0</rating>", true)]
+    [DataRow("<rating>1</rating>", false)]
+    [DataRow("<minrating>1</minrating>", false)]
+    [DataRow("<rating>Rating</rating>", false)]
+    [DataRow("<rating>0</rating><rating>0</rating>", false)]
+    [DataRow("<rating value=\"0\" />", false)]
+    [DataRow("<minrating><value>0</value></minrating>", false)]
+    [DataRow("<rating> 0 </rating>", false)]
+    public void Creation_unrated_gear_keeps_legacy_bounds_without_admitting_rated_or_malformed_sources(
+        string bounds, bool selectable)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteBaseContent(root, string.Empty,
+                "<buildmethod>Priority</buildmethod><buildpoints>25</buildpoints><availability>12</availability>");
+            const string sourceId = "a264a738-e447-4565-8156-82c83f3323c6";
+            string sourceXml = $"<gear><id>{sourceId}</id><name>Unrated gear</name><category>General</category>"
+                + bounds + "<avail>0</avail><cost>25</cost><source>SR5</source><page>450</page></gear>";
+            File.WriteAllText(Path.Combine(root, "data", "gear.xml"),
+                "<chummer><gears>" + sourceXml + "</gears></chummer>");
+            var context = CreateContext(root, CharacterXml())!;
+            Assert.IsNotNull(context);
+            Assert.IsTrue(context.TryResolveCreationGearAuthority(out var authority));
+            var option = authority.Options.Single();
+            Assert.AreEqual(selectable, option.IsSelectable, string.Join(',', option.Blockers));
+            Assert.AreEqual(XElement.Parse(sourceXml).ToString(SaveOptions.DisableFormatting), option.SourceNodeXml);
+            Assert.AreEqual(selectable, CharacterCreationLegacySourceProjector.IsGearSourceProjectable(option.SourceNodeXml));
+            if (!selectable)
+            {
+                CollectionAssert.Contains(option.Blockers.ToArray(), CharacterCreationGearBlockers.UnsupportedSemantics);
+                return;
+            }
+
+            Assert.IsTrue(CharacterCreationGearRules.TryProjectBasket(
+                [new(option.OptionId, 2)], authority, 100m, out var lines, out var budget, out var blockers),
+                string.Join(',', blockers));
+            Assert.AreEqual(50m, budget.BasketCost);
+            var line = lines.Single();
+            string digest = new('a', 64);
+            Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildGear(line, digest, out var saved));
+            Assert.AreEqual(sourceId, saved.Element("sourceid")!.Value);
+            Assert.AreEqual("0", saved.Element("rating")!.Value);
+            Assert.AreEqual("2", saved.Element("qty")!.Value);
+            Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildGear(line, digest, out var replay));
+            Assert.IsTrue(XNode.DeepEquals(saved, replay));
+            Assert.IsFalse(CharacterCreationLegacySourceProjector.TryBuildGear(
+                line with { SourceNodeXml = line.SourceNodeXml.Replace("<cost>25</cost>", "<cost>1</cost>") },
+                digest, out _), "Source mutation must still fail the original digest check.");
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
     public void Creation_gear_cache_reuses_immutable_xml_but_detaches_every_collection()
     {
         string root = FindCoreRoot();

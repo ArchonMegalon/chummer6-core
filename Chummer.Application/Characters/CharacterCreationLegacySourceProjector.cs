@@ -552,8 +552,10 @@ public static partial class CharacterCreationLegacySourceProjector
         if (!TryReadGuid(source, "id", out Guid sourceId)
             || !TryReadRequiredScalar(source, "name", out string name)
             || !TryReadRequiredScalar(source, "category", out string category)
-            || !string.Equals(ReadOptionalScalar(source, "rating"), "0", StringComparison.Ordinal)
-            || source.Element("minrating") is not null
+            // Legacy unrated gear can omit these bounds or declare an empty/zero
+            // bound. A present malformed scalar must never become an absent bound.
+            || source.Element("rating") is not null && ReadOptionalScalar(source, "rating") is not ("" or "0")
+            || source.Element("minrating") is not null && ReadOptionalScalar(source, "minrating") is not ("" or "0")
             || !TryReadRequiredDecimal(source, "cost", out decimal cost)
             || cost < 0m
             || !TryReadAvailability(source, out string availabilityExpression, out int availability,

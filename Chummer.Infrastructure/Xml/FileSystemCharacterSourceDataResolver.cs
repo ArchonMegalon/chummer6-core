@@ -5079,8 +5079,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     continue;
                 bool sourceEnabled = !string.IsNullOrWhiteSpace(sourceBook)
                     && _enabledSourcebooks.Contains(sourceBook);
-                bool fixedRating = string.Equals(ReadValue(row, "rating"), "0", StringComparison.Ordinal)
-                    && string.IsNullOrWhiteSpace(ReadValue(row, "minrating"));
+                // Match the legacy unrated source bounds. The source projector below
+                // still rejects malformed/duplicate scalars and unsupported mechanics.
+                bool fixedRating = ReadValue(row, "rating") is "" or "0"
+                    && ReadValue(row, "minrating") is "" or "0";
                 bool fixedCost = decimal.TryParse(
                     ReadValue(row, "cost"),
                     NumberStyles.Number,
