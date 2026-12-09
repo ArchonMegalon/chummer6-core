@@ -1,7 +1,9 @@
 using System.Buffers;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Chummer.Contracts.Characters;
 
@@ -70,7 +72,70 @@ public static class CharacterCreationGearRules
             return legacy with { OptionDigest = ComputeOptionDigest(legacy) };
         }).ToArray();
         var historical = current with { Options = legacyOptions, RulesDigest = legacyRules, AuthorityDigest = string.Empty };
-        return DigestsEqual(draft.AuthorityDigest, ComputeAuthorityDigest(historical));
+        if (DigestsEqual(draft.AuthorityDigest, ComputeAuthorityDigest(historical)))
+            return true;
+
+        // The same pre-stock rules schema also predates rated focus support.
+        // Reconstruct that compiler's unsupported rows from the live source;
+        // only its entire exact authority can admit a retained basket. Never
+        // substitute current focus prices or silently upgrade a saved choice.
+        if (!legacyOptions.Any(option => option.FocusSource is not null))
+            return false;
+        var preFocusOptions = new List<CharacterCreationGearCatalogOption>(legacyOptions.Length);
+        foreach (var option in legacyOptions)
+        {
+            if (option.FocusSource is null)
+            {
+                preFocusOptions.Add(option);
+                continue;
+            }
+            if (!CharacterCreationFocusSelectionRules.TryReadSource(option.SourceNodeXml, out var focus)
+                || focus != option.FocusSource)
+                return false;
+            // Focus source grammar requires a positive rating and excludes
+            // costfor. The earlier unrated compiler always blocked these rows,
+            // but still reported any literal cost/availability it could parse.
+            bool fixedCost = decimal.TryParse(focus.CostExpression, NumberStyles.Number,
+                CultureInfo.InvariantCulture, out decimal cost) && cost >= 0m;
+            Match availabilityMatch = Regex.Match(focus.AvailabilityExpression,
+                "^(?<value>[0-9]+)(?<legality>[RF]?)$", RegexOptions.CultureInvariant);
+            int availability = 0;
+            bool fixedAvailability = availabilityMatch.Success
+                && int.TryParse(availabilityMatch.Groups["value"].Value, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out availability);
+            var blockers = option.Blockers
+                .Where(blocker => blocker != CharacterCreationGearBlockers.AvailabilityExceeded)
+                .Append(CharacterCreationGearBlockers.UnsupportedSemantics);
+            if (fixedAvailability && availability > current.MaximumAvailability)
+                blockers = blockers.Append(CharacterCreationGearBlockers.AvailabilityExceeded);
+            var legacy = option with
+            {
+                FocusSource = null,
+                PackageCost = fixedCost ? cost : 0m,
+                PackageQuantity = 1,
+                Availability = fixedAvailability ? availability : 0,
+                Legality = availabilityMatch.Groups["legality"].Value switch
+                {
+                    "R" => CharacterCreationGearLegality.Restricted,
+                    "F" => CharacterCreationGearLegality.Forbidden,
+                    _ => CharacterCreationGearLegality.Legal
+                },
+                IsSelectable = false,
+                PricingIsExact = false,
+                AvailabilityIsExact = fixedAvailability,
+                Blockers = blockers.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                OptionDigest = string.Empty
+            };
+            preFocusOptions.Add(legacy with { OptionDigest = ComputeOptionDigest(legacy) });
+        }
+        if (!DigestsEqual(draft.AuthorityDigest,
+                ComputeAuthorityDigest(historical with { Options = preFocusOptions })))
+            return false;
+        // A newly supported focus or stock package was not a legal choice in
+        // that catalog, even if a caller reseals a draft under its old digest.
+        var selectable = preFocusOptions.Where(option => option.IsSelectable)
+            .Select(option => option.OptionId).ToHashSet(StringComparer.Ordinal);
+        return draft.Lines.All(line => selectable.Contains(line.OptionId));
     }
 
     public static string ComputeSourceNodeDigest(string sourceNodeXml) => ComputeDirect(writer =>
