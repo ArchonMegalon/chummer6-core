@@ -22,7 +22,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        var first = PrepareDraft550(context, store, owners);
+        // The private continuation reader observes all domains, including Loadout.
+        var first = PrepareDraft550(context, store, owners, includeLoadout: true);
+        Assert.IsNotNull(first.Command.Review.Review.Request.Selections.Loadout);
         var firstReceipt = Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         var original = store.Get(context.WorkspaceId).Value!;
@@ -77,7 +79,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsNull(service.ConfirmRebase(owners.Capture(), preview, key + "-different", true).Value);
         CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
 
-        var next = ReviewPricing747(context, store, owners);
+        // Two full Draft baselines plus retained sources exceed this helper's 4 MiB fixture budget.
+        // Use the existing bounded private-carrier contract; preserve the complete history.
+        var next = ReviewPricing747(context, store, owners, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         Assert.AreEqual(review.Balances, next.Command.Review.Review.Balances);
         AssertRows774(requested, next.Command.Review.Review.Request.Selections.AttributeAllocations);
         AssertPreserved774(review.Request.Selections, next.Command.Review.Review.Request.Selections);
