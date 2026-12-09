@@ -74,6 +74,8 @@ public sealed record WorkspaceStoredDocument(
     internal bool ObserveInitialCompletionSkillGrants { get; init; }
     // Validated durable delegation evidence from this store observation;
     // independent of portable XML and auxiliary campaign declarations.
+    // Absent/empty legacy ledgers predate this flag; preserve their wire shape.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HasDelegatedGmHistory { get; init; }
 
     // Portable history grouping only. CanReplayReceipt deliberately ignores it.

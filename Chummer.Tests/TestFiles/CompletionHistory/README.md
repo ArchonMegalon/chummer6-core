@@ -46,7 +46,7 @@ After the normal local test build, the focused methods are:
 
 ```sh
 dotnet test Chummer.Tests/Chummer.Tests.csproj --no-build -c Release -f net10.0 \
-  --filter 'FullyQualifiedName~Complete352_History_phase2_replay_exact_pre_graph_V2_bytes|FullyQualifiedName~SourceHistory540_Replay_exact_pre_purchase_V1|FullyQualifiedName~SourceHistory540_Reject_mismatched_baseline_and_source_identity'
+  --filter 'FullyQualifiedName~SourceHistory540_Current_Core_refuses_historical_capture_before_writes|FullyQualifiedName~Complete352_History_phase2_replay_exact_pre_graph_V2_bytes|FullyQualifiedName~SourceHistory540_Replay_exact_pre_purchase_V1|FullyQualifiedName~SourceHistory540_Reject_mismatched_baseline_and_source_identity'
 ```
 
 Directory overrides `CHUMMER_GRAPH352_REPLAY_PATH` and
@@ -55,10 +55,46 @@ An invalid override fails; it never falls back to the packaged copy. Supplied
 history540 `BASELINE_DIGEST`/`SOURCE_DIGEST` variables must match the frozen pins.
 Missing files, changed bytes, and identity mismatches fail the replay tests.
 
-`SourceHistory540_Capture_pre_purchase_V1` remains a separate historical producer
-with its original safeguards and inputs. It cannot succeed on current V2 source:
-that would manufacture old evidence. It is not deleted, marked ignored, or made
-to pass by verifying an existing archive instead of executing capture.
+The default current-Core build executes
+`SourceHistory540_Current_Core_refuses_historical_capture_before_writes`.
+It invokes the same capture entry point, expects an explicit current-V2 refusal,
+checks that its fresh destination remains absent, and authenticates all original
+payloads, the implementation manifest and the original producer source identity.
+It also checks the retained bytes again after refusal. This is a modern negative
+regression, **not** a historical capture or proof that semantic replay passes.
+The two modern history540 replay/identity methods remain separate and unchanged.
+
+`SourceHistory540_Capture_pre_purchase_V1` is available only in an explicit
+`SOURCE_HISTORY540_OLD_WRITER` build, following the Upgrade1025 old-writer pattern.
+Use an isolated build copy of the real pre-purchase integration556 source and its
+historical dependencies, with this test file as an overlay. Keep an unmodified
+original source tree for `CHUMMER_V1_HISTORY540_SOURCE_ROOT`; do not point that
+variable at the overlaid build copy. The producer requires all 1,428 original
+source/build-input hashes, the frozen implementation-manifest SHA-256
+`cd5b28eeb45d77345e10ff053cf4dd3bca96280cc507b517a7caa5f88449af27`,
+a fully qualified unused capture destination, and absence of
+`RuleSourceExecutionV2`. It refuses V2 before any capture writes even when the
+old-writer define is enabled. Missing producer variables remain inconclusive;
+identity mismatches remain failures. Never label either outcome a capture pass.
+
+With those historical prerequisites prepared, the opt-in command is:
+
+```sh
+CHUMMER_V1_HISTORY540_CAPTURE="$unused_private_destination" \
+CHUMMER_V1_HISTORY540_SOURCE_ROOT="$unmodified_original_source" \
+CHUMMER_V1_HISTORY540_SOURCE_MANIFEST="$original_implementation_json" \
+CHUMMER_V1_HISTORY540_SOURCE_DIGEST=cd5b28eeb45d77345e10ff053cf4dd3bca96280cc507b517a7caa5f88449af27 \
+dotnet test "$isolated_old_writer_build/Chummer.Tests/Chummer.CreationResources.Tests.csproj" \
+  -c Release -f net10.0 -p:DefineConstants=SOURCE_HISTORY540_OLD_WRITER \
+  --filter 'FullyQualifiedName~SourceHistory540_Capture_pre_purchase_V1'
+```
+
+This command is a historical producer recipe, not an instruction to regenerate
+or replace `history540.zip`. The actual original integration556 capture passed
+on 2026-10-20; its pinned TRX digest and source identities are in `provenance.json`.
+That earlier success is distinct from any tests of newer beta/current source.
+A current build tests refusal and, independently, reader compatibility with those
+frozen bytes. It cannot provide a new successful execution of the old producer.
 
 Provisioning does not imply semantic compatibility. At packaging time, both the
 unchanged cached tests and the patched replay bodies failed original-document
