@@ -68,6 +68,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var attributes = new OwnerBoundCharacterCreationAttributesService(cold, owners, context.Resolver);
         var state = Success425(attributes.Load(owners.Capture(), new(context.WorkspaceId)));
         CharacterCreationAttributeAllocation[] allocations = [new("BOD", 1, 0)];
+        // Confirm expands sparse input to every source-backed attribute, including
+        // explicit zero funding rows. Build the expected complete shape from the
+        // pre-edit attribute identities and this edit's intent, not the proposal.
+        var expectedAllocations = state.Attributes.Select(row =>
+            new CharacterCreationAttributeAllocation(row.AttributeId,
+                row.AttributeId == "BOD" ? 1 : 0, 0)).ToArray();
         var preview = Success425(attributes.Preview(owners.Capture(), new(state.Binding, allocations)));
         Assert.IsTrue(preview.CanConfirm);
         Success425(attributes.Confirm(owners.Capture(), new(state.Binding, allocations, preview.PreviewDigest, true)));
@@ -80,7 +86,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreNotEqual(beforeEdit.Proposal.InputsSnapshotDigest, second.Proposal.InputsSnapshotDigest);
         Assert.AreEqual(edited.ContentRevision, second.Authority.Binding!.RetainedIdentity.ContentRevision);
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
-            allocations, second.Proposal.Selections.AttributeAllocations));
+            expectedAllocations, second.Proposal.Selections.AttributeAllocations),
+            JsonSerializer.Serialize(second.Proposal.Selections.AttributeAllocations));
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+            allocations, second.Proposal.Selections.AttributeAllocations
+                .Where(row => row.PriorityPoints != 0 || row.KarmaLevels != 0).ToArray()));
         Assert.AreEqual(JsonSerializer.Serialize(paid), JsonSerializer.Serialize(second.Proposal.Selections.SkillKarmaPurchases));
         var service = DraftService550(context, cold, owners);
         second.Authority.State = CharacterCreationCampaignState.Denied;
