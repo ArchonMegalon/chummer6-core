@@ -80,7 +80,18 @@ def bind_candidate_inputs(root, seed, relative, discovery, sdk):
         return subprocess.check_output(['git', '--no-optional-locks', *args], cwd=root, timeout=120).decode().strip()
     commit = git('rev-parse', 'HEAD')
     tree = git('rev-parse', commit + '^{tree}')
-    subprocess.run(['git', '--no-optional-locks', 'diff', '--quiet', commit, '--'], cwd=root, check=True, timeout=120)
+    try:
+        subprocess.run(['git', '--no-optional-locks', 'diff', '--quiet', commit, '--'], cwd=root, check=True, timeout=120)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        # Report only paths, never a diff that could disclose local input values.
+        changed = subprocess.check_output(
+            ['git', '--no-optional-locks', 'diff', '--name-only', '--no-renames',
+             '--no-ext-diff', '--no-textconv', '-z', commit, '--'], cwd=root, timeout=120,
+        ).decode().split('\0')
+        raise ValueError('uncommitted tracked candidate inputs: ' +
+                         json.dumps([name for name in changed if name], ensure_ascii=True)) from None
     source_files = [name for name in git('ls-files', '-z').split('\0') if name]
     recipe = ['scripts/ai/run-source-regressions.py', 'scripts/ai/source_regression_platforms.py',
               'scripts/ai/DiscoverSourceTests.cs', '.github/workflows/package-plane.yml']

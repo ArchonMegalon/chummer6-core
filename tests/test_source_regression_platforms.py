@@ -204,6 +204,7 @@ class CandidateBindingTests(unittest.TestCase):
         self.root.mkdir()
         paths = ['scripts/ai/run-source-regressions.py', 'scripts/ai/source_regression_platforms.py',
                  'scripts/ai/DiscoverSourceTests.cs', '.github/workflows/package-plane.yml',
+                 'Chummer.Application/packages.lock.json',
                  'Chummer.Tests/Fixture.cs', 'Chummer/data/fixture.xml', 'Chummer/lang/fixture.xml']
         paths += ['Chummer.Tests/TestData/AppliedAmend9967/' + tree + '/fixture.xml'
                   for tree in ('baseline/customdata', 'amended/customdata', 'initialize/data')]
@@ -285,8 +286,37 @@ class CandidateBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed since discovery'):
             self.bind()
         (self.root / 'Chummer.Tests/Fixture.cs').write_bytes(b'uncommitted edit')
-        with self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaisesRegex(ValueError, 'uncommitted tracked candidate inputs'):
             self.bind()
+
+    def test_dirty_input_diagnostic_names_staged_modified_and_deleted_paths_only(self):
+        modified = 'Chummer.Tests/Fixture.cs'
+        lockfile = 'Chummer.Application/packages.lock.json'
+        deleted = 'Chummer/data/fixture.xml'
+        staged = 'Chummer.Tests/local "note"\n.cs'
+        private_value = 'PRIVATE INPUT MUST NOT APPEAR IN THE DIAGNOSTIC'
+        (self.root / modified).write_text(private_value)
+        (self.root / lockfile).write_text(private_value)
+        (self.root / deleted).unlink()
+        (self.root / staged).write_text(private_value)
+        subprocess.run(['git', 'add', '--', staged], cwd=self.root, check=True)
+        with self.assertRaises(ValueError) as caught:
+            self.bind()
+        message = str(caught.exception)
+        self.assertEqual({modified, lockfile, deleted, staged}, set(json.loads(message.split(': ', 1)[1])))
+        self.assertNotIn(private_value, message)
+        self.assertNotIn('\n', message)
+        self.assertEqual(private_value, (self.root / modified).read_text())
+        self.assertEqual(private_value, (self.root / lockfile).read_text())
+        self.assertEqual(private_value, (self.root / staged).read_text())
+        self.assertFalse((self.root / deleted).exists())
+
+    def test_git_failure_is_not_relabelled_as_dirty_source(self):
+        failure = subprocess.CalledProcessError(128, ['git', 'diff', '--quiet'])
+        with mock.patch.object(platforms.subprocess, 'run', side_effect=failure):
+            with self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.bind()
+        self.assertIs(failure, caught.exception)
 
     def test_missing_source_and_linked_or_escaped_inputs_are_refused(self):
         (self.seed / 'Chummer.Tests/Fixture.cs').unlink()
