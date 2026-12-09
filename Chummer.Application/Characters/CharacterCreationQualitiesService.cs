@@ -362,10 +362,7 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
             workspace.Document.AuxiliaryState.CharacterCreationQualitiesDraft;
         if (pending is not null && context is not null && prerequisite is not null
             && !CharacterCreationQualitiesRules.DigestsEqual(pending.AuthorityDigest, authority.AuthorityDigest)
-            && context.TryResolveCreationQualitiesAuthority(out var legacy)
-            && legacy.IsAuthoritative && legacy.Blockers.Count == 0
-            && CharacterCreationTalentQualityGrants.TryBind(prerequisite, context, legacy, out legacy)
-            && CharacterCreationQualitiesRules.DigestsEqual(pending.AuthorityDigest, legacy.AuthorityDigest))
+            && CharacterCreationQualityAuthorityCompatibility.TryResolve(prerequisite, pending, context, out var legacy))
         {
             // A previously accepted catalog is not silently migrated, repriced or
             // rewritten just because a new option became supported. Its exact

@@ -506,6 +506,16 @@ public interface ICharacterSourceDataContext
         return false;
     }
 
+    // Fixed historical comparison on the same admitted sources. This does not
+    // grant current options: callers must match the complete saved authority
+    // digest after binding its independently validated racial/talent grants.
+    bool TryResolveCreationQualitiesPre1008Authority(CharacterCreationPrerequisiteDraft prerequisite,
+        out CharacterCreationQualitiesAuthority authority)
+    {
+        authority = CharacterCreationQualitiesAuthority.Unavailable;
+        return false;
+    }
+
     /// <summary>
     /// Resolves the exact enabled SR5 lifestyle and lifestyle-quality catalog for the
     /// saved creation profile. False means the Contacts/Lifestyles step must expose no

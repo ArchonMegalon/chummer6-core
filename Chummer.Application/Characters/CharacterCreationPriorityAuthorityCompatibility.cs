@@ -11,7 +11,7 @@ namespace Chummer.Application.Characters;
 /// removed for the comparison; source/profile hashes, ranks, costs, talents
 /// and every other field remain.
 /// </summary>
-internal static class CharacterCreationPriorityAuthorityCompatibility
+public static class CharacterCreationPriorityAuthorityCompatibility
 {
     /// <summary>
     /// True when the option is a standard (non-metavariant) Dwarf row whose
@@ -172,7 +172,7 @@ internal static class CharacterCreationPriorityAuthorityCompatibility
     /// draft persisted while Dwarf was enabled (whose authority digest
     /// embeds an enabled Dwarf row) can never match either reconstruction.
     /// </summary>
-    internal static bool MatchesLegacyPendingDraftAuthority(
+    public static bool MatchesLegacyPendingDraftAuthority(
         CharacterCreationPrerequisiteDraft draft,
         CharacterCreationPrerequisiteAuthority authority)
     {

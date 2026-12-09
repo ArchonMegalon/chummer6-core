@@ -6206,7 +6206,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             return TryResolveCreationQualitySources(out authority, armCount, prerequisite: prerequisite);
         }
 
-        private bool HasUnmodifiedCreationArms(CharacterCreationPrerequisiteDraft prerequisite)
+        private bool HasUnmodifiedCreationArms(CharacterCreationPrerequisiteDraft prerequisite,
+            bool allowHistoricalAuthority = false)
         {
             // Character.LimbCount("arm") starts at two, then applies AddLimb.
             // This bounded lane proves the *absence* of additional contributors;
@@ -6222,7 +6223,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     .Any(name => _character.Elements(name).Any(node => node.HasAttributes || node.HasElements
                         || !string.IsNullOrWhiteSpace(node.Value)))
                 || !TryResolveCreationPrerequisiteAuthority(out var current) || !current.IsAuthoritative
-                || current.Blockers.Count != 0 || current.AuthorityDigest != prerequisite.AuthorityDigest
+                || current.Blockers.Count != 0
+                || current.AuthorityDigest != prerequisite.AuthorityDigest
+                    && !(allowHistoricalAuthority && CharacterCreationPriorityAuthorityCompatibility
+                        .MatchesLegacyPendingDraftAuthority(prerequisite, current))
                 || current.Options.Where(option => option.SourceId == heritage.PrioritySourceId)
                     .SelectMany(option => option.HeritageOptions).Count(option =>
                     option.IsEnabled && option.Blockers.Count == 0 && option.SelectionId == heritage.SelectionId
@@ -6312,7 +6316,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         // Shared source parsing only. Each public entry retains its own build-method
         // guard and contract; this never creates a Priority prerequisite for Karma.
         private bool TryResolveCreationQualitySources(out CharacterCreationQualitiesAuthority authority, int? armCount = null,
-            bool sourceAvailabilityOnly2742 = false, CharacterCreationPrerequisiteDraft? prerequisite = null)
+            bool sourceAvailabilityOnly2742 = false, CharacterCreationPrerequisiteDraft? prerequisite = null,
+            bool pre1008 = false)
         {
             using IDisposable sourceInputScope = _sourceInputs.Enter();
             authority = CharacterCreationQualitiesAuthority.Unavailable;
@@ -6348,7 +6353,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             // still revalidates every captured byte and poisons reuse on drift.
             // Anatomy is an additional input: an unresolved arm count must never
             // inherit the catalog admitted for a proven two-arm prerequisite.
-            bool mayReuse = _buildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen;
+            bool mayReuse = !pre1008
+                && _buildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen;
             var anatomyKey = (armCount ?? -1, prerequisite is null ? string.Empty : CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(prerequisite));
             CharacterCreationQualitiesAuthority? cached = null;
             if (mayReuse)
@@ -6504,7 +6510,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 string sourceNodeXml = sourceText.ToString();
                 sourceText.GetStringBuilder().Clear();
                 bool effectsProjectable =
-                    CharacterCreationLegacySourceProjector.IsQualitySourceProjectable(sourceNodeXml, armCount, _sourceInputs.CreationSourceExecutionSchema);
+                    CharacterCreationLegacySourceProjector.IsQualitySourceProjectable(sourceNodeXml, armCount, _sourceInputs.CreationSourceExecutionSchema)
+                    && (!pre1008 || !HasPost1008QualityRecoveryEffects(row));
                 // A legacy comparison can only affect non-null schema metadata.
                 // Resolve it once per source row, before expanding its ratings.
                 string? optionSourceExecutionSchema = effectsProjectable
