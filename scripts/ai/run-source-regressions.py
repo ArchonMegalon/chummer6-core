@@ -21,6 +21,11 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+_platform_spec = importlib.util.spec_from_file_location(
+    'source_regression_platforms', Path(__file__).with_name('source_regression_platforms.py'))
+platforms = importlib.util.module_from_spec(_platform_spec)
+_platform_spec.loader.exec_module(platforms)
+
 SDK = "10.0.103"
 MAX_WORKERS = 4
 BUDGET_SECONDS = 150 * 60
@@ -417,38 +422,76 @@ def main():
     parser.add_argument('--assembly', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--reconcile', action='store_true', help='recheck preserved Linux originals and live owner status; no execution')
     parser.add_argument('--sdk-version', default=SDK, help='override only for explicit cached-binary discovery')
     args = parser.parse_args()
     root, assembly, output = args.repo_root.resolve(), args.assembly.resolve(), args.output.resolve()
     if args.sdk_version != SDK and not args.plan_only:
         parser.error('execution requires the locked SDK')
+    if args.reconcile:
+        if args.plan_only:
+            parser.error('cannot reconcile a discovery-only plan')
+        plan = platforms.strict_json((output / 'plan.json').read_bytes())
+        progress = platforms.strict_json((output / 'progress.json').read_bytes())
+        if plan['plan_only'] or progress['incomplete']:
+            raise ValueError('only completed Linux execution can be reconciled')
+        inputs = platforms.bind_candidate_inputs(root, output / 'seed', assembly.relative_to(root), plan, SDK)
+        if platforms.status_description(inputs, plan['windows_required']) != platforms.status_description(
+                plan['inputs'], plan['windows_required']):
+            raise ValueError('candidate inputs changed since Linux execution')
+        finish_coverage(output, {**plan, 'inputs': inputs}, progress['completed'])
+        return
     output.mkdir(parents=True, exist_ok=False)
     dotnet = str(Path(shutil.which('dotnet')).resolve())
     paths, old = source_selection(root)
     discovery = discover(root, assembly, output, dotnet, args.sdk_version, paths)
     selected, previous = select_cases(discovery, old)
-    batches = partition(selected)
+    local, windows = platforms.partition_platforms(selected)
+    batches = partition(local)
     resources = capacity()
     plan = {"source_commit": checked(['git', 'rev-parse', 'HEAD'], cwd=root), "sdk": args.sdk_version,
             "assembly": str(assembly), "assembly_sha256": discovery['assembly_sha256'],
             "adapter_sha256": discovery['adapter_sha256'], "resources": resources,
             "historical_rows": len(previous), "union_rows": len(selected), "added_rows": len(selected) - len(previous),
             "historical_ids": sorted(previous), "old_terms": old, "batches": batches,
+            "selected": selected, "linux_rows": len(local), "windows_required": windows,
             "budget_seconds": BUDGET_SECONDS, "batch_budget_seconds": BATCH_SECONDS,
             "plan_only": args.plan_only}
     write_json(output / 'plan.json', plan)
     print(f"plan: {len(previous)} original + {len(selected)-len(previous)} added = {len(selected)} rows; "
-          f"{len(batches)} disjoint batches; resources {resources}", flush=True)
+          f"{len(batches)} Linux batches ({len(local)} rows), {len(windows)} Windows rows; resources {resources}", flush=True)
     if args.plan_only:
         print('Discovery/partition only: no tests executed; binary is not attested to source HEAD.', flush=True)
         return
     seed = output / 'seed'
     relative = snapshot(root, assembly, seed)
+    plan['inputs'] = platforms.bind_candidate_inputs(root, seed, relative, discovery, args.sdk_version)
+    write_json(output / 'plan.json', plan)
+    # Existing CI logs carry the measured public source/compiled hashes and
+    # nine test identities to the release controller. Keep host paths private.
+    print("Native Windows inputs " + json.dumps({
+        'plan_only': False, 'selected': [{'fqn': row['fqn'], 'display': row['display'], 'id': row['id']}
+                                        for row in windows], 'inputs': plan['inputs']},
+        sort_keys=True, separators=(',', ':')), flush=True)
     completed = run_batches(batches, output, dotnet, seed, relative, resources['workers'])
-    write_json(output / 'summary.json', {"outcome": "Passed", "rows": len(selected), "batches": completed,
-                                       "assembly_sha256": plan['assembly_sha256']})
+    if platforms.bind_candidate_inputs(root, seed, relative, discovery, args.sdk_version) != plan['inputs']:
+        raise ValueError('candidate inputs changed during Linux execution')
+    finish_coverage(output, plan, completed)
     shutil.rmtree(seed)
-    print(f"All {len(selected)} discovered selected rows passed in original TRX files.", flush=True)
+
+
+def finish_coverage(output, plan, completed):
+    # Useful Linux execution completes even if native authority is unavailable.
+    # Reconciliation rereads original TRX; counts alone can never qualify it.
+    (output / 'summary.json').unlink(missing_ok=True)
+    coverage = platforms.assess_coverage(plan['selected'], plan['batches'], completed, verify_trx, plan['inputs'])
+    write_json(output / 'platform-coverage.json', coverage)
+    if coverage['outcome'] != 'Passed':
+        raise ValueError(f"{coverage['linux_rows']} Linux rows passed; nine native Windows rows unverified: "
+                         + coverage['windows']['reason'])
+    write_json(output / 'summary.json', {"outcome": "Passed", "rows": len(plan['selected']), "batches": completed,
+                                       "assembly_sha256": plan['assembly_sha256'], "windows": coverage['windows']})
+    print(f"All {len(plan['selected'])} selected rows covered by Linux originals and verified owner native status.", flush=True)
 
 
 if __name__ == '__main__':

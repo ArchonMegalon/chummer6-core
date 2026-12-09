@@ -13,6 +13,10 @@ jobs:
   # Source regressions and the isolated consumer have independent bounded jobs.
   # The required no-siblings check still admits only a successful source job.
   source-regressions:
+    permissions:
+      contents: read
+      statuses: read
+      pull-requests: read
     outputs:
       runtime-stage: ${{ steps.runtime-stage.outputs.stage }}
     runs-on: ubuntu-latest
@@ -162,11 +166,13 @@ jobs:
           PY
       - name: Build and run affected authority tests
         timeout-minutes: 165
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           test "$(dotnet --version)" = "10.0.103"
-          python3 -m unittest -v tests/test_source_regression_shards.py
+          python3 -m unittest -v tests/test_source_regression_shards.py tests/test_source_regression_platforms.py
           # Compile once. Every independent process below uses this exact graph.
           dotnet build Chummer.Tests/Chummer.Tests.csproj \
             --configuration Release --framework net10.0 --no-restore \
