@@ -26,6 +26,11 @@ MAX_WORKERS = 4
 BUDGET_SECONDS = 150 * 60
 BATCH_SECONDS = 45 * 60
 NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+RETAINED_FIXTURE_VARIABLE = "CHUMMER_RETAINED_SOURCES_FIXTURE"
+RETAINED_PHASES = (
+    "Chummer.Tests.FileWorkspaceStoreRetainedRuleSourceTests.RetainedSource_Phase1_publish_private_fixture",
+    "Chummer.Tests.FileWorkspaceStoreRetainedRuleSourceTests.RetainedSource_Phase2_recover_private_fixture_in_fresh_process",
+)
 STANDING = (
     "CharacterFileServiceTests", "CharacterCreationPrerequisiteServiceTests",
     "CharacterCreationPrerequisiteDigestTests", "CharacterCreationContactsServiceTests",
@@ -133,7 +138,9 @@ def partition(cases):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.]*", row["fqn"]):
             raise ValueError(f"unsupported exact FQN filter: {row['fqn']}")
         methods[row["fqn"]].append(row)
-    batches, current = [], []
+    # These methods transport state between two test hosts, never within one.
+    batches = [methods.pop(name) for name in RETAINED_PHASES if name in methods]
+    current = []
     for name in sorted(methods):
         group = sorted(methods[name], key=lambda row: row["id"])
         if current and (len({r['fqn'] for r in current}) >= 8 or len(current) + len(group) > 32
@@ -147,7 +154,22 @@ def partition(cases):
         batches.append(current)
     if Counter(row['id'] for batch in batches for row in batch) != Counter(row['id'] for row in cases):
         raise ValueError("partition is not exhaustive and disjoint")
+    retained_dependencies(batches)
     return batches
+
+
+def retained_dependencies(batches):
+    phases = {}
+    for index, rows in enumerate(batches):
+        for row in rows:
+            name = row['fqn']
+            if name in RETAINED_PHASES:
+                if len(rows) != 1 or name in phases:
+                    raise ValueError("retained-source phases require separate single-row batches")
+                phases[name] = index
+    if phases and set(phases) != set(RETAINED_PHASES):
+        raise ValueError("retained-source execution requires both phase 1 and phase 2")
+    return [phases[name] for name in RETAINED_PHASES] if phases else []
 
 
 def test_filter(cases):
@@ -218,7 +240,7 @@ def capacity():
 def isolated_env(directory):
     env = os.environ.copy()
     for name in ('CHUMMER_STATE_PATH', 'CHUMMER_WORKSPACE_STORE_PATH', 'CHUMMER_AMENDS_PATH',
-                 'CHUMMER_REQUIRE_CONTENT_BUNDLE'):
+                 'CHUMMER_REQUIRE_CONTENT_BUNDLE', RETAINED_FIXTURE_VARIABLE):
         env.pop(name, None)
     for name, sub in {'HOME': 'home', 'USERPROFILE': 'home', 'DOTNET_CLI_HOME': 'dotnet-home',
                       'TMPDIR': 'tmp', 'TMP': 'tmp', 'TEMP': 'tmp', 'XDG_CONFIG_HOME': 'config',
@@ -277,6 +299,9 @@ def stop_children(active):
 def run_batches(batches, output, dotnet, seed, relative, workers,
                 budget=BUDGET_SECONDS, batch_budget=BATCH_SECONDS):
     start = time.monotonic()
+    phases = retained_dependencies(batches)
+    fixture_parent = output / 'retained-sources'
+    fixture_root = (fixture_parent / 'fixture').resolve()
     pending = list(enumerate(batches))
     active, completed, seen = {}, [], set()
     next_report = start
@@ -285,26 +310,43 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
         raise InterruptedError(f"source test scheduler received signal {signum}")
     for sig in (signal.SIGTERM, signal.SIGINT):
         original_handlers[sig] = signal.signal(sig, interrupted)
+    def remaining_budget():
+        remaining = budget - (time.monotonic() - start)
+        if remaining <= 0:
+            raise TimeoutError("source execution budget exhausted")
+        return remaining
     try:
+        if phases:
+            # Create only the private parent. Phase 1 must create the unused root.
+            fixture_parent.mkdir(mode=0o700)
         while pending or active:
             now = time.monotonic()
             if now - start >= budget:
                 raise TimeoutError("source execution budget exhausted")
             while pending and len(active) < workers:
-                index, rows = pending.pop(0)
+                ready = next((position for position, (index, _) in enumerate(pending)
+                              if not phases or index != phases[1]
+                              or any(item['batch'] == phases[0] for item in completed)), None)
+                if ready is None:
+                    break
+                index, rows = pending.pop(ready)
                 folder = output / f"batch-{index:04d}"
                 folder.mkdir()
                 work = folder / 'work'
                 # Reflink when available; independent writable copies otherwise.
                 subprocess.run(['cp', '-a', '--reflink=auto', str(seed), str(work)], check=True,
-                               timeout=max(1, min(120, budget - (time.monotonic() - start))))
+                               timeout=min(120, remaining_budget()))
                 env = isolated_env(folder)
+                if index in phases:
+                    if index == phases[0] and os.path.lexists(fixture_root):
+                        raise ValueError("retained-source phase 1 requires an unused fixture root")
+                    env[RETAINED_FIXTURE_VARIABLE] = str(fixture_root)
                 settings = ET.Element('RunSettings')
                 config = ET.SubElement(settings, 'RunConfiguration')
                 ET.SubElement(config, 'MaxCpuCount').text = '1'
                 ET.SubElement(config, 'TargetFrameworkVersion').text = '.NETCoreApp,Version=v10.0'
                 ET.SubElement(config, 'TestCaseFilter').text = test_filter(rows)
-                ET.SubElement(config, 'TestSessionTimeout').text = str(int(min(batch_budget, budget - (time.monotonic() - start)) * 1000))
+                ET.SubElement(config, 'TestSessionTimeout').text = str(max(1, int(min(batch_budget, remaining_budget()) * 1000)))
                 settings_path = folder / 'batch.runsettings'
                 ET.ElementTree(settings).write(settings_path, encoding='utf-8', xml_declaration=True)
                 write_json(folder / 'expected.json', rows)
@@ -312,6 +354,7 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
                 command = [dotnet, 'vstest', str(work / relative), '--Settings:' + str(settings_path),
                            '--ResultsDirectory:' + str(folder), '--Logger:trx;LogFileName=results.trx']
                 try:
+                    remaining_budget()
                     process = subprocess.Popen(command, cwd=work, env=env, stdout=log,
                                                stderr=subprocess.STDOUT, start_new_session=True)
                 except BaseException:
@@ -346,6 +389,9 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
         expected = [r['id'] for batch in batches for r in batch]
         if len(expected) != len(set(expected)) or seen != set(expected):
             raise ValueError("aggregate case coverage is not exact")
+        remaining_budget()
+        if phases:
+            shutil.rmtree(fixture_parent)
         return completed
     finally:
         stop_children(active)

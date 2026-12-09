@@ -40,6 +40,157 @@ def trx(rows):
     return ET.ElementTree(root)
 
 
+def retained_cases():
+    return [case(f'phase-{index}', *name.rsplit('.', 1))
+            for index, name in enumerate(shards.RETAINED_PHASES, 1)]
+
+
+def synthetic_retained_host():
+    """Subprocess fixture for scheduler unit tests; its XML is never product evidence."""
+    import signal
+    import time
+    folder, mode = Path(sys.argv[1]), sys.argv[2]
+    rows = json.loads((folder / 'expected.json').read_text())
+    variable = shards.RETAINED_FIXTURE_VARIABLE
+    root = Path(os.environ[variable]) if variable in os.environ else None
+    event = {'ids': [r['id'] for r in rows], 'pid': os.getpid(),
+             'root': str(root) if root else None}
+    with (folder.parent / 'synthetic-host-events.jsonl').open('a') as log:
+        log.write(json.dumps(event) + '\n')
+    if rows[0]['fqn'] == shards.RETAINED_PHASES[0]:
+        assert root.is_absolute() and not root.exists()
+        assert root.parent.stat().st_mode & 0o777 == 0o700
+        root.mkdir()
+        (root / 'pid').write_text(str(os.getpid()))
+        if mode == 'parallel':
+            deadline = time.monotonic() + 3
+            while not (folder.parent / 'ordinary-started').exists():
+                assert time.monotonic() < deadline, 'unrelated batches must run in parallel'
+                time.sleep(0.01)
+        if mode == 'cancel':
+            os.kill(os.getppid(), signal.SIGTERM)
+            time.sleep(20)
+        if mode == 'timeout':
+            time.sleep(20)
+        if mode == 'phase1-fail':
+            raise SystemExit(7)
+        if mode == 'missing-trx':
+            return
+        (root / 'published').write_text('unit-test transport')
+    elif rows[0]['fqn'] == shards.RETAINED_PHASES[1]:
+        assert (root / 'published').exists()
+        previous = int((root / 'pid').read_text())
+        assert previous != os.getpid() and not Path(f'/proc/{previous}').exists()
+        if mode == 'phase2-fail':
+            raise SystemExit(8)
+    else:
+        assert root is None
+        (folder.parent / 'ordinary-started').touch()
+    xml = trx(rows)
+    if mode == 'corrupt-trx' and rows[0]['fqn'] == shards.RETAINED_PHASES[0]:
+        xml.getroot().find('t:Results/t:UnitTestResult', shards.NS).set('testId', 'wrong')
+    xml.write(folder / 'results.trx')
+
+
+class RetainedSourceSchedulerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name)
+
+    def test_partition_keeps_all_rows_once_and_separates_only_real_phase_pair(self):
+        rows = retained_cases() + [case(1), case(2, display='Run(2)'), case(3, 'OtherTests')]
+        batches = shards.partition(rows)
+        self.assertEqual(batches, shards.partition(list(reversed(rows))))
+        self.assertEqual([[rows[0]], [rows[1]], sorted(rows[2:], key=lambda r: (r['fqn'], r['id']))], batches)
+        self.assertEqual([0, 1], shards.retained_dependencies(batches))
+        self.assertCountEqual([r['id'] for r in rows], [r['id'] for b in batches for r in b])
+
+    def test_missing_phase_or_mixed_batch_fails_before_any_process_or_fixture(self):
+        first, second = retained_cases()
+        for rows in ([first], [second]):
+            with self.assertRaisesRegex(ValueError, 'both phase'):
+                shards.partition(rows)
+        invalid = ([[second]], [[first]], [[first, case('ordinary')], [second]],
+                   [[first], [second], [second]])
+        for batches in invalid:
+            with self.subTest(batches=batches), mock.patch.object(shards.subprocess, 'Popen') as start:
+                with self.assertRaisesRegex(ValueError, 'retained-source'):
+                    shards.run_batches(batches, self.path, 'stub-dotnet', self.path,
+                                       Path('Tests.dll'), 2)
+                start.assert_not_called()
+        self.assertFalse((self.path / 'retained-sources').exists())
+
+    def run_pair(self, mode, *, budget=10, batch_budget=10):
+        seed = self.path / 'seed'; seed.mkdir(exist_ok=True)
+        output = self.path / mode; output.mkdir()
+        rows = retained_cases() + ([case('ordinary')] if mode == 'parallel' else [])
+        real_popen = subprocess.Popen
+        def start(command, **kwargs):
+            if command[0] != 'stub-dotnet':
+                return real_popen(command, **kwargs)
+            folder = next(arg.split(':', 1)[1] for arg in command if arg.startswith('--ResultsDirectory:'))
+            code = f"import runpy; runpy.run_path({str(Path(__file__).resolve())!r})['synthetic_retained_host']()"
+            return real_popen([sys.executable, '-c', code, folder, mode], **kwargs)
+        with mock.patch.object(shards.subprocess, 'Popen', side_effect=start):
+            return shards.run_batches(shards.partition(rows), output, 'stub-dotnet', seed,
+                                      Path('Tests.dll'), 2, budget=budget, batch_budget=batch_budget)
+
+    def test_existing_fixture_is_never_reused_or_removed(self):
+        root = self.path / 'retained-sources/fixture'; root.mkdir(parents=True)
+        marker = root / 'published'; marker.write_text('preserve failed attempt')
+        with mock.patch.object(shards.subprocess, 'Popen') as start:
+            with self.assertRaises(FileExistsError):
+                shards.run_batches(shards.partition(retained_cases()), self.path,
+                                   'stub-dotnet', self.path, Path('Tests.dll'), 2)
+            start.assert_not_called()
+        self.assertEqual('preserve failed attempt', marker.read_text())
+
+    def test_ordered_fresh_processes_share_private_root_and_ordinary_work_stays_parallel(self):
+        inherited = self.path / 'operator-fixture'; inherited.mkdir()
+        with mock.patch.dict(os.environ, {shards.RETAINED_FIXTURE_VARIABLE: str(inherited)}):
+            completed = self.run_pair('parallel')
+        output = self.path / 'parallel'
+        events = [json.loads(line) for line in (output / 'synthetic-host-events.jsonl').read_text().splitlines()]
+        self.assertCountEqual(['phase-1', 'phase-2', 'ordinary'], [r for e in events for r in e['ids']])
+        first, second = [next(e for e in events if e['ids'] == [f'phase-{n}']) for n in (1, 2)]
+        self.assertNotEqual(first['pid'], second['pid'])
+        self.assertEqual(first['root'], second['root'])
+        self.assertNotEqual(str(inherited), first['root'])
+        self.assertTrue(inherited.is_dir())
+        self.assertFalse((output / 'retained-sources').exists())
+        self.assertEqual(3, len(completed))
+        for result in completed:
+            path = Path(result['trx'])
+            self.assertEqual(result['sha256'], shards.sha(path))
+            shards.verify_trx(path, json.loads((path.parent / 'expected.json').read_text()))
+        self.assertEqual('completed', json.loads((output / 'progress.json').read_text())['status'])
+
+    def test_phase_failure_or_unverified_trx_preserves_fixture_without_replay(self):
+        for mode, error in [('phase1-fail', RuntimeError), ('phase2-fail', RuntimeError),
+                            ('missing-trx', FileNotFoundError), ('corrupt-trx', ValueError)]:
+            with self.subTest(mode=mode), self.assertRaises(error):
+                self.run_pair(mode)
+            output = self.path / mode
+            events = [json.loads(line) for line in (output / 'synthetic-host-events.jsonl').read_text().splitlines()]
+            self.assertEqual(2 if mode == 'phase2-fail' else 1, len(events))
+            self.assertTrue((output / 'retained-sources/fixture/pid').exists())
+            self.assertEqual('incomplete', json.loads((output / 'progress.json').read_text())['status'])
+            self.assertFalse((output / 'summary.json').exists())
+
+    def test_cancellation_and_deadline_stop_phase1_without_starting_phase2(self):
+        for mode, options, error in [('cancel', {}, InterruptedError),
+                                     ('timeout', {'budget': 1}, TimeoutError)]:
+            with self.subTest(mode=mode), self.assertRaises(error):
+                self.run_pair(mode, **options)
+            output = self.path / mode
+            events = [json.loads(line) for line in (output / 'synthetic-host-events.jsonl').read_text().splitlines()]
+            self.assertEqual(1, len(events))
+            self.assertFalse(Path(f"/proc/{events[0]['pid']}").exists())
+            self.assertTrue((output / 'retained-sources/fixture').is_dir())
+            self.assertFalse((output / 'batch-0001').exists())
+
+
 class SourceShardTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

@@ -125,6 +125,13 @@ class RuntimeSourcePresealTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no changed"):
                 preseal.affected_test_classes(ROOT)
 
+    def test_shared_amend_fixture_reader_selects_its_regressions(self):
+        with mock.patch.object(preseal, "git", return_value=b"Chummer.Tests/AppliedAmendFixtureData.cs\n"):
+            self.assertEqual(preseal.affected_test_classes(ROOT), ["AppliedAmendFixtureDataTests"])
+        with mock.patch.object(preseal, "git", return_value=b"Chummer.Tests/UnknownFixtureHelper.cs\n"):
+            with self.assertRaisesRegex(ValueError, "explicit fixture"):
+                preseal.affected_test_classes(ROOT)
+
     def test_real_source_sdk_command_rejects_bad_bytes_without_recipe_gate(self):
         archive, destination = self.root / "sdk.tar.gz", self.root / "sdk"
         archive.write_bytes(b"not the pinned SDK")

@@ -95,7 +95,11 @@ def affected_test_classes(root: Path) -> list[str]:
     # regression filter as well; this adds the integration's changed fixtures.
     changed = git(root, "diff", "--name-only", "--diff-filter=AMR", VERIFIED_MAIN,
                   "HEAD", "--", "Chummer.Tests").decode().splitlines()
-    names = {Path(path).name.split(".")[0] for path in changed if path.endswith(".cs")}
+    # The fixture reader is shared with the native amend and Origin tests.
+    # Its own regression class covers the default inputs and changed XML.
+    helpers = {"Chummer.Tests/AppliedAmendFixtureData.cs": "AppliedAmendFixtureDataTests"}
+    names = {helpers.get(path, Path(path).name.split(".")[0])
+             for path in changed if path.endswith(".cs")}
     if any(not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*Tests", name) for name in names):
         raise ValueError("changed test file needs an explicit fixture selection")
     if not names:
