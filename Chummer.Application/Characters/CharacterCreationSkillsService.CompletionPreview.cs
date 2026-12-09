@@ -231,13 +231,13 @@ public sealed partial class CharacterCreationSkillsService
             CharacterCreationKarmaSkillsPolicy policy, IReadOnlyList<string>? compensationOrder,
             CancellationToken cancellationToken, IReadOnlyList<CharacterCreationKnowledgeCategoryEffect>? knowledgeEffects = null,
             IReadOnlyList<CharacterCreationSkillKarmaEffect>? karmaEffects = null, bool captureExecution = false,
-            CompleteSkillTrace? completeTrace = null)
+            CompleteSkillTrace? completeTrace = null, bool projectFundedGroups = true)
         {
             completeTrace?.BeginRegroupingPurchases3207();
             // Funded groups can have no explicit members in the sparse point preview.
             bool projectGroups = policy.AllowSkillRegrouping.HasValue
                 && (policy.CompensateSkillGroupKarmaDifference
-                    || baseline.SkillGroups.Any(group => group.Rating > 0)
+                    || projectFundedGroups && baseline.SkillGroups.Any(group => group.Rating > 0)
                     || baseline.Skills.Any(row => row.GroupRating > 0));
             if (purchases.Count == 0 && !projectGroups && karmaEffects is not { Count: > 0 })
             {

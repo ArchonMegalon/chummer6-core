@@ -195,13 +195,15 @@ public static partial class CharacterCreationCompletionReviewService
                 ? CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(inputs.Skills, choices,
                     knowledgeUpstream.Qualities.Qualities.Selections,
                     (inputs.Magic.SelectedTalent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml), cancellationToken, captureSkillExecution,
-                    allowDiceOnlyGrants: completeAuthority?.Schema == CharacterCreationCompleteAssessment.SchemaV4)
+                    allowDiceOnlyGrants: completeAuthority?.Schema == CharacterCreationCompleteAssessment.SchemaV4,
+                    projectFundedGroups: CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema))
                 : new(CharacterCreationFoundationOutcomes.Blocked, null,
                     [CharacterCreationSkillKarmaPurchaseBlockers.ModifiersUnsupported]);
         else
         {
             skillsResult = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills,
-                choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases, cancellationToken, captureSkillExecution);
+                choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases, cancellationToken, captureSkillExecution,
+                projectFundedGroups: CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema));
             if (choices.SkillKarmaPurchases is not null && upstreamResult.Value is { } priced
                 && CharacterCreationSkillsService.HasUnsupportedCompletionSkillModifiers(
                     priced.Qualities.Qualities.Selections.Select(row => row.SourceNodeXml)

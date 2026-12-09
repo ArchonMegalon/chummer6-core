@@ -359,7 +359,8 @@ internal static class CharacterCreationSelectedCompletionEvaluator
             bool captureSkillExecution = witness.EffectivePolicy?.SettingObservations?.Schema
                 == CharacterCreationSettingsObservation.SchemaV2;
             var skillsResult = CharacterCreationSkillsService.PreviewCompletionPurchases(witness.Skills,
-                choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases, cancellationToken, captureSkillExecution);
+                choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases, cancellationToken, captureSkillExecution,
+                projectFundedGroups: CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema));
             if (skillsResult.Value is not { } skills)
             {
                 if (witness.Schema != CharacterCreationSelectedCompletionWitness.SchemaV6)
@@ -396,7 +397,8 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                 skillsResult = CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(witness.Skills, choices,
                     qualities.Selections, (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
                     cancellationToken, captureSkillExecution,
-                    allowDiceOnlyGrants: completeAuthority?.Schema == CharacterCreationCompleteAssessment.SchemaV4);
+                    allowDiceOnlyGrants: completeAuthority?.Schema == CharacterCreationCompleteAssessment.SchemaV4,
+                    projectFundedGroups: CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema));
                 if (skillsResult.Value is null || skillsResult.Blockers.Count != 0)
                     return new(CharacterCreationFoundationOutcomes.Blocked, null, skillsResult.Blockers);
                 skills = skillsResult.Value;

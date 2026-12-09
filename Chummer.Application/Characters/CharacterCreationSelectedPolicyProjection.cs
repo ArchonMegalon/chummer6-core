@@ -155,7 +155,8 @@ internal static class CharacterCreationSelectedPolicyProjection
     internal static IReadOnlyList<CharacterCreationActiveSkillKarmaExecution>? SkillGroupExecutions(
         CharacterCreationEffectivePolicyContext policy, CharacterCreationSkillsCompletionInputs inputs,
         CharacterCreationCompletionSelections choices, CharacterCreationAttributeSkillsPreview? actual,
-        CharacterCreationQualitiesCompletionEvaluation? qualities, IEnumerable<string> grantedQualityXml)
+        CharacterCreationQualitiesCompletionEvaluation? qualities, IEnumerable<string> grantedQualityXml,
+        bool projectFundedGroups = true)
     {
         if (policy.SettingObservations?.Schema != CharacterCreationSettingsObservation.SchemaV2
             || actual is null || actual.Blockers.Count != 0 || choices.SkillKarmaPurchases is null)
@@ -165,12 +166,12 @@ internal static class CharacterCreationSelectedPolicyProjection
         {
             if (qualities is null) return null;
             replay = CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(inputs, choices,
-                qualities.Selections, grantedQualityXml, CancellationToken.None, captureExecution: true);
+                qualities.Selections, grantedQualityXml, CancellationToken.None, captureExecution: true, projectFundedGroups: projectFundedGroups);
         }
         else
             replay = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs, choices.AttributeAllocations,
                 choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases,
-                CancellationToken.None, captureExecution: true);
+                CancellationToken.None, captureExecution: true, projectFundedGroups: projectFundedGroups);
         if (replay.Value is null || replay.Blockers.Count != 0
             || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(replay.Value, actual))
             return null;

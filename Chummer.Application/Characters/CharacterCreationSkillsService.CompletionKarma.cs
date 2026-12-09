@@ -7,6 +7,11 @@ namespace Chummer.Application.Characters;
 
 public sealed partial class CharacterCreationSkillsService
 {
+    // The pre-rule-source V2 assessment contract retains sparse group projections.
+    // Current previews still enumerate funded groups even without personal purchases.
+    internal static bool ProjectFundedSkillGroups(string? assessmentSchema)
+        => assessmentSchema != CharacterCreationCompleteAssessment.SchemaV2;
+
     /// <summary>Exact individual purchases layered over the unchanged point/grant
     /// preview. This prices intervals, not a second allocation of the point pools.
     /// Wallet admission belongs to the complete review, including all other costs.</summary>
@@ -25,10 +30,10 @@ public sealed partial class CharacterCreationSkillsService
         IReadOnlyList<CharacterCreationSkillAllocation> allocations,
         IReadOnlyList<CharacterCreationSkillGroupAllocation> groups,
         IReadOnlyList<CharacterCreationSkillKarmaPurchase>? purchases,
-        CancellationToken cancellationToken, bool captureExecution, CompleteSkillTrace? completeTrace = null)
+        CancellationToken cancellationToken, bool captureExecution, CompleteSkillTrace? completeTrace = null, bool projectFundedGroups = true)
         => inputs.SkillKarmaQualitySelections is not null
-            ? PreviewCompositeSkillPurchases(inputs, attributes, allocations, groups, purchases, cancellationToken, captureExecution, completeTrace)
-            : PreviewCompletionPurchasesCore(inputs, attributes, allocations, groups, purchases, null, cancellationToken, captureExecution, completeTrace);
+            ? PreviewCompositeSkillPurchases(inputs, attributes, allocations, groups, purchases, cancellationToken, captureExecution, completeTrace, projectFundedGroups)
+            : PreviewCompletionPurchasesCore(inputs, attributes, allocations, groups, purchases, null, cancellationToken, captureExecution, completeTrace, projectFundedGroups);
 
     internal static CharacterCreationFoundationResult<CharacterCreationAttributeSkillsPreview> PreviewCompletionPurchasesCore(
         CharacterCreationSkillsCompletionInputs inputs,
@@ -37,7 +42,7 @@ public sealed partial class CharacterCreationSkillsService
         IReadOnlyList<CharacterCreationSkillGroupAllocation> groups,
         IReadOnlyList<CharacterCreationSkillKarmaPurchase>? purchases,
         IReadOnlyList<CharacterCreationKnowledgeCategoryEffect>? knowledgeEffects,
-        CancellationToken cancellationToken, bool captureExecution = false, CompleteSkillTrace? completeTrace = null)
+        CancellationToken cancellationToken, bool captureExecution = false, CompleteSkillTrace? completeTrace = null, bool projectFundedGroups = true)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         cancellationToken.ThrowIfCancellationRequested();
@@ -65,7 +70,7 @@ public sealed partial class CharacterCreationSkillsService
         var baseline = prepared.Value.Preview(allocations, groups, cancellationToken, knowledgeEffects: knowledgeEffects, completeTrace: completeTrace);
         if (baseline.Value is { Blockers.Count: 0 } original && inputs.KarmaPurchasePolicy!.AllowSkillRegrouping.HasValue
             && (inputs.KarmaPurchasePolicy.CompensateSkillGroupKarmaDifference
-                || original.SkillGroups.Any(group => group.Rating > 0)
+                || projectFundedGroups && original.SkillGroups.Any(group => group.Rating > 0)
                 || original.Skills.Any(row => row.GroupRating > 0)
                 || purchases.Any(purchase => purchase.Kind == CharacterCreationSkillKinds.Active
                     && original.SkillGroups.Any(group => group.MemberSkillSourceIds.Contains(purchase.SourceSkillId, StringComparer.Ordinal)))))
@@ -73,7 +78,7 @@ public sealed partial class CharacterCreationSkillsService
         if (baseline.Value is not { } pointPreview || baseline.Blockers.Count != 0)
             return purchases.Count == 0 ? baseline : new(baseline.Outcome, null, baseline.Blockers);
         return prepared.Value.PreviewPurchases(pointPreview, purchases.ToArray(), inputs.KarmaPurchasePolicy!,
-            inputs.KarmaCompensationSourceOrder, cancellationToken, knowledgeEffects, captureExecution: captureExecution, completeTrace: completeTrace);
+            inputs.KarmaCompensationSourceOrder, cancellationToken, knowledgeEffects, captureExecution: captureExecution, completeTrace: completeTrace, projectFundedGroups: projectFundedGroups);
     }
 
     // Point legality is already authoritative, but the independent interval price

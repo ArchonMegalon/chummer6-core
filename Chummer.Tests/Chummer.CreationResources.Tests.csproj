@@ -125,6 +125,7 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.GraphReconciliation.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SelectedGrants.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.GraphHistoryReplay.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.GraphSkillProjection.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SkillExecutionEvidence.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ConfiguredSkillLimits.cs" />
     <Compile Include="CharacterCreationCompletionPlannerTests.KnowledgeModifiers.cs" />

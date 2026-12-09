@@ -95,7 +95,8 @@ internal sealed class CharacterCreationCompleteConsumerExecution
         var skills = ExecuteSkills(inputs.Skills, review.Request.Selections, inputs.EffectivePolicy!,
             review.Skills, review.UpstreamBudget.Qualities.Qualities,
             (inputs.Magic.SelectedTalent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
-            cancellationToken, authority.Schema == CharacterCreationCompleteAssessment.SchemaV4);
+            cancellationToken, authority.Schema == CharacterCreationCompleteAssessment.SchemaV4,
+            CharacterCreationSkillsService.ProjectFundedSkillGroups(authority.Schema));
         CharacterCreationCompletionCost3340.Log.Checkpoint(42); // cost3340 consumer.skills.returned
         var qualityLimit947 = Q947.ExecuteFull(inputs, review, authority, out var qualities, cancellationToken);
         CharacterCreationCompletionCost3340.Log.Checkpoint(43); // cost3340 consumer.quality.returned
@@ -153,7 +154,8 @@ internal sealed class CharacterCreationCompleteConsumerExecution
         var selected = CharacterCreationSelectedPolicyProjection.FromSelected(witness, original, effects);
         var skills = ExecuteSkills(witness.Skills, request.Selections, witness.EffectivePolicy!, result.Skills,
             result.Qualities, (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
-            cancellationToken, authority.Schema == CharacterCreationCompleteAssessment.SchemaV4);
+            cancellationToken, authority.Schema == CharacterCreationCompleteAssessment.SchemaV4,
+            CharacterCreationSkillsService.ProjectFundedSkillGroups(authority.Schema));
         var qualityLimit947 = Q947.ExecuteSelected(witness, request, result, authority, out var qualities, cancellationToken,
             ruleSourceExecution, contactComponent);
         var funding = CharacterCreationResourcesService.CompleteFundingExecution.FromSelected(witness, request, result, authority, cancellationToken, lifestyles);
@@ -191,14 +193,14 @@ internal sealed class CharacterCreationCompleteConsumerExecution
         CharacterCreationSkillsCompletionInputs inputs, CharacterCreationCompletionSelections choices,
         CharacterCreationEffectivePolicyContext policy, CharacterCreationAttributeSkillsPreview actual,
         CharacterCreationQualitiesCompletionEvaluation qualities, IEnumerable<string> grantedSources,
-        CancellationToken cancellationToken, bool allowDiceOnlyGrants)
+        CancellationToken cancellationToken, bool allowDiceOnlyGrants, bool projectFundedGroups = true)
     {
         var trace = new CharacterCreationSkillsService.CompleteSkillTrace();
         bool retainIntervals = policy.SettingObservations?.Schema == CharacterCreationSettingsObservation.SchemaV2;
         CharacterCreationFoundationResult<CharacterCreationAttributeSkillsPreview> result;
         if (policy.Consumers?.Schema == CharacterCreationCompletionConsumerPolicy.SchemaV5)
             result = CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(inputs, choices,
-                qualities.Selections, grantedSources, cancellationToken, retainIntervals, trace, allowDiceOnlyGrants);
+                qualities.Selections, grantedSources, cancellationToken, retainIntervals, trace, allowDiceOnlyGrants, projectFundedGroups);
         else
         {
             if (choices.SkillKarmaPurchases is not null
@@ -206,7 +208,7 @@ internal sealed class CharacterCreationCompleteConsumerExecution
                     qualities.Selections.Select(row => row.SourceNodeXml).Concat(grantedSources))) return null;
             result = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs, choices.AttributeAllocations,
                 choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases,
-                cancellationToken, retainIntervals, trace);
+                cancellationToken, retainIntervals, trace, projectFundedGroups);
         }
         return result.Outcome == CharacterCreationFoundationOutcomes.Success && result.Blockers.Count == 0
             && trace.Completed && result.Value is not null && Same(result.Value, actual) ? trace : null;
