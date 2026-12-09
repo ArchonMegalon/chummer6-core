@@ -16,6 +16,9 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    private const string BaselineDigest540 = "349c59dae9f1800c69c04ae5fe15b063a0a90091468405e490d97ec955748de8";
+    private const string ImplementationDigest540 = "cd5b28eeb45d77345e10ff053cf4dd3bca96280cc507b517a7caa5f88449af27";
+
     // Opt-in, private test transport. No authored expected result is a baseline.
     // Run capture BEFORE source525+532+535, then replay in a new test host AFTER.
     [TestMethod]
@@ -83,13 +86,14 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void SourceHistory540_Replay_exact_pre_purchase_V1()
     {
-        string root = Required540("REPLAY");
+        using var fixture = OpenCompletionHistory("history540", "CHUMMER_V1_HISTORY540_REPLAY");
         Assert.IsNotNull(typeof(CharacterCreationCompletionReviewSchemas).GetField("RuleSourceExecutionV2"),
             "Compatibility replay must run after integration, not twice on pre-change code.");
-        var baseline = Read540(root, Required540("BASELINE_DIGEST"));
+        string baselineDigest = ReplayPin540("BASELINE_DIGEST", BaselineDigest540);
+        var baseline = Read540(fixture, baselineDigest);
         var process = JsonSerializer.Deserialize<SourceHistoryProcess540>(baseline["process.json"])!;
         Assert.AreNotEqual(process.ProcessIdentity, Process540(), "Use a fresh test host.");
-        Assert.AreEqual(Required540("SOURCE_DIGEST"), process.ImplementationDigest);
+        Assert.AreEqual(ReplayPin540("SOURCE_DIGEST", ImplementationDigest540), process.ImplementationDigest);
         Assert.AreEqual(process.ImplementationDigest, Hash540(baseline["implementation.json"]));
         var original = Original540(baseline["original.json"]);
         var inputs = JsonSerializer.Deserialize<CharacterCreationCompletionReviewInputs>(baseline["inputs.json"])!;
@@ -100,19 +104,20 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Equal540(baseline[row.Key], row.Value, row.Key);
         // Replay never writes, seals or replaces baseline bytes.
         foreach (var row in baseline)
-            Equal540(row.Value, File.ReadAllBytes(Path.Combine(root, row.Key)), row.Key + " unchanged");
-        Assert.AreEqual(Required540("BASELINE_DIGEST"), Hash540(File.ReadAllBytes(Path.Combine(root, "sha256.json"))));
+            Equal540(row.Value, fixture.Read(row.Key), row.Key + " unchanged");
+        Assert.AreEqual(baselineDigest, Hash540(fixture.Read("sha256.json")));
     }
 
     [TestMethod]
     public void SourceHistory540_Reject_mismatched_baseline_and_source_identity()
     {
-        string root = Required540("REPLAY");
-        var baseline = Read540(root, Required540("BASELINE_DIGEST"));
+        using var fixture = OpenCompletionHistory("history540", "CHUMMER_V1_HISTORY540_REPLAY");
+        string baselineDigest = ReplayPin540("BASELINE_DIGEST", BaselineDigest540);
+        var baseline = Read540(fixture, baselineDigest);
         // A different REAL payload identity must not be accepted as the manifest identity.
         string wrongManifestIdentity = Hash540(baseline["original.json"]);
-        Assert.AreNotEqual(Required540("BASELINE_DIGEST"), wrongManifestIdentity);
-        Assert.ThrowsExactly<AssertFailedException>(() => Read540(root, wrongManifestIdentity));
+        Assert.AreNotEqual(baselineDigest, wrongManifestIdentity);
+        Assert.ThrowsExactly<AssertFailedException>(() => Read540(fixture, wrongManifestIdentity));
         var inputs = JsonSerializer.Deserialize<CharacterCreationCompletionReviewInputs>(baseline["inputs.json"])!;
         var request = JsonSerializer.Deserialize<CharacterCreationCompletionReviewRequest>(baseline["request.json"])!;
         string otherIdentity = CharacterCreationFinalizationDigest.ComputeUtf8(
@@ -206,20 +211,27 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         void Save<T>(string name, T value) => result.Add(name, JsonSerializer.SerializeToUtf8Bytes(value));
     }
 
-    private static SortedDictionary<string, byte[]> Read540(string root, string expectedManifestDigest)
+    private static SortedDictionary<string, byte[]> Read540(CompletionHistoryFixture fixture, string expectedManifestDigest)
     {
-        Assert.IsTrue(Path.IsPathFullyQualified(root));
-        byte[] manifest = File.ReadAllBytes(Path.Combine(root, "sha256.json"));
+        byte[] manifest = fixture.Read("sha256.json");
         Assert.AreEqual(expectedManifestDigest, Hash540(manifest), "Pinned baseline identity mismatch.");
         var result = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var row in JsonSerializer.Deserialize<SortedDictionary<string, string>>(manifest)!)
         {
             Assert.AreEqual(Path.GetFileName(row.Key), row.Key);
-            byte[] bytes = File.ReadAllBytes(Path.Combine(root, row.Key));
+            byte[] bytes = fixture.Read(row.Key);
             Assert.AreEqual(row.Value, Hash540(bytes), row.Key);
             result.Add(row.Key, bytes);
         }
         return result;
+    }
+
+    private static string ReplayPin540(string suffix, string expected)
+    {
+        string? supplied = Environment.GetEnvironmentVariable("CHUMMER_V1_HISTORY540_" + suffix);
+        if (!string.IsNullOrWhiteSpace(supplied))
+            Assert.AreEqual(expected, supplied, "Historical replay identity cannot be replaced: " + suffix);
+        return expected;
     }
 
     private static WorkspaceStoredDocument Original540(byte[] bytes)

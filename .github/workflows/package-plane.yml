@@ -16,7 +16,9 @@ jobs:
     outputs:
       runtime-stage: ${{ steps.runtime-stage.outputs.stage }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Historical 45m cancellations left no completed source TRX. 180m is a
+    # bounded service budget (below the 360m platform cap), not a measured ETA.
+    timeout-minutes: 180
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -159,18 +161,20 @@ jobs:
                   raise SystemExit(f"restore authority error in {assets_path}: {log}")
           PY
       - name: Build and run affected authority tests
+        timeout-minutes: 165
         shell: bash
         run: |
-          core_source_filter="FullyQualifiedName~CharacterFileServiceTests|FullyQualifiedName~CharacterCreationPrerequisiteServiceTests|FullyQualifiedName~CharacterCreationPrerequisiteDigestTests|FullyQualifiedName~CharacterCreationContactsServiceTests|FullyQualifiedName~CharacterCreationBootstrapServiceTests|FullyQualifiedName~FileSystemCharacterSourceDataResolverTests|FullyQualifiedName~CharacterCareerKarmaExpenseEditRulesTests|FullyQualifiedName~CharacterCareerNuyenExpenseEditRulesTests|FullyQualifiedName~CharacterCareerActiveSkillAdvanceRulesTests|FullyQualifiedName~CharacterCareerSkillGroupAdvanceRulesTests|FullyQualifiedName~CharacterCareerKnowledgeSkillAdvanceRulesTests|FullyQualifiedName~CharacterCreationFinalizationServiceTests|FullyQualifiedName~WorkspaceCharacterAfterRunRewardTests|FullyQualifiedName~CharacterAfterRunSettlementRulesTests|FullyQualifiedName~Sr6CoreProviderTests|FullyQualifiedName~Sr6CareerAttributeAdvancementTests"
-          core_affected_filter="$(python3 scripts/ai/runtime-source-preseal.py --affected-test-filter)"
-          dotnet test Chummer.Tests/Chummer.Tests.csproj \
+          set -euo pipefail
+          test "$(dotnet --version)" = "10.0.103"
+          python3 -m unittest -v tests/test_source_regression_shards.py
+          # Compile once. Every independent process below uses this exact graph.
+          dotnet build Chummer.Tests/Chummer.Tests.csproj \
             --configuration Release --framework net10.0 --no-restore \
-            --disable-build-servers -m:1 \
-            --filter "${core_source_filter}|${core_affected_filter}" \
-            --results-directory "${RUNNER_TEMP}/chummer-affected-source" \
-            --logger "trx;LogFileName=affected-source.trx"
-          python3 scripts/ai/runtime-source-preseal.py \
-            --verify-affected-trx "${RUNNER_TEMP}/chummer-affected-source/affected-source.trx"
+            --disable-build-servers -m:1
+          python3 scripts/ai/run-source-regressions.py \
+            --repo-root . \
+            --assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll \
+            --output "${RUNNER_TEMP}/chummer-affected-source"
       - name: Build and run workspace rule question tests
         timeout-minutes: 10
         shell: bash
@@ -188,6 +192,7 @@ jobs:
             --configuration Release \
             --framework net10.0 \
             --no-restore \
+            --no-build \
             --disable-build-servers \
             -m:1 \
             --filter "FullyQualifiedName~Chummer.Tests.WorkspaceRuleQuestionServiceTests|FullyQualifiedName~Chummer.Tests.WorkspaceRuleQuestionIntegrityTests" \

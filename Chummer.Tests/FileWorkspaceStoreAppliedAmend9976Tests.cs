@@ -884,8 +884,7 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
     private sealed class SavedRunner : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "chummer-amend9976-" + Guid.NewGuid().ToString("N"));
-        private readonly string _fixture = Environment.GetEnvironmentVariable("CHUMMER_AMEND9967_FIXTURE")
-            ?? throw new AssertFailedException("Set CHUMMER_AMEND9967_FIXTURE to the pinned 9967 fixture.");
+        private readonly string _fixture = AppliedAmendFixtureData.FixtureRoot;
         internal string Sources => Path.Combine(_root, "selected");
         internal string State => Path.Combine(_root, "state");
         internal readonly Owners9976 Owners = new();
@@ -899,10 +898,9 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             bool nativeDisplayEnvelope = false)
         {
             if (OperatingSystem.IsWindows()) RequireOrdinaryWindows9981();
+            string source = AppliedAmendFixtureData.BaseSourcesRoot;
             Directory.CreateDirectory(_root);
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(_root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            string source = Environment.GetEnvironmentVariable("CHUMMER_AMEND9976_BASE_SOURCES")
-                ?? throw new AssertFailedException("Set CHUMMER_AMEND9976_BASE_SOURCES to frozen Core/Chummer (complete data/lang).");
             CopyXml(Path.Combine(source, "data"), Path.Combine(Sources, "data"));
             CopyXml(Path.Combine(source, "lang"), Path.Combine(Sources, "lang"));
             CopyXml(Path.Combine(_fixture, "initialize", "data"), Path.Combine(Sources, "data"));

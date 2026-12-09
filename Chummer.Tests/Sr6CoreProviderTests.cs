@@ -358,7 +358,7 @@ public sealed class Sr6GearAdvancementAndExplainProviderTests
     [TestMethod]
     public void Table_import_provider_accepts_pdf_line_hash_receipt()
     {
-        const string receiptPath = "/docker/chummercomplete/_completion/sr6_rule_authority/SR6_TABLE_IMPORTS.generated.json";
+        string receiptPath = Path.Combine(AppContext.BaseDirectory, "TestData", "SR6_TABLE_IMPORTS.generated.json");
         Sr6TableImportProvider provider = new();
 
         Sr6TableImportReceipt receipt = provider.LoadReceipt(receiptPath);

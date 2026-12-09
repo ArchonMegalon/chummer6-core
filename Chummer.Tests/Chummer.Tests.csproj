@@ -66,6 +66,9 @@
     </Compile>
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\.codex-studio\published\SR6_TABLE_IMPORTS.generated.json"
+          Link="TestData\SR6_TABLE_IMPORTS.generated.json"
+          CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Chummer\data\traditions.xml"
           Link="TestData\traditions.xml"
           CopyToOutputDirectory="PreserveNewest" />
@@ -243,4 +246,7 @@
       Condition="Exists('$(TargetDir)Chummer.WorkspaceStore.TestHost.dll')"
       Text="The workspace-store process test host must not be copied into test or release output." />
   </Target>
+  <ItemGroup>
+    <None Update="TestFiles/CompletionHistory/*.zip" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

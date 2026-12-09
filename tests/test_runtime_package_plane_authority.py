@@ -1758,11 +1758,12 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         )
         return source, consumer, publisher
 
-    def test_source_and_consumer_have_independent_unchanged_job_budgets(self) -> None:
+    def test_source_and_consumer_have_independent_bounded_job_budgets(self) -> None:
         source, consumer, publisher = self.workflow_jobs()
+        self.assertIn("    timeout-minutes: 180\n", source)
+        self.assertIn("    timeout-minutes: 45\n", consumer)
         for job in (source, consumer):
             with self.subTest(job=job[:80]):
-                self.assertIn("    timeout-minutes: 45\n", job)
                 self.assertNotIn("continue-on-error", job)
                 self.assertIn("ref: ${{ github.sha }}", job)
                 self.assertIn("persist-credentials: false", job)
@@ -1836,12 +1837,11 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(encoding="utf-8")
         affected_step = workflow.split("- name: Build and run affected authority tests", 1)[1]
         affected_step = affected_step.split("- name:", 1)[0]
-        self.assertIn("dotnet test Chummer.Tests/Chummer.Tests.csproj", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterCreationBootstrapServiceTests", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterCreationPrerequisiteDigestTests", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterCreationFinalizationServiceTests", affected_step)
-        self.assertIn("FullyQualifiedName~WorkspaceCharacterAfterRunRewardTests", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterAfterRunSettlementRulesTests", affected_step)
+        self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected_step)
+        self.assertIn("run-source-regressions.py", affected_step)
+        self.assertIn("--assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll", affected_step)
+        self.assertNotIn("--plan-only", affected_step)
+        self.assertNotIn("--sdk-version", affected_step)
 
     def test_late_receipt_uses_the_same_locked_authority_as_packing(self) -> None:
         verifier = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(encoding="utf-8")

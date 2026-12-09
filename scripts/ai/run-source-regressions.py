@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Discover, partition and attest affected Core rows on the existing source runner.
+
+No builds/restores, third-party Python packages, merged TRX, or retries. The job
+builds once before this script. Original VSTest TRX files remain the evidence.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+SDK = "10.0.103"
+MAX_WORKERS = 4
+BUDGET_SECONDS = 150 * 60
+BATCH_SECONDS = 45 * 60
+NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+STANDING = (
+    "CharacterFileServiceTests", "CharacterCreationPrerequisiteServiceTests",
+    "CharacterCreationPrerequisiteDigestTests", "CharacterCreationContactsServiceTests",
+    "CharacterCreationBootstrapServiceTests", "FileSystemCharacterSourceDataResolverTests",
+    "CharacterCareerKarmaExpenseEditRulesTests", "CharacterCareerNuyenExpenseEditRulesTests",
+    "CharacterCareerActiveSkillAdvanceRulesTests", "CharacterCareerSkillGroupAdvanceRulesTests",
+    "CharacterCareerKnowledgeSkillAdvanceRulesTests", "CharacterCreationFinalizationServiceTests",
+    "WorkspaceCharacterAfterRunRewardTests", "CharacterAfterRunSettlementRulesTests",
+    "Sr6CoreProviderTests", "Sr6CareerAttributeAdvancementTests",
+)
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, indent=2) + "\n")
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def checked(command, **kwargs):
+    return subprocess.check_output(command, text=True, timeout=120, **kwargs).strip()
+
+
+def source_selection(root):
+    spec = importlib.util.spec_from_file_location("preseal", root / "scripts/ai/runtime-source-preseal.py")
+    preseal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(preseal)
+    changed = preseal.git(root, "diff", "--name-only", "--diff-filter=AMR", preseal.VERIFIED_MAIN,
+                          "HEAD", "--", "Chummer.Tests").decode().splitlines()
+    paths = sorted({p for p in changed if p.endswith(".cs")} |
+                   {f"Chummer.Tests/{name}.cs" for name in STANDING})
+    # Keep EXACT historical substring semantics, even a term matching no fixture.
+    old_terms = sorted(set(preseal.affected_test_classes(root)) | set(STANDING))
+    return paths, old_terms
+
+
+def compile_discoverer(root, assembly, output, dotnet, sdk_version):
+    version = checked([dotnet, "--version"], cwd=root)
+    if version != sdk_version:
+        raise ValueError(f"SDK mismatch: expected {sdk_version}, got {version}")
+    sdk_lines = checked([dotnet, "--list-sdks"], cwd=root).splitlines()
+    sdk = next(Path(line.split("[", 1)[1].rstrip("]")) / version for line in sdk_lines
+               if line.startswith(version + " ["))
+    sdk_root = sdk.parent.parent
+    # The locked archive supplies its targeting pack and compiler; never restore a tool.
+    packs = list((sdk_root / "packs/Microsoft.NETCore.App.Ref").glob("*/ref/net10.0"))
+    if len(packs) != 1:
+        raise ValueError("expected one .NET 10 reference pack in the isolated SDK")
+    tool = output / "discoverer"
+    tool.mkdir()
+    references = sorted(packs[0].glob("*.dll"))
+    for name in ("Microsoft.CodeAnalysis.dll", "Microsoft.CodeAnalysis.CSharp.dll"):
+        path = sdk / "Roslyn/bincore" / name
+        references.append(path)
+        shutil.copy2(path, tool / name)
+    model = assembly.parent / "Microsoft.VisualStudio.TestPlatform.ObjectModel.dll"
+    references.append(model)
+    shutil.copy2(model, tool / model.name)
+    response = tool / "compile.rsp"
+    response.write_text("\n".join(["-nologo", "-target:exe", f'-out:"{tool / "Discover.dll"}"'] +
+                                  [f'-r:"{p}"' for p in references] +
+                                  [f'"{root / "scripts/ai/DiscoverSourceTests.cs"}"']))
+    print(checked([dotnet, str(sdk / "Roslyn/bincore/csc.dll"), "@" + str(response)], cwd=root), flush=True)
+    shutil.copy2(assembly.with_suffix(".runtimeconfig.json"), tool / "Discover.runtimeconfig.json")
+    return tool / "Discover.dll"
+
+
+def discover(root, assembly, output, dotnet, sdk_version, paths):
+    helper = compile_discoverer(root, assembly, output, dotnet, sdk_version)
+    inputs = output / "source-files.json"
+    write_json(inputs, paths)
+    manifest = output / "discovery.json"
+    print(checked([dotnet, str(helper), str(assembly), str(manifest), str(inputs), str(root)], cwd=root), flush=True)
+    return json.loads(manifest.read_text())
+
+
+def select_cases(discovery, old_terms):
+    cases = discovery["cases"]
+    ids = [row["id"] for row in cases]
+    if not cases or len(set(ids)) != len(ids) or any(not x for x in ids):
+        raise ValueError("empty discovery or duplicate/missing case IDs")
+    fixtures = {row["fqn"].rsplit(".", 1)[0] for row in cases}
+    required = set(discovery.get("required_fixtures", []))
+    if required - fixtures:
+        raise ValueError(f"declared test fixtures missing from discovery: {sorted(required - fixtures)}")
+    actual = set()
+    for path, declarations in discovery["fixtures"].items():
+        matched = fixtures & set(declarations)
+        if not matched:
+            raise ValueError(f"no discovered fixture for selected source: {path}")
+        actual.update(matched)
+    old = {row["id"] for row in cases if any(term in row["fqn"] for term in old_terms)}
+    selected = [row for row in cases if row["id"] in old or row["fqn"].rsplit(".", 1)[0] in actual]
+    if not old or not selected:
+        raise ValueError("empty historical or union selection")
+    return sorted(selected, key=lambda row: (row["fqn"], row["id"])), old
+
+
+def partition(cases):
+    # Keep each FQN's DataRows together: VSTest exact-FQN filters select all rows.
+    # Small groups avoid argv/filter limits and distribute slow partial fixtures.
+    methods = defaultdict(list)
+    for row in cases:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9.]*", row["fqn"]):
+            raise ValueError(f"unsupported exact FQN filter: {row['fqn']}")
+        methods[row["fqn"]].append(row)
+    batches, current = [], []
+    for name in sorted(methods):
+        group = sorted(methods[name], key=lambda row: row["id"])
+        if current and (len({r['fqn'] for r in current}) >= 8 or len(current) + len(group) > 32
+                        or len(test_filter(current + group)) > 8192):
+            batches.append(current)
+            current = []
+        if len(test_filter(group)) > 8192:
+            raise ValueError("one method exceeds the bounded filter length")
+        current.extend(group)
+    if current:
+        batches.append(current)
+    if Counter(row['id'] for batch in batches for row in batch) != Counter(row['id'] for row in cases):
+        raise ValueError("partition is not exhaustive and disjoint")
+    return batches
+
+
+def test_filter(cases):
+    return "|".join("FullyQualifiedName=" + name for name in sorted({r["fqn"] for r in cases}))
+
+
+def verify_trx(path, expected):
+    root = ET.parse(path).getroot()
+    summary = root.find("t:ResultSummary", NS)
+    if summary is None or summary.get("outcome") != "Completed":
+        raise ValueError("TRX did not complete")
+    definitions = {}
+    for definition in root.findall("t:TestDefinitions/t:UnitTest", NS):
+        identity = definition.get("id")
+        method = definition.find("t:TestMethod", NS)
+        if not identity or identity in definitions or method is None:
+            raise ValueError("duplicate or missing TRX definition")
+        definitions[identity] = method.get("className", "").split(",")[0] + "." + method.get("name", "")
+    expected_by_id = {row["id"]: row for row in expected}
+    if len(expected_by_id) != len(expected) or not expected:
+        raise ValueError("duplicate or empty expected selection")
+    if set(definitions) != set(expected_by_id):
+        raise ValueError("missing or unexpected TRX case definitions")
+    seen, executions = set(), set()
+    for result in root.findall("t:Results/t:UnitTestResult", NS):
+        identity, execution = result.get("testId"), result.get("executionId")
+        if identity not in expected_by_id or identity in seen or not execution or execution in executions:
+            raise ValueError("duplicate, missing or unexpected TRX result")
+        row = expected_by_id[identity]
+        if (result.get("outcome") != "Passed" or definitions[identity] != row["fqn"]
+                or result.get("testName") != row["display"]):
+            raise ValueError(f"failed or mismatched TRX row: {row['fqn']} / {identity}")
+        seen.add(identity)
+        executions.add(execution)
+    if seen != set(expected_by_id):
+        raise ValueError("missing TRX result rows")
+    counters = summary.find("t:Counters", NS)
+    required = {"total": len(seen), "executed": len(seen), "passed": len(seen)}
+    if counters is None or not required.keys() <= counters.attrib.keys():
+        raise ValueError("missing TRX counters")
+    if any(int(value) != required.get(name, 0) for name, value in counters.attrib.items()):
+        raise ValueError("TRX counters disagree with passed rows")
+    return seen
+
+
+def capacity():
+    cpus = min(len(os.sched_getaffinity(0)), int(checked(["nproc"])))
+    available = int(next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
+                         if line.startswith('MemAvailable:'))) * 1024
+    # Respect cgroup limits as well as affinity and available physical memory.
+    quota = Path('/sys/fs/cgroup/cpu.max')
+    if quota.exists():
+        limit, period = quota.read_text().split()
+        if limit != 'max':
+            cpus = min(cpus, max(1, int(limit) // int(period)))
+    mem = Path('/sys/fs/cgroup/memory.max')
+    used = Path('/sys/fs/cgroup/memory.current')
+    if mem.exists() and used.exists() and mem.read_text().strip() != 'max':
+        available = min(available, int(mem.read_text()) - int(used.read_text()))
+    gib = 1024 ** 3
+    workers = min(MAX_WORKERS, cpus, max(0, (available - 2 * gib) // (2 * gib)))
+    if workers < 1:
+        raise ValueError("less than 2 GiB available per process after 2 GiB runner reserve")
+    return {"cpus": cpus, "available_bytes": available, "workers": workers,
+            "reserve_bytes": 2 * gib, "bytes_per_worker": 2 * gib}
+
+
+def isolated_env(directory):
+    env = os.environ.copy()
+    for name in ('CHUMMER_STATE_PATH', 'CHUMMER_WORKSPACE_STORE_PATH', 'CHUMMER_AMENDS_PATH',
+                 'CHUMMER_REQUIRE_CONTENT_BUNDLE'):
+        env.pop(name, None)
+    for name, sub in {'HOME': 'home', 'USERPROFILE': 'home', 'DOTNET_CLI_HOME': 'dotnet-home',
+                      'TMPDIR': 'tmp', 'TMP': 'tmp', 'TEMP': 'tmp', 'XDG_CONFIG_HOME': 'config',
+                      'XDG_DATA_HOME': 'data', 'XDG_CACHE_HOME': 'cache',
+                      'APPDATA': 'config', 'LOCALAPPDATA': 'data'}.items():
+        path = directory / sub
+        path.mkdir(exist_ok=True)
+        env[name] = str(path)
+    # Historical fixtures/digests remain immutable inputs. These two optional
+    # variables are writable diagnostics/capture destinations, so privatize them.
+    for name, sub in {'CHUMMER_IDENTITY809_PHASE_PATH': 'identity809-phases.log',
+                      'CHUMMER_V1_HISTORY540_CAPTURE': 'history540-capture'}.items():
+        if name in env:
+            env[name] = str(directory / sub)
+    # Preserve the locked SDK/package roots; never allow a child restore/build.
+    env['DOTNET_CLI_TELEMETRY_OPTOUT'] = '1'
+    env['DOTNET_SKIP_FIRST_TIME_EXPERIENCE'] = '1'
+    return env
+
+
+def snapshot(root, assembly, destination):
+    destination.mkdir()
+    paths = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).decode().split('\0')
+    for relative in filter(None, paths):
+        path = root / relative
+        if path.is_file():
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+    # Only the existing compiled graph is copied. Real source data and test inputs
+    # stay present at the same relative paths; no links to mutable shared work.
+    relative = assembly.relative_to(root)
+    shutil.copytree(assembly.parent, (destination / relative).parent, dirs_exist_ok=True)
+    return relative
+
+
+def stop_children(active):
+    for process, *_ in active.values():
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    deadline = time.monotonic() + 10
+    while active and time.monotonic() < deadline and any(p.poll() is None for p, *_ in active.values()):
+        time.sleep(0.1)
+    for process, log, *_ in active.values():
+        # Kill the group even if its parent exited, so testhost grandchildren stop.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=10)
+        log.close()
+
+
+def run_batches(batches, output, dotnet, seed, relative, workers,
+                budget=BUDGET_SECONDS, batch_budget=BATCH_SECONDS):
+    start = time.monotonic()
+    pending = list(enumerate(batches))
+    active, completed, seen = {}, [], set()
+    next_report = start
+    original_handlers = {}
+    def interrupted(signum, frame):
+        raise InterruptedError(f"source test scheduler received signal {signum}")
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        original_handlers[sig] = signal.signal(sig, interrupted)
+    try:
+        while pending or active:
+            now = time.monotonic()
+            if now - start >= budget:
+                raise TimeoutError("source execution budget exhausted")
+            while pending and len(active) < workers:
+                index, rows = pending.pop(0)
+                folder = output / f"batch-{index:04d}"
+                folder.mkdir()
+                work = folder / 'work'
+                # Reflink when available; independent writable copies otherwise.
+                subprocess.run(['cp', '-a', '--reflink=auto', str(seed), str(work)], check=True,
+                               timeout=max(1, min(120, budget - (time.monotonic() - start))))
+                env = isolated_env(folder)
+                settings = ET.Element('RunSettings')
+                config = ET.SubElement(settings, 'RunConfiguration')
+                ET.SubElement(config, 'MaxCpuCount').text = '1'
+                ET.SubElement(config, 'TargetFrameworkVersion').text = '.NETCoreApp,Version=v10.0'
+                ET.SubElement(config, 'TestCaseFilter').text = test_filter(rows)
+                ET.SubElement(config, 'TestSessionTimeout').text = str(int(min(batch_budget, budget - (time.monotonic() - start)) * 1000))
+                settings_path = folder / 'batch.runsettings'
+                ET.ElementTree(settings).write(settings_path, encoding='utf-8', xml_declaration=True)
+                write_json(folder / 'expected.json', rows)
+                log = (folder / 'vstest.log').open('w')
+                command = [dotnet, 'vstest', str(work / relative), '--Settings:' + str(settings_path),
+                           '--ResultsDirectory:' + str(folder), '--Logger:trx;LogFileName=results.trx']
+                try:
+                    process = subprocess.Popen(command, cwd=work, env=env, stdout=log,
+                                               stderr=subprocess.STDOUT, start_new_session=True)
+                except BaseException:
+                    log.close()
+                    raise
+                active[index] = (process, log, time.monotonic(), folder, rows)
+                print(f"batch {index}: started {len(rows)} rows; pid {process.pid}", flush=True)
+            for index, (process, log, launched, folder, rows) in list(active.items()):
+                code = process.poll()
+                if code is None:
+                    if time.monotonic() - launched > batch_budget:
+                        raise TimeoutError(f"batch {index} exceeded {batch_budget}s")
+                    continue
+                if code:
+                    raise RuntimeError(f"batch {index} VSTest exit {code}; see {folder / 'vstest.log'}")
+                identities = verify_trx(folder / 'results.trx', rows)
+                if identities & seen:
+                    raise ValueError("results overlap between batches")
+                seen.update(identities)
+                completed.append({"batch": index, "rows": len(identities), "trx": str(folder / 'results.trx'),
+                                  "sha256": sha(folder / 'results.trx'), "seconds": time.monotonic() - launched})
+                stop_children({index: active[index]})
+                del active[index]
+                shutil.rmtree(folder / 'work')
+                print(f"batch {index}: {len(identities)} passed; {len(seen)} rows verified", flush=True)
+            if now >= next_report:
+                print(f"progress: {len(completed)}/{len(batches)} batches; {len(active)} active; "
+                      f"{int(time.monotonic() - start)}s elapsed / {budget}s limit", flush=True)
+                next_report = now + 30
+            if active:
+                time.sleep(0.25)
+        expected = [r['id'] for batch in batches for r in batch]
+        if len(expected) != len(set(expected)) or seen != set(expected):
+            raise ValueError("aggregate case coverage is not exact")
+        return completed
+    finally:
+        stop_children(active)
+        if sys.exc_info()[0] is not None:
+            for index, (_, _, _, folder, _) in active.items():
+                print(f"batch {index}: incomplete; last VSTest output follows", flush=True)
+                with (folder / 'vstest.log').open('rb') as stream:
+                    stream.seek(max(0, stream.seek(0, 2) - 8192))
+                    print(stream.read().decode('utf-8', errors='replace'), flush=True)
+        for sig, handler in original_handlers.items():
+            signal.signal(sig, handler)
+        # Partial progress is diagnostic, never a successful TRX or gate receipt.
+        write_json(output / 'progress.json', {
+            "status": "incomplete" if sys.exc_info()[0] else "completed",
+            "completed": completed,
+            "unverified_batches": sorted(set(range(len(batches))) - {r['batch'] for r in completed}),
+            "elapsed_seconds": time.monotonic() - start})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--repo-root', type=Path, default=Path.cwd())
+    parser.add_argument('--assembly', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--sdk-version', default=SDK, help='override only for explicit cached-binary discovery')
+    args = parser.parse_args()
+    root, assembly, output = args.repo_root.resolve(), args.assembly.resolve(), args.output.resolve()
+    if args.sdk_version != SDK and not args.plan_only:
+        parser.error('execution requires the locked SDK')
+    output.mkdir(parents=True, exist_ok=False)
+    dotnet = str(Path(shutil.which('dotnet')).resolve())
+    paths, old = source_selection(root)
+    discovery = discover(root, assembly, output, dotnet, args.sdk_version, paths)
+    selected, previous = select_cases(discovery, old)
+    batches = partition(selected)
+    resources = capacity()
+    plan = {"source_commit": checked(['git', 'rev-parse', 'HEAD'], cwd=root), "sdk": args.sdk_version,
+            "assembly": str(assembly), "assembly_sha256": discovery['assembly_sha256'],
+            "adapter_sha256": discovery['adapter_sha256'], "resources": resources,
+            "historical_rows": len(previous), "union_rows": len(selected), "added_rows": len(selected) - len(previous),
+            "historical_ids": sorted(previous), "old_terms": old, "batches": batches,
+            "budget_seconds": BUDGET_SECONDS, "batch_budget_seconds": BATCH_SECONDS,
+            "plan_only": args.plan_only}
+    write_json(output / 'plan.json', plan)
+    print(f"plan: {len(previous)} original + {len(selected)-len(previous)} added = {len(selected)} rows; "
+          f"{len(batches)} disjoint batches; resources {resources}", flush=True)
+    if args.plan_only:
+        print('Discovery/partition only: no tests executed; binary is not attested to source HEAD.', flush=True)
+        return
+    seed = output / 'seed'
+    relative = snapshot(root, assembly, seed)
+    completed = run_batches(batches, output, dotnet, seed, relative, resources['workers'])
+    write_json(output / 'summary.json', {"outcome": "Passed", "rows": len(selected), "batches": completed,
+                                       "assembly_sha256": plan['assembly_sha256']})
+    shutil.rmtree(seed)
+    print(f"All {len(selected)} discovered selected rows passed in original TRX files.", flush=True)
+
+
+if __name__ == '__main__':
+    main()

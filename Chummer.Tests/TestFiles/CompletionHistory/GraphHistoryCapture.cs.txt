@@ -1,0 +1,87 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Chummer.Application.Characters;
+using Chummer.Contracts.Characters;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using K = Chummer.Contracts.Characters.CharacterCreationCompleteObligationKind;
+using C = Chummer.Contracts.Characters.CharacterCreationCompleteCoverage;
+
+namespace Chummer.Tests;
+
+public sealed partial class CharacterCreationEffectivePolicyTests
+{
+    // PHASE 1 ONLY, on the frozen pre-graph Core340/Core332 implementation.
+    // Separate patch; contains no graph production code. No fixture is generated at authoring time.
+    [TestMethod]
+    public void Complete352_History_phase1_capture_pre_graph_V2_bytes()
+    {
+        string? path = Environment.GetEnvironmentVariable("CHUMMER_GRAPH352_CAPTURE_PATH");
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Assert.Inconclusive("Controller must select phase 1 and an unused private fixture directory.");
+            return;
+        }
+        Assert.IsFalse(Directory.Exists(path), "Historical fixtures must never be overwritten or regenerated.");
+        using var context = Context332(); // Synthetic bootstrap/drafts; no imported player document.
+        var inputs = LoadConsumption(context);
+        var request = Request332(inputs);
+        // Fail if the controller accidentally runs capture after graph integration.
+        // V2 alone cannot detect that mistake because its compatibility semantics survive.
+        var preGraph = CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs,
+            request with { CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV3 });
+        Assert.IsTrue(preGraph.Obligations.Where(row => row.Kind == K.ActiveGraph
+            && row.Operation != CharacterCreationConsumerPolicyOperation.Campaign)
+            .All(row => row.Evaluability == CharacterCreationCompleteEvaluability.Unsupported),
+            "Phase 1 requires the actual pre-graph Core340/Core332 implementation.");
+        var low = inputs.Lifestyles.Authority.LifestyleOptions.Single(row => row.Name == "Low" && row.IsSelectable);
+        var home = new CharacterCreationLifestyleConfiguration(Guid.Parse("59396d22-1265-4ddd-bf27-11c7a316b352"),
+            low.OptionId, "Synthetic V2 apartment", CharacterCreationLifestyleStyleIds.Standard,
+            low.DefaultIncrementId, 1, 100m, 0, false, false, 0, 0, 0, 0, "Seattle", "", "", []);
+        request = request with { Selections = request.Selections with
+        { Lifestyles = [home], StartingLifestyleId = home.LifestyleId, TotalKarmaInvestment = 2 } };
+        var review = CharacterCreationCompletionReviewService.Review(inputs, request);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, review.Outcome, string.Join(",", review.Blockers));
+        Assert.AreEqual(CharacterCreationCompleteAssessment.SchemaV2, review.Value!.CompleteAssessment!.Schema);
+        Assert.AreEqual(2000m, review.Value.Lifestyles!.Budget.Used);
+        Assert.AreEqual(8, review.Value.CompleteAssessment.Obligations.Count(row => row.Kind == K.ActiveGraph));
+        Assert.IsTrue(review.Value.CompleteAssessment.Obligations.Where(row => row.Kind == K.ActiveGraph)
+            .All(row => row.Coverage == C.Unresolved && row.EvaluationDigest is null));
+        var original = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.IsTrue(CharacterCreationCompletionBootstrapSnapshot.TryCapture(
+            context.Resolver.TryCreateContext(original.Document.Content)!, original.Document.Content, out var bootstrap));
+        var capture = CharacterCreationSelectedCompletionEvaluator.Capture(original, bootstrap, inputs, request);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, capture.Outcome, string.Join(",", capture.Blockers));
+        Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryEncode(bootstrap, capture.Value!, out var archive));
+        Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryDecode(archive, out var cold, out var witness));
+        var replay = CharacterCreationSelectedCompletionEvaluator.Replay(original, cold, witness, request);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, replay.Outcome, string.Join(",", replay.Blockers));
+        Directory.CreateDirectory(path);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        var hashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        Save("original.json", original);
+        Save("inputs.json", inputs);
+        Save("request.json", request);
+        Save("archive.json", archive);
+        Save("bootstrap.json", cold);
+        Save("witness.json", witness);
+        Save("assessment.json", review.Value.CompleteAssessment);
+        Save("review.json", review);
+        Save("replay.json", replay);
+        Write("sha256.json", JsonSerializer.SerializeToUtf8Bytes(hashes));
+
+        void Save<T>(string name, T value)
+        {
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(value);
+            Write(name, bytes);
+            hashes.Add(name, Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+        }
+        void Write(string name, byte[] bytes)
+        {
+            string target = Path.Combine(path, name);
+            using (var stream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stream.Write(bytes);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+    }
+}

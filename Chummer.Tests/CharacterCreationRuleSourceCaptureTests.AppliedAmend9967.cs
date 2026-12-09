@@ -1,6 +1,4 @@
-// Private proposed regression. NOT COMPILED OR EXECUTED by this worker.
-// Add to the EXISTING Chummer.Tests project only after aligning its source to
-// the frozen/current runtime. The supplied old test worktree lacks these APIs.
+// Uses the retained synthetic amend inputs; no native character archive is needed.
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
@@ -18,8 +16,7 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
     [TestMethod]
     public void AppliedAmend9967_Ordered_sources_change_career_quote_and_survive_cold_replay()
     {
-        string packet = Environment.GetEnvironmentVariable("CHUMMER_AMEND9967_FIXTURE")
-            ?? throw new InvalidOperationException("Set CHUMMER_AMEND9967_FIXTURE to packet/fixture.");
+        string packet = AppliedAmendFixtureData.FixtureRoot;
         using var fixture = new Fixture(selected: true); // existing helper, not a new test host
         File.WriteAllText(fixture.Data("gear.xml"), "<chummer><gears/></chummer>");
         Copy9967(Path.Combine(packet, "baseline", "customdata"), Path.Combine(fixture.Root, "customdata"));

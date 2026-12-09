@@ -91,14 +91,12 @@ public sealed class FileWorkspaceStoreOriginEnrollment9984Tests
         internal FileWorkspaceStore Windows = null!, Android = null!;
         internal FileWorkspaceStore.OriginTrustDomain WindowsTrust = null!, AndroidTrust = null!;
         private string Sources => Path.Combine(_root, "sources");
-        private readonly string _fixture = Environment.GetEnvironmentVariable("CHUMMER_AMEND9967_FIXTURE")
-            ?? throw new AssertFailedException("Set CHUMMER_AMEND9967_FIXTURE to the pinned 9967 fixture.");
+        private readonly string _fixture = AppliedAmendFixtureData.FixtureRoot;
         internal Fixture()
         {
             Directory.CreateDirectory(_root);
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(_root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            string source = Environment.GetEnvironmentVariable("CHUMMER_AMEND9976_BASE_SOURCES")
-                ?? throw new AssertFailedException("Set CHUMMER_AMEND9976_BASE_SOURCES to frozen Core/Chummer.");
+            string source = AppliedAmendFixtureData.BaseSourcesRoot;
             CopyXml(Path.Combine(source, "data"), Path.Combine(Sources, "data"));
             CopyXml(Path.Combine(source, "lang"), Path.Combine(Sources, "lang"));
             CopyXml(Path.Combine(_fixture, "initialize", "data"), Path.Combine(Sources, "data"));

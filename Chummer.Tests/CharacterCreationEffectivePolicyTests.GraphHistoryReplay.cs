@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,18 +15,33 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    [DataRow("graph352", "CHUMMER_GRAPH352_REPLAY_PATH",
+        "1775a17fa9bebe1d84b0e0a6076659f5ce73fa8fbfd298ee597a1e5c76b9cae3", 9)]
+    [DataRow("history540", "CHUMMER_V1_HISTORY540_REPLAY",
+        "349c59dae9f1800c69c04ae5fe15b063a0a90091468405e490d97ec955748de8", 17)]
+    public void CompletionHistory_Packaged_inputs_preserve_frozen_bytes(
+        string name, string environmentVariable, string manifestDigest, int payloads)
+    {
+        using var fixture = OpenCompletionHistory(name, environmentVariable);
+        byte[] manifest = fixture.Read("sha256.json");
+        Assert.AreEqual(manifestDigest, Convert.ToHexString(SHA256.HashData(manifest)).ToLowerInvariant());
+        var hashes = JsonSerializer.Deserialize<SortedDictionary<string, string>>(manifest)!;
+        Assert.AreEqual(payloads, hashes.Count);
+        foreach (var row in hashes)
+            Assert.AreEqual(row.Value, Convert.ToHexString(SHA256.HashData(fixture.Read(row.Key))).ToLowerInvariant(), row.Key);
+        CollectionAssert.AreEqual(manifest, fixture.Read("sha256.json"));
+    }
+
     // PHASE 2 ONLY, after graph integration. Read-only: no Capture, encoding,
     // witness digest recomputation, current source resolution, or fixture writing.
     [TestMethod]
     public void Complete352_History_phase2_replay_exact_pre_graph_V2_bytes()
     {
-        string? path = Environment.GetEnvironmentVariable("CHUMMER_GRAPH352_REPLAY_PATH");
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            Assert.Inconclusive("Controller must supply the phase-1 fixture; never generate it on the graph implementation.");
-            return;
-        }
-        byte[] manifestBytes = File.ReadAllBytes(Path.Combine(path, "sha256.json"));
+        using var fixture = OpenCompletionHistory("graph352", "CHUMMER_GRAPH352_REPLAY_PATH");
+        byte[] manifestBytes = fixture.Read("sha256.json");
+        Assert.AreEqual("1775a17fa9bebe1d84b0e0a6076659f5ce73fa8fbfd298ee597a1e5c76b9cae3",
+            Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant(), "Pinned pre-graph baseline.");
         var hashes = JsonSerializer.Deserialize<SortedDictionary<string, string>>(manifestBytes)!;
         var originalOptions = new JsonSerializerOptions();
         originalOptions.Converters.Add(new HistoricalWorkspaceDocumentReader352());
@@ -52,15 +68,52 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(Bytes("request.json"), JsonSerializer.Serialize(request));
         Assert.AreEqual(Bytes("witness.json"), JsonSerializer.Serialize(witness));
         foreach (string name in hashes.Keys) _ = Bytes(name);
-        CollectionAssert.AreEqual(manifestBytes, File.ReadAllBytes(Path.Combine(path, "sha256.json")));
+        CollectionAssert.AreEqual(manifestBytes, fixture.Read("sha256.json"));
 
         T Read<T>(string name) => JsonSerializer.Deserialize<T>(Bytes(name))!;
         string Bytes(string name)
         {
-            byte[] bytes = File.ReadAllBytes(Path.Combine(path, name));
+            byte[] bytes = fixture.Read(name);
             Assert.AreEqual(hashes[name], Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), name);
             return Encoding.UTF8.GetString(bytes);
         }
+    }
+
+    // Both replay suites consume the original synthetic captures. This transport never
+    // invokes a producer, resolves current catalogues, extracts files, or reseals bytes.
+    private static CompletionHistoryFixture OpenCompletionHistory(string name, string environmentVariable)
+    {
+        string? directory = Environment.GetEnvironmentVariable(environmentVariable);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Assert.IsTrue(Path.IsPathFullyQualified(directory), "Historical fixture override must be absolute.");
+            Assert.IsTrue(Directory.Exists(directory), "Historical fixture override is missing.");
+            return new(directory, null);
+        }
+        string testDirectory = Path.GetDirectoryName(typeof(CharacterCreationEffectivePolicyTests).Assembly.Location)!;
+        string archive = Path.Combine(testDirectory, "TestFiles", "CompletionHistory", name + ".zip");
+        Assert.IsTrue(File.Exists(archive), "Missing checked-in completion history archive: " + name);
+        return new(null, ZipFile.OpenRead(archive));
+    }
+
+    private sealed class CompletionHistoryFixture(string? directory, ZipArchive? archive) : IDisposable
+    {
+        public byte[] Read(string name)
+        {
+            Assert.IsFalse(string.IsNullOrWhiteSpace(name));
+            Assert.IsFalse(name.Contains('/') || name.Contains('\\') || name is "." or "..");
+            Assert.AreEqual(Path.GetFileName(name), name);
+            if (directory is not null) return File.ReadAllBytes(Path.Combine(directory, name));
+            var matches = archive!.Entries.Where(entry => entry.FullName == name).ToArray();
+            Assert.AreEqual(1, matches.Length, "Missing or duplicate historical payload: " + name);
+            Assert.IsTrue(matches[0].Length <= 16 * 1024 * 1024, "Historical payload exceeds its bound.");
+            using var input = matches[0].Open();
+            using var output = new MemoryStream();
+            input.CopyTo(output);
+            return output.ToArray();
+        }
+
+        public void Dispose() => archive?.Dispose();
     }
 
     // Test-only materialization of the original serialized state. WorkspaceDocument has

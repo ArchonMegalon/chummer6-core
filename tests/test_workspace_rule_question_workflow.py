@@ -51,7 +51,12 @@ class WorkspaceRuleQuestionWorkflowTests(unittest.TestCase):
         for flag in ("--configuration Release", "--framework net10.0", "--no-restore", "--disable-build-servers", "-m:1"):
             self.assertIn(flag, self.run_step)
         self.assertNotIn("dotnet restore", self.run_step)
-        self.assertNotIn("--no-build", self.run_step)
+        # The affected-authority step has already built this exact project/TFM.
+        # Preserve its build failure and run the independent 108-row TRX gate.
+        self.assertIn("--no-build", self.run_step)
+        affected = self.workflow.split("- name: Build and run affected authority tests", 1)[1].split("- name:", 1)[0]
+        self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected)
+        self.assertNotIn("--no-build", affected)
         self.assertEqual(
             ["|".join(f"FullyQualifiedName~{name}" for name in CLASSES)],
             re.findall(r'--filter "([^"]+)"', self.run_step),

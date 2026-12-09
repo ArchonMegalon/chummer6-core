@@ -174,9 +174,8 @@ class RuntimeSourcePresealTests(unittest.TestCase):
         self.assertIn("SOURCE_REGRESSION_RESULT", consumer)
         self.assertIn("runtime-source-preseal.py", source)
         self.assertNotIn("python3 scripts/ai/runtime-package-plane.py", source)
-        self.assertIn("--affected-test-filter", source)
-        self.assertIn("--verify-affected-trx", source)
-        self.assertIn("--filter \"${core_source_filter}|${core_affected_filter}\"", source)
+        self.assertIn("run-source-regressions.py", source)
+        self.assertIn("--assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll", source)
         self.assertIn("tests/test_package_plane.py", source)
 
 
