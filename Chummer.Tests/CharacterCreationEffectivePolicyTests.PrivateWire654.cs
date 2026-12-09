@@ -162,15 +162,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 var campaignBinding = new CharacterCreationCampaignBinding(CharacterCreationCampaignBinding.SchemaV1,
                     fresh.Identity!, Hash518("private654-current"));
                 var authority = new CampaignAuthority518(campaignBinding, CharacterCreationCampaignState.AdmittedUnchangedPolicy);
-                var request = Request(detached, CharacterCreationPolicyRequirement.None) with
-                {
-                    Selections = detached.CompositeBaseline!.Selections,
-                    CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
-                    OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
-                    RuleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
-                    RuleSourceCaptureDigest = detached.RuleSourceCaptureDigest,
-                    CampaignAuthority = campaignBinding
-                };
+                var request = PrivateRequest654(detached, campaignBinding);
                 Success425(CharacterCreationCompletionReviewService.Review(detached, request, ruleSources: sources,
                     campaign: CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Preparation)));
                 return (Proposal: request, Authority: authority, Binding: binding);
@@ -185,6 +177,23 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         return result;
     }
 
+    private static CharacterCreationCompletionReviewRequest PrivateRequest654(
+        CharacterCreationCompletionReviewInputs inputs, CharacterCreationCampaignBinding campaignBinding)
+        => Request(inputs, CharacterCreationPolicyRequirement.None) with
+        {
+            Selections = inputs.CompositeBaseline!.Selections with
+            {
+                // Private completion always loads current loadout inputs. An older
+                // Draft may have omitted that consumer; preserve its other choices
+                // and bind the newly observed loadout instead of replaying null.
+                Loadout = inputs.CompositeBaseline.Selections.Loadout ?? inputs.Loadout?.OriginalSelections
+            },
+            CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
+            OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
+            RuleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
+            RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
+            CampaignAuthority = campaignBinding
+        };
 
     private static Chummer.Application.LifeModules.ILifeModulesCatalogService LifeModules654()
     {
