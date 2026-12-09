@@ -1929,9 +1929,16 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         if dotnet is None:
             self.skipTest('the offline restore regression requires a local .NET SDK')
         workflow = (REPO_ROOT / '.github/workflows/package-plane.yml').read_text()
+        commands = []
         for project in ('Chummer.Tests', 'Chummer.FeatureSlice.Tests'):
             command = workflow.split(f'dotnet restore {project}/{project}.csproj', 1)[1]
             command = command.split('\n          python3', 1)[0]
+            commands.append((project, command, 'obj/source-tests.packages.lock.json'))
+        bootstrap = (REPO_ROOT / 'scripts/ai/bootstrap-contracts-feed.sh').read_text()
+        build = bootstrap.split('dotnet build "$repo_root/Chummer.Contracts/Chummer.Contracts.csproj"', 1)[1]
+        commands.append(('Chummer.Contracts bootstrap', build.split('\n\n', 1)[0],
+                         'obj/bootstrap-contracts.packages.lock.json'))
+        for project, command, expected_lock in commands:
             lock_options = re.findall(r'-p:(?:RestorePackagesWithLockFile|NuGetLockFilePath)=\S+', command)
             with self.subTest(project=project), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -1982,7 +1989,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
                 self.assertEqual(before, {name: (root / name).read_bytes() for name in before})
                 subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--'], cwd=root, check=True)
                 for name in ('Root', 'Dependency'):
-                    lock = json.loads((root / name / 'obj/source-tests.packages.lock.json').read_text())
+                    lock = json.loads((root / name / expected_lock).read_text())
                     self.assertEqual('1.0.0', lock['dependencies']['net10.0']['Cleanliness.Fixture']['resolved'])
                     assets = json.loads((root / name / 'obj/project.assets.json').read_text())
                     self.assertEqual('package', assets['libraries']['Cleanliness.Fixture/1.0.0']['type'])
