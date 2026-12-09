@@ -3591,6 +3591,54 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     }
 
     [TestMethod]
+    [DataRow("rewrite")]
+    [DataRow("delete")]
+    public void Newly_observed_quality_read_drift_poisoning_survives_restore(string mutation)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteBaseContent(root, string.Empty);
+            WriteQualityCatalog(root, QualityRow("<source>SR5</source><page>123</page>"));
+            string path = Path.GetFullPath(Path.Combine(root, "data", "qualities.xml"));
+            byte[] original = File.ReadAllBytes(path);
+            bool armed = false;
+            bool triggered = false;
+            var resolver = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(root, root, null), observed =>
+                {
+                    if (!armed || triggered || observed != path) return;
+                    triggered = true;
+                    if (mutation == "delete") File.Delete(path);
+                    else File.AppendAllText(path, "\n<!-- changed during first read -->");
+                }, useStrongChangeIdentity: false);
+            using var operation = resolver.CreateOperationScope();
+            var context = operation.TryCreateContext(CharacterXml());
+            Assert.IsNotNull(context);
+            armed = true;
+
+            Assert.IsFalse(context.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out _));
+            Assert.IsTrue(triggered, "The quality catalog must be first read after context admission.");
+            Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics!.SourceDriftDetected,
+                "A failed first read must poison the snapshot before that file enters its cache.");
+
+            File.WriteAllBytes(path, original);
+            Assert.IsNull(operation.TryCreateContext(CharacterXml()),
+                "Restoring an uncached file must not revive the same operation.");
+            Assert.IsFalse(context.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out _));
+
+            using var freshOperation = resolver.CreateOperationScope();
+            var fresh = freshOperation.TryCreateContext(CharacterXml());
+            Assert.IsNotNull(fresh);
+            Assert.IsTrue(fresh.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out var recovered));
+            Assert.IsTrue(recovered.SourceCitationResolved);
+            Assert.AreEqual("SR5", recovered.SourceBook);
+            Assert.AreEqual(123, recovered.SourcePage);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
     public void Quality_level_source_accepts_one_row_per_ordered_global_merge_layer()
     {
         string root = CreateTempDirectory();

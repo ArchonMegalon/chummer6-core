@@ -264,16 +264,27 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 FileSnapshot before = CaptureRequiredFileSnapshot(identity);
                 byte[] bytes = _captureBounded ? ReadCaptureBytes(identity) : File.ReadAllBytes(identity);
                 _afterSourceBytesRead?.Invoke(identity);
-                FileSnapshot after = CaptureRequiredFileSnapshot(identity);
-                if (!HasStableIdentity(before, after)
-                    || !ValidateContentBytes(identity, bytes, after))
+                FileSnapshot after;
+                try
                 {
-                    if (_captureBounded)
+                    after = CaptureRequiredFileSnapshot(identity);
+                    if (!HasStableIdentity(before, after)
+                        || !ValidateContentBytes(identity, bytes, after))
                     {
-                        _driftedFiles.Add("private-rule-input-changed");
-                        throw RetainedCharacterRuleSourceInputs.Rejected();
+                        if (_captureBounded)
+                        {
+                            _driftedFiles.Add("private-rule-input-changed");
+                            throw RetainedCharacterRuleSourceInputs.Rejected();
+                        }
+                        throw new IOException($"Source input changed while it was captured: {identity}");
                     }
-                    throw new IOException($"Source input changed while it was captured: {identity}");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    // This input is not yet in _files. Keep an observed failure
+                    // sticky so operation reuse cannot admit it after restoration.
+                    _driftedFiles.Add(_captureBounded ? "private-rule-input-changed" : identity);
+                    throw;
                 }
                 _bytes.Add(identity, bytes);
                 _files.Add(identity, after);
