@@ -28,6 +28,13 @@ public abstract partial class CharacterCreationRuleSourceResolution
     [JsonIgnore]
     public abstract ICharacterSourceDataResolver Resolver { get; }
 
+    // Historical V1 reconstruction selects one source-proven prerequisite catalog
+    // before any consumer reads it. This grants no owner or mutation authority.
+    public virtual bool BindRetainedPrerequisite(CharacterCreationPrerequisiteDraft prerequisite) => false;
+
+    // The former V1 catalog grammar, admitted only by exact full-input comparison.
+    public virtual bool EnablePrePurchaseInputReconstruction() => false;
+
     // Separate exact-candidate read capability. Older adapters keep refusing;
     // the original resolver's captured-character admission remains unchanged.
     public virtual ICharacterSourceDataResolver? CreateCompiledGraphRead(CharacterCreationCompiledGraphRead invocation)
@@ -153,6 +160,11 @@ public sealed partial class CharacterCreationRuleSourceExecutionContext(
     internal CharacterCreationCompleteRuleSourceExecution? Resolve(
         WorkspaceStoredDocument original, CharacterCreationCompletionReviewRequest request,
         CancellationToken cancellationToken)
+        => ResolveOriginal(original, request, cancellationToken, prePurchaseInputs: false);
+
+    private CharacterCreationCompleteRuleSourceExecution? ResolveOriginal(
+        WorkspaceStoredDocument original, CharacterCreationCompletionReviewRequest request,
+        CancellationToken cancellationToken, bool prePurchaseInputs)
     {
         CharacterCreationCompletionCost3340.Log.Checkpoint(20); // cost3340 resolve.begin
         cancellationToken.ThrowIfCancellationRequested();
@@ -165,6 +177,7 @@ public sealed partial class CharacterCreationRuleSourceExecutionContext(
         {
             var resolution = capture.CreateExecutionResolution(request.RuleSourceExecutionSchema);
             if (resolution is null) return null;
+            if (prePurchaseInputs && !resolution.EnablePrePurchaseInputReconstruction()) return null;
             if (request.RuleSourceExecutionSchema is (CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV3 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
                 && !resolution.EnablePurchaseSourceExecution()) return null;
             // Schema admission above validates explicit Essence independently of
@@ -172,12 +185,25 @@ public sealed partial class CharacterCreationRuleSourceExecutionContext(
             if ((CharacterCreationCompleteRuleSourceExecution.CanAttemptSourceScopes696(request)
                     || request.EssenceResultSchema == CharacterCreationCompletionReviewSchemas.EssenceResultV1)
                 && !resolution.EnableCompleteSkillCapSourceExecution()) return null;
+            if (request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1
+                && original.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft is { } prerequisite
+                && !resolution.BindRetainedPrerequisite(prerequisite)) return null;
             using var scope = (resolution.Resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
             CharacterCreationCompletionCost3340.Log.Checkpoint(21); // cost3340 resolve.load.begin
             var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(
                 new WorkspaceContinuationReadView(original), scope ?? resolution.Resolver, queries,
                 new(original.Id) { IncludeKarmaPurchasePolicy = true }, request, cancellationToken, capture);
             CharacterCreationCompletionCost3340.Log.Checkpoint(22); // cost3340 resolve.load.returned
+            // Both V1 compilers existed without a separate catalog schema. Only
+            // an otherwise admitted full load's exact input-digest conflict can
+            // select the former compiler, once, on a fresh retained resolution.
+            // Failed domain/ledger loads return immediately. The alternative must
+            // still match both original request digests and all authority checks.
+            if (!prePurchaseInputs
+                && request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1
+                && loaded.Outcome == CharacterCreationFoundationOutcomes.Conflict
+                && loaded.Blockers.SequenceEqual([CharacterCreationCompletionReviewSchemas.SnapshotConflict]))
+                return ResolveOriginal(original, request, cancellationToken, prePurchaseInputs: true);
             if (loaded.Outcome != CharacterCreationFoundationOutcomes.Success || loaded.Value is not { } inputs
                 || !CharacterCreationOriginalCharacterSource.TryFromFull(inputs, out var source, cancellationToken)) return null;
             CharacterCreationCompletionCost3340.Log.Checkpoint(23); // cost3340 resolve.original.returned

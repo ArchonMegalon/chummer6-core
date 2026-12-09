@@ -160,6 +160,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 numericExact &= TryReadOptionalInt(row, "comfortsmaximum", out comfortsMaximum);
                 numericExact &= TryReadOptionalInt(row, "securitymaximum", out securityMaximum);
                 bool allowedExact = TryReadLifestyleAllowed1000(row, out var allowedFreeLifestyles);
+                if (_sourceInputs.Accounting?.UsePrePurchaseInputs == true)
+                {
+                    // The original V1 compiler consumed only child lifestyle rows;
+                    // scalar-list support arrived later. Keep that real parser here.
+                    allowedFreeLifestyles = row.Element("allowedfreelifestyles")?.Elements("lifestyle")
+                        .Select(item => item.Value.Trim()).Where(item => item.Length > 0)
+                        .Distinct(StringComparer.Ordinal).OrderBy(item => item, StringComparer.Ordinal).ToArray() ?? [];
+                    allowedExact = true;
+                }
                 if (numericExact && allowedExact) exactQualityCosts1000.Add(sourceId);
                 bool eligibilityExact = numericExact
                     && allowedExact

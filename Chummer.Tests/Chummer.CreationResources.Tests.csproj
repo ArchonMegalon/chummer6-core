@@ -116,6 +116,7 @@
     <Compile Include="CharacterCareerReputationProjectorTests.cs" />
     <Compile Include="FileWorkspaceStoreRetainedRuleSourceTests.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SourceHistory540.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.RetainedInput540.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Mechanics695.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Mechanics739.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SourceScopes696.cs" />

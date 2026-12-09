@@ -4546,6 +4546,18 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         private bool TryProjectCreationPrerequisiteAuthority3053(bool currentCatalogSemantics,
             out CharacterCreationPrerequisiteAuthority authority, bool sourceInputsValidatedOnEntry = false)
         {
+            if (!TryProjectCreationPrerequisiteAuthorityCore3053(currentCatalogSemantics,
+                    out authority, sourceInputsValidatedOnEntry)) return false;
+            // Keep the cache's ordinary source projection intact. A historical
+            // execution returns its independently matched catalog to every consumer,
+            // including Magic and original-character bootstrap reconstruction.
+            return _sourceInputs.Accounting is not { } accounting
+                || accounting.TryApplyRetainedPrerequisite(ref authority);
+        }
+
+        private bool TryProjectCreationPrerequisiteAuthorityCore3053(bool currentCatalogSemantics,
+            out CharacterCreationPrerequisiteAuthority authority, bool sourceInputsValidatedOnEntry)
+        {
             // A historical provenance read must neither reuse nor overwrite the
             // current projection cache. Ordinary/V1 projection keeps its old cache.
             bool cacheProjection = currentCatalogSemantics == UsesCurrentCatalogSemantics;
@@ -5153,7 +5165,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                         focusDefinition.MinimumRating, out availability, out legality);
                 }
                 IReadOnlyList<CharacterCreationGearIncludedSource>? includedSources = null;
-                bool bundledSource = row.Element("gears") is not null
+                bool bundledSource = _sourceInputs.Accounting?.UsePrePurchaseInputs != true
+                    && row.Element("gears") is not null
                     && includedGearCatalog.TryResolve(sourceNodeXml, out includedSources);
                 bool hasUnsupportedSemantics = !focusSource && (row.Element("hide") is not null
                     || row.Element("requireparent") is not null
@@ -5224,7 +5237,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(item => item, StringComparer.Ordinal)
                 .ToArray();
-            string rulesDigest = CharacterCreationGearRules.ComputeCatalogRulesDigest(maximumAvailability, includesStockComponents: true);
+            string rulesDigest = CharacterCreationGearRules.ComputeCatalogRulesDigest(maximumAvailability,
+                includesStockComponents: _sourceInputs.Accounting?.UsePrePurchaseInputs != true);
             string runtimeDigest = CharacterCreationGearRules.Compute(new
             {
                 CharacterCreationGearSchemas.RuntimeV1,
@@ -6714,7 +6728,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         };
 
         public bool TryResolveCreationLifestylesAuthority(out CharacterCreationLifestylesAuthority authority)
-            => TryResolveLifestylesAuthority2719(null, out authority);
+            => _sourceInputs.Accounting is { UsePrePurchaseInputs: true, CurrentSourceSemantics: false }
+                ? TryResolveCreationLifestylesPre1008Authority(out authority)
+                : TryResolveLifestylesAuthority2719(null, out authority);
 
         public bool TryResolveLifestylesAuthority(CharacterLifestyleSourceMode mode, out CharacterCreationLifestylesAuthority authority)
         {
@@ -7582,7 +7598,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 blockers)
             {
                 MysticAdeptPowerPointPolicy = powerPointPolicy,
-                ResolveAdeptSkillSource = ResolveCreationAdeptSkillSource
+                ResolveAdeptSkillSource = ResolveCreationAdeptSkillSource,
+                PrePurchaseInputs = _sourceInputs.Accounting?.UsePrePurchaseInputs == true
             };
             authority = CharacterCreationMagicResonanceAuthorityProjector.Project(
                 metatypes,

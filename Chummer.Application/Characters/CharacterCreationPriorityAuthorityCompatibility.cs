@@ -175,7 +175,17 @@ public static class CharacterCreationPriorityAuthorityCompatibility
     public static bool MatchesLegacyPendingDraftAuthority(
         CharacterCreationPrerequisiteDraft draft,
         CharacterCreationPrerequisiteAuthority authority)
+        => TryReconstructLegacyPendingDraftAuthority(draft, authority, out _);
+
+    /// <summary>Returns the exact, digest-matched historical catalog for canonical
+    /// source consumers. The caller must still validate the saved draft and ledger;
+    /// this comparison never supplies persistence or current-environment authority.</summary>
+    public static bool TryReconstructLegacyPendingDraftAuthority(
+        CharacterCreationPrerequisiteDraft draft,
+        CharacterCreationPrerequisiteAuthority authority,
+        out CharacterCreationPrerequisiteAuthority? reconstructed)
     {
+        reconstructed = null;
         if (draft.HeritageSelection is not { MetavariantSourceId: null })
             return false;
         // C3 gen3: eligibility binds to the MATCHED historical reconstruction.
@@ -191,10 +201,13 @@ public static class CharacterCreationPriorityAuthorityCompatibility
         if (TryReconstructLegacyHumanCatalog(draft.AuthorityDigest, authority, out var human)
             && SelectionAdmitted(human, draft.HeritageSelection.SelectionId))
         {
+            reconstructed = human! with { AuthorityDigest = draft.AuthorityDigest };
             return true;
         }
-        return TryReconstructLegacyElfOrkEnabledBaseline(draft.AuthorityDigest, authority, out var baseline)
-            && SelectionAdmitted(baseline, draft.HeritageSelection.SelectionId);
+        if (!TryReconstructLegacyElfOrkEnabledBaseline(draft.AuthorityDigest, authority, out var baseline)
+            || !SelectionAdmitted(baseline, draft.HeritageSelection.SelectionId)) return false;
+        reconstructed = baseline! with { AuthorityDigest = draft.AuthorityDigest };
+        return true;
     }
 
     /// <summary>True when the matched historical reconstruction carries the

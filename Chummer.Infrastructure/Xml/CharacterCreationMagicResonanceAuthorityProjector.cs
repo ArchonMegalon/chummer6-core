@@ -24,6 +24,7 @@ internal sealed record CharacterCreationMagicResonanceProjectionContext(
 {
     public CharacterCreationMysticAdeptPowerPointPolicy? MysticAdeptPowerPointPolicy { get; init; }
     public Func<string, string?>? ResolveAdeptSkillSource { get; init; }
+    public bool PrePurchaseInputs { get; init; }
 }
 
 /// <summary>
@@ -68,7 +69,8 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
             context.StreamsInputsDigest, context.EnabledSourcebooks, blockers);
         CharacterCreationMagicResonanceCatalogOption[] powerOptions = ProjectCatalog(
             powers, CharacterCreationMagicResonanceKinds.AdeptPower,
-            context.PowersInputsDigest, context.EnabledSourcebooks, blockers, context.ResolveAdeptSkillSource);
+            context.PowersInputsDigest, context.EnabledSourcebooks, blockers, context.ResolveAdeptSkillSource,
+            context.PrePurchaseInputs);
         CharacterCreationMagicResonanceCatalogOption[] spellOptions = ProjectCatalog(
             spells, CharacterCreationMagicResonanceKinds.Spell,
             context.SpellsInputsDigest, context.EnabledSourcebooks, blockers);
@@ -431,7 +433,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
         string effectiveDigest,
         IReadOnlyList<string> enabledSourcebooks,
         ICollection<string> blockers,
-        Func<string, string?>? resolveAdeptSkillSource = null)
+        Func<string, string?>? resolveAdeptSkillSource = null, bool prePurchaseInputs = false)
     {
         var result = new List<CharacterCreationMagicResonanceCatalogOption>();
         using var sourceWriter = new CatalogXmlWriter();
@@ -466,8 +468,10 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
                 if (!TryReadNonNegativeDecimal(row, "points", out pointCost) || pointCost <= 0m)
                     local.Add(CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
                 if (!CharacterCreationAdeptPowerSourceRules.TryReadMaximumLevels(row, out maximumLevels, out _)
-                    || !CharacterCreationAdeptPowerSourceRules.TryBindNamedSkillSources(row,
-                        resolveAdeptSkillSource, out adeptSkillSourceXml))
+                    || !(prePurchaseInputs
+                        ? PrePurchaseAdeptPowerSourceRules.IsUndiscountedPayloadSupported(row)
+                        : CharacterCreationAdeptPowerSourceRules.TryBindNamedSkillSources(row,
+                            resolveAdeptSkillSource, out adeptSkillSourceXml)))
                     local.Add(CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
             }
             else if ((kind is CharacterCreationMagicResonanceKinds.Spell
