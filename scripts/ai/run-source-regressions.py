@@ -28,8 +28,15 @@ _platform_spec.loader.exec_module(platforms)
 
 SDK = "10.0.103"
 MAX_WORKERS = 4
-BUDGET_SECONDS = 150 * 60
+# Run 48365289309 completed 900 of 4083 Linux rows in 69 minutes.
+# Allow one bounded run of the full selection plus method startup overhead.
+BUDGET_SECONDS = 330 * 60
 BATCH_SECONDS = 45 * 60
+# Run 48365289309: eight policy methods / 22 rows exceeded 2700s while
+# sharing four CPUs with three other hosts. A row is not a unit of runtime.
+# Isolate this fixture's methods, keeping every DataRow under its exact FQN.
+# This fixes pack granularity, not total capacity; deadlines still fail closed.
+METHOD_ISOLATED_FIXTURES = frozenset({"Chummer.Tests.CharacterCreationEffectivePolicyTests"})
 NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 RETAINED_FIXTURE_VARIABLE = "CHUMMER_RETAINED_SOURCES_FIXTURE"
 RETAINED_PHASES = (
@@ -145,6 +152,16 @@ def partition(cases):
         methods[row["fqn"]].append(row)
     # These methods transport state between two test hosts, never within one.
     batches = [methods.pop(name) for name in RETAINED_PHASES if name in methods]
+    # Put the known expensive work ahead of ordinary packs, largest row groups
+    # first. Row count is only a deterministic ordering heuristic, not a timing
+    # estimate. Starting it early exposes an indivisible slow method promptly
+    # rather than leaving it behind cheap alphabetically earlier fixtures.
+    isolated = [name for name in methods if name.rsplit('.', 1)[0] in METHOD_ISOLATED_FIXTURES]
+    for name in sorted(isolated, key=lambda name: (-len(methods[name]), name)):
+        group = sorted(methods.pop(name), key=lambda row: row['id'])
+        if len(test_filter(group)) > 8192:
+            raise ValueError("one method exceeds the bounded filter length")
+        batches.append(group)
     current = []
     for name in sorted(methods):
         group = sorted(methods[name], key=lambda row: row["id"])
@@ -367,6 +384,10 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
                     raise
                 active[index] = (process, log, time.monotonic(), folder, rows)
                 print(f"batch {index}: started {len(rows)} rows; pid {process.pid}", flush=True)
+                # Preserve actual method identities in the bounded job log even
+                # if a timeout prevents VSTest from writing its original TRX.
+                print(f"batch {index}: methods " + json.dumps(dict(sorted(Counter(
+                    row['fqn'] for row in rows).items()))), flush=True)
             for index, (process, log, launched, folder, rows) in list(active.items()):
                 code = process.poll()
                 if code is None:

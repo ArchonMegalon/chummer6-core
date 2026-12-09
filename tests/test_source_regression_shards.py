@@ -250,6 +250,48 @@ class SourceShardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported'):
             shards.partition([case('bad', method='Run|FullyQualifiedName~Other')])
 
+    def test_slow_policy_pack_is_split_without_losing_or_splitting_data_rows(self):
+        # Source reconstruction of timed-out run 48365289309, batch 65.
+        # IDs below are synthetic unit inputs, never candidate execution proof.
+        fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
+        methods = {
+            'Attributes774_full_draft_reprices_requested_attribute_preserves_origins_and_cold_retry': 2,
+            'Attributes774_later_ordinary_skills_receipt_retains_exact_attribute_origin_and_current_projection': 1,
+            'Attributes774_lower_logic_with_retained_point_purchases_reports_exact_budget_blocker_without_write': 1,
+            'Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold': 4,
+            'Attributes774_stale_authority_does_not_write': 9,
+            'Attributes774_unknown_duplicate_targets_and_bare_serialized_intent_do_not_authorize_replacement': 1,
+            'Campaign512_actual_execution_covers_both_rows_and_reconstructs_cold': 2,
+            'Campaign512_actual_store_precommit_revalidates_and_cold_read_uses_committed_history': 2,
+        }
+        rows = [case(f'{name}-{i}', fixture, name, f'{name}({i})')
+                for name, count in methods.items() for i in range(count)]
+        self.assertEqual(22, len(rows))
+        batches = shards.partition(rows)
+        self.assertEqual(8, len(batches))
+        self.assertEqual([9, 4, 2, 2, 2, 1, 1, 1], [len(batch) for batch in batches])
+        self.assertEqual(batches, shards.partition(list(reversed(rows))))
+        self.assertCountEqual(rows, [row for batch in batches for row in batch])
+        for batch in batches:
+            self.assertEqual(1, len({row['fqn'] for row in batch}))
+            self.assertEqual('FullyQualifiedName=' + batch[0]['fqn'], shards.test_filter(batch))
+
+    def test_slow_methods_start_early_without_merging_retained_phases_or_large_datarows(self):
+        fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
+        large = [case(f'large-{i}', fixture, 'Large', f'Large({i})') for i in range(38)]
+        small = [case('small', fixture, 'Small')]
+        ordinary = [case('ordinary', 'AlphabeticallyEarlierTests')]
+        phases = retained_cases()
+        batches = shards.partition(ordinary + small + large + phases)
+        self.assertEqual([0, 1], shards.retained_dependencies(batches))
+        self.assertCountEqual(large, batches[2])
+        self.assertEqual(small, batches[3])
+        self.assertEqual(ordinary, batches[4])
+        self.assertCountEqual(ordinary + small + large + phases,
+                              [row for batch in batches for row in batch])
+        with self.assertRaisesRegex(ValueError, 'bounded filter'):
+            shards.partition([case('too-long', fixture, 'x' * 8192)])
+
     def verify(self, xml, expected):
         path = self.path / 'unit-fixture.trx'
         xml.write(path)
@@ -389,17 +431,19 @@ class SourceShardTests(unittest.TestCase):
         source, rest = workflow.split('  source-regressions:\n', 1)[1].split('  no-siblings:\n', 1)
         step = source.split('      - name: Build and run affected authority tests\n', 1)[1].split('      - name:', 1)[0]
         self.assertEqual(1, step.count('dotnet build '))
-        for token in ('--no-restore', 'timeout-minutes: 165', 'run-source-regressions.py'):
+        for token in ('--no-restore', 'timeout-minutes: 340', 'run-source-regressions.py'):
             self.assertIn(token, step)
-        self.assertIn('timeout-minutes: 180', source)
+        self.assertIn('timeout-minutes: 355', source)
         for token in ('--plan-only', '--sdk-version'): self.assertNotIn(token, step)
         for token in ('continue-on-error', 'strategy:'): self.assertNotIn(token, source)
         self.assertIn('Run Career Calendar authority tests', source)
         self.assertIn('"total": 108, "executed": 108, "passed": 108', source)
         self.assertIn('needs: source-regressions', rest)
         self.assertIn('if [[ "${SOURCE_REGRESSION_RESULT}" != "success" ]]', rest)
-        self.assertLess(shards.BUDGET_SECONDS / 60, 165)
-        self.assertLess(180, 360)
+        self.assertEqual(330 * 60, shards.BUDGET_SECONDS)
+        self.assertLess(shards.BUDGET_SECONDS / 60, 340)
+        self.assertLess(340, 355)
+        self.assertLess(355, 360)
 
 
 if __name__ == '__main__':

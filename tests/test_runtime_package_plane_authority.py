@@ -1761,7 +1761,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
 
     def test_source_and_consumer_have_independent_bounded_job_budgets(self) -> None:
         source, consumer, publisher = self.workflow_jobs()
-        self.assertIn("    timeout-minutes: 180\n", source)
+        self.assertIn("    timeout-minutes: 355\n", source)
         self.assertIn("    timeout-minutes: 45\n", consumer)
         for job in (source, consumer):
             with self.subTest(job=job[:80]):

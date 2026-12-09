@@ -20,9 +20,8 @@ jobs:
     outputs:
       runtime-stage: ${{ steps.runtime-stage.outputs.stage }}
     runs-on: ubuntu-latest
-    # Historical 45m cancellations left no completed source TRX. 180m is a
-    # bounded service budget (below the 360m platform cap), not a measured ETA.
-    timeout-minutes: 180
+    # Keep time for setup and final verification around the bounded test run.
+    timeout-minutes: 355
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -169,7 +168,7 @@ jobs:
                   raise SystemExit(f"restore authority error in {assets_path}: {log}")
           PY
       - name: Build and run affected authority tests
-        timeout-minutes: 165
+        timeout-minutes: 340
         env:
           GITHUB_TOKEN: ${{ github.token }}
         shell: bash
