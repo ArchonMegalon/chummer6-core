@@ -368,7 +368,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     private static ReadyContext ReputationContext414(bool preserved = true, bool erased = true, bool unknown = false,
-        Action<XElement>? extra = null)
+        Action<XElement>? extra = null, bool orderedHistory = false)
         => ReadyContext.Create(false, includeNonEmptyPurchases: erased, qualityName: erased ? "Erased" : null, beforeDrafts: root =>
         {
             var rows = root.Element("improvements");
@@ -376,7 +376,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             if (preserved) rows.Add(Improvement414("PublicAwareness", "6", custom: true));
             if (unknown) rows.Add(Improvement414("FutureEffect414", "uninterpreted-private-input"));
             extra?.Invoke(rows);
-        }, prepareSource: _ => { });
+        }, prepareSource: _ => { }, amendSettings: orderedHistory
+            ? settings => settings.SetElementValue("compensateskillgroupkarmadifference", "True") : null);
 
     private static XElement Improvement414(string type, string value, bool custom = false, string unique = "",
         string name = "", string condition = "", int enabled = 1, int addToRating = 0)

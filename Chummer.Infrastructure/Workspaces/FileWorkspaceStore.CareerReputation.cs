@@ -52,7 +52,11 @@ public sealed partial class FileWorkspaceStore
                     out var replacement, out var receipt))
                 return new(CharacterCareerReputationOutcome.Conflict, CurrentWorkspaceRevision: saved.ContentRevision,
                     Error: "reputation_preview_conflict");
-            if (!IsValidAuxiliaryState(id, receipt!.CommittedWorkspaceRevision, replacement!.AuxiliaryState))
+            // The archive remains frozen after finalization. Recover its private
+            // sources/campaign observation from the same leased saved record;
+            // the live reputation resolver cannot authenticate that history.
+            using var recovery = OpenSavedRuleSources(OwnerScope.LocalSingleUser, id, path, saved);
+            if (!IsValidAuxiliaryState(id, receipt!.CommittedWorkspaceRevision, replacement!.AuxiliaryState, recovery))
                 return new(CharacterCareerReputationOutcome.Corrupt, Error: "reputation_auxiliary_invalid");
             var record = BuildPersistedRecord(replacement, receipt.CommittedWorkspaceRevision,
                 receipt.CommittedWorkspaceRevision, saved.LocalHistory!, delegatedLedger,

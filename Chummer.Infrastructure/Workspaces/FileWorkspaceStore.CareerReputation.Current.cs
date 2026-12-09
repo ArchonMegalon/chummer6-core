@@ -150,7 +150,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
             if (!CharacterCareerReputationTransaction.TryBuild(saved, snapshot!, command,
                 ReputationRuntime(current, saved, path, stamp), out var replacement, out var receipt))
                 return new(CharacterCareerReputationOutcome.Conflict, Error: "reputation_preview_conflict");
-            if (!IsValidAuxiliaryState(id, receipt!.CommittedWorkspaceRevision, replacement!.AuxiliaryState, current?.Recovery))
+            // Ordinary finalized workspaces have no current-environment wrapper,
+            // but their frozen archive still requires private source recovery.
+            using var savedRecovery = current is null ? OpenSavedRuleSources(stamp.Owner, id, path, saved) : null;
+            if (!IsValidAuxiliaryState(id, receipt!.CommittedWorkspaceRevision, replacement!.AuxiliaryState,
+                    current?.Recovery ?? savedRecovery))
                 return new(CharacterCareerReputationOutcome.Corrupt, Error: "reputation_auxiliary_invalid");
             var record = BuildPersistedRecord(replacement, receipt.CommittedWorkspaceRevision, receipt.CommittedWorkspaceRevision,
                 saved.LocalHistory!, ledger, saved.DelegatedGmHistorySegmentStarts);
