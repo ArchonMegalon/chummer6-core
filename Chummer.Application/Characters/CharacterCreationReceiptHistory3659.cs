@@ -80,7 +80,10 @@ internal sealed class CharacterCreationReceiptHistory3659
     {
         history = null!;
         historyRevision = 0;
-        if (composite || binding != Binding(observation)) return false;
+        // Active composite drafts also contain ordinary Creation receipts. This
+        // read exposes only detached historical data; the composite-only prefix
+        // proof and observation owner still require TryReadComposite below.
+        if (binding != Binding(observation)) return false;
         // Readers cannot mutate the private, validated historical graph.
         history = JsonSerializer.Deserialize<WorkspaceDocumentAuxiliaryState>(historyJson)!;
         historyRevision = revision;

@@ -93,8 +93,11 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             });
         bool historyValid = CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(
             currentWorkspace, out var history, out long historyRevision);
+        if (!historyValid)
+            return Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Invalid,
+                CharacterCreationSkillsBlockers.ReceiptLedgerInvalid);
         IReadOnlyList<CharacterCreationSkillsReceipt>? ledger = history.CharacterCreationSkillsReceipts;
-        if (!historyValid || !CharacterCreationSkillsDraftIntegrity.IsValidReceiptLedger(
+        if (!CharacterCreationSkillsDraftIntegrity.IsValidReceiptLedger(
                 ledger,
                 currentWorkspace.Id,
                 historyRevision))
