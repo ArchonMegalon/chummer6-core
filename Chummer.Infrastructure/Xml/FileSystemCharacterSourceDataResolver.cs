@@ -31,7 +31,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
     [ThreadStatic]
     private static SynchronousOperationScope? _activeSynchronousOperation;
 
-    private sealed class SourceInputSnapshot
+    private sealed partial class SourceInputSnapshot
     {
         private readonly object _sync = new();
         private readonly Dictionary<string, byte[]> _bytes = new(StringComparer.Ordinal);
@@ -9337,6 +9337,24 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         => element.Attribute("amendoperation")?.Value.Trim().ToUpperInvariant() ?? string.Empty;
 
     private static bool TryLoadEffectiveDocument(
+        ContentOverlayCatalog catalog,
+        string fileName,
+        out XDocument? document)
+    {
+        try
+        {
+            return TryLoadEffectiveDocumentCore(catalog, fileName, out document);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Existence checks can capture a newly observed input before XML loading.
+            // Preserve sticky snapshot drift and report the failed read through this Try API.
+            document = null;
+            return false;
+        }
+    }
+
+    private static bool TryLoadEffectiveDocumentCore(
         ContentOverlayCatalog catalog,
         string fileName,
         out XDocument? document)
