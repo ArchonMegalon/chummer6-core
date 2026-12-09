@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using AllocationOwners747 = Chummer.Tests.CharacterCreationAttributesServiceTests.AllocationOwners;
@@ -64,7 +65,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryDecode(secondEntry.Baseline.SelectedReplay, out _, out var witness));
         byte[] secondBytes = JsonSerializer.SerializeToUtf8Bytes(secondEntry);
         byte[] witnessBytes = JsonSerializer.SerializeToUtf8Bytes(witness);
-        var beforeClosure = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        var beforeClosure = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         var sourceArchives = ReadWire654(beforeClosure.ExportPrivateBytes()).Archives;
 
         // A further review must walk past the second snapshot to the same owning
@@ -90,7 +91,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         CollectionAssert.AreEqual(firstSources, File.ReadAllBytes(Artifact418(context)));
         Assert.IsTrue(Manifest418(context)["CommittedDraftCampaigns"]!.AsArray()
             .Any(row => row!.ToJsonString() == firstCampaign));
-        var coldClosure = cold.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        var coldClosure = cold.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         var coldArchives = ReadWire654(coldClosure.ExportPrivateBytes()).Archives;
         Assert.IsTrue(sourceArchives.Count > 0);
         foreach (byte[] archive in sourceArchives)
@@ -235,7 +236,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
     private static (CharacterCreationCompletionDraftApplyRequest Command, CampaignAuthority518 Authority) ReviewPricing747(
         ReadyContext747 context, FileWorkspaceStore store, AllocationOwners747 owners,
-        int maximumBytes = 4 * 1024 * 1024)
+        int maximumBytes = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes)
     {
         var observation = ObservePrivate654(context, store, owners, maximumBytes);
         var review = Success425(DraftService550(context, store, owners).ReviewDraftWithCampaign(owners.Capture(),

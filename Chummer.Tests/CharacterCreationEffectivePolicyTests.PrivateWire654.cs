@@ -37,7 +37,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsNotNull(loaded);
         byte[] record = File.ReadAllBytes(Record418(context));
         bool refused = false;
-        try { cold.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024); }
+        try { cold.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes); }
         catch (InvalidOperationException) { refused = true; }
         Assert.IsTrue(refused);
         CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
@@ -117,9 +117,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         second.Authority.State = CharacterCreationCampaignState.Unavailable;
         second.Authority.Failure = CharacterCreationCampaignFailure.Unavailable;
         Directory.Delete(Path.Combine(context.Directory, "source"), recursive: true);
-        var careerExport = finalStore.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        var careerExport = finalStore.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         var careerImport = WorkspacePrivateRuleSourceClosure.Import(careerExport.ExportPrivateBytes(),
-            careerExport.Binding, 4 * 1024 * 1024, context.Queries);
+            careerExport.Binding, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries);
         Assert.AreEqual(3, careerImport.Binding.CampaignCount);
         CollectionAssert.AreEqual(finalRecord, File.ReadAllBytes(Record418(context)));
         int reads = second.Authority.Reads;
@@ -135,10 +135,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(0, owners.ActiveLeases);
     }
 
+    // The full retained-source fixture is already larger than 4 MiB after one Draft.
+    // Use the existing bounded carrier contract without dropping source/history bytes.
     private static (CharacterCreationCompletionReviewRequest Proposal, CampaignAuthority518 Authority,
         WorkspacePrivateRuleSourceClosureBinding Binding) ObservePrivate654(
         ReadyContext654 context, FileWorkspaceStore store, AllocationOwners654 owners,
-        int maximumBytes = 4 * 1024 * 1024)
+        int maximumBytes = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes)
     {
         CharacterCreationCompletionReviewInputs? detached = null;
         CharacterCreationRuleSourceExecutionContext? detachedSources = null;
@@ -194,6 +196,52 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
             CampaignAuthority = campaignBinding
         };
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void PrivateWire654_review_requires_current_loadout_and_preserves_retained_choices(bool retainedLoadout)
+    {
+        using var context = PricingContext747(savedMagic: false);
+        var owners = new AllocationOwners654();
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        var first = PrepareDraft550(context, store, owners, includeLoadout: retainedLoadout);
+        Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
+            CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
+        byte[] record = File.ReadAllBytes(Record418(context));
+        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
+        var imported = WorkspacePrivateRuleSourceClosure.Import(exported.ExportPrivateBytes(), exported.Binding,
+            WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries);
+        imported.EvaluateCompletionInputs(owners, owners.Capture(), context.Resolver, context.Queries,
+            LifeModules654(), CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2, (fresh, sources, _) =>
+            {
+                Assert.IsTrue(fresh.Success);
+                var inputs = fresh.Inputs!;
+                Assert.IsNotNull(inputs.Loadout);
+                var retained = inputs.CompositeBaseline!.Selections;
+                Assert.AreEqual(retainedLoadout, retained.Loadout is not null);
+                var binding = new CharacterCreationCampaignBinding(CharacterCreationCampaignBinding.SchemaV1,
+                    fresh.Identity!, Hash518("private654-current"));
+                var authority = new CampaignAuthority518(binding, CharacterCreationCampaignState.AdmittedUnchangedPolicy);
+                var request = PrivateRequest654(inputs, binding);
+                Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    retained, request.Selections with { Loadout = retained.Loadout }));
+                Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    retained.Loadout ?? inputs.Loadout.OriginalSelections, request.Selections.Loadout));
+                var omitted = CharacterCreationCompletionReviewService.Review(inputs,
+                    request with { Selections = request.Selections with { Loadout = null } }, ruleSources: sources,
+                    campaign: CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Preparation));
+                Assert.AreEqual(CharacterCreationFoundationOutcomes.Invalid, omitted.Outcome);
+                Assert.IsNull(omitted.Value);
+                CollectionAssert.Contains(omitted.Blockers.ToArray(), CharacterCreationCompletionReviewSchemas.RequestInvalid);
+                Success425(CharacterCreationCompletionReviewService.Review(inputs, request, ruleSources: sources,
+                    campaign: CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Preparation)));
+                return true;
+            });
+        CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
+        Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
 
     private static Chummer.Application.LifeModules.ILifeModulesCatalogService LifeModules654()
     {
