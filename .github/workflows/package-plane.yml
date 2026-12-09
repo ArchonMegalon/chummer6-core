@@ -13,6 +13,8 @@ jobs:
   # Source regressions and the isolated consumer have independent bounded jobs.
   # The required no-siblings check still admits only a successful source job.
   source-regressions:
+    outputs:
+      runtime-stage: ${{ steps.runtime-stage.outputs.stage }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -24,6 +26,13 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Classify product source or validate sealed recipe
+        id: runtime-stage
+        shell: bash
+        run: |
+          core_stage="$(python3 scripts/ai/runtime-source-preseal.py --repo-root . --stage)"
+          [[ "${core_stage}" == "product-source" || "${core_stage}" == "recipe" ]]
+          echo "stage=${core_stage}" >> "${GITHUB_OUTPUT}"
       - name: Install the digest-locked .NET SDK archive
         shell: bash
         run: |
@@ -36,7 +45,7 @@ jobs:
             --output "${core_dotnet_archive}"
           echo "bab94f13c57b2ac821d4924fe66084be9b44c41761ff7ff64522c8f7aba345659d31258401dcec31cc3cf6ccae1d012623075aca1c9b9165bcfe5ba9abda1c0c  ${core_dotnet_archive}" \
             | sha512sum --check --strict
-          python3 scripts/ai/runtime-package-plane.py \
+          python3 scripts/ai/runtime-source-preseal.py \
             --repo-root . \
             --archive "${core_dotnet_archive}" \
             --destination "${core_dotnet_root}" \
@@ -49,10 +58,12 @@ jobs:
         shell: bash
         run: |
           test "$(dotnet --version)" = "10.0.103"
-      - name: Verify immutable Core runtime package authority
+      - name: Verify source-stage owner and archive boundaries
         run: |
-          python3 scripts/ai/runtime-package-plane.py --repo-root .
-          python3 -m unittest -v tests/test_runtime_package_plane_authority.py
+          test ! -e ../chummer-hub-registry
+          test ! -e ../chummer.run-services
+          python3 -m unittest -v tests/test_package_plane.py tests/test_runtime_source_preseal.py
+          python3 -m unittest -v tests.test_runtime_package_plane_authority.RuntimePackageArchiveTests tests.test_runtime_package_plane_authority.SdkArchiveAuthorityTests tests.test_runtime_package_plane_authority.RuntimePackageWorkflowTests
           python3 -m unittest -v tests/test_public_runtime_package_handoff.py
       - name: Prepare locked owner-contract feed for test restores
         run: |
@@ -148,15 +159,18 @@ jobs:
                   raise SystemExit(f"restore authority error in {assets_path}: {log}")
           PY
       - name: Build and run affected authority tests
-        run: >-
-          dotnet test Chummer.Tests/Chummer.Tests.csproj
-          --configuration Release
-          --framework net10.0
-          --no-restore
-          --disable-build-servers
-          -m:1
-          --filter
-          "FullyQualifiedName~CharacterFileServiceTests|FullyQualifiedName~CharacterCreationPrerequisiteServiceTests|FullyQualifiedName~CharacterCreationPrerequisiteDigestTests|FullyQualifiedName~CharacterCreationContactsServiceTests|FullyQualifiedName~CharacterCreationBootstrapServiceTests|FullyQualifiedName~FileSystemCharacterSourceDataResolverTests|FullyQualifiedName~CharacterCareerKarmaExpenseEditRulesTests|FullyQualifiedName~CharacterCareerNuyenExpenseEditRulesTests|FullyQualifiedName~CharacterCareerActiveSkillAdvanceRulesTests|FullyQualifiedName~CharacterCareerSkillGroupAdvanceRulesTests|FullyQualifiedName~CharacterCareerKnowledgeSkillAdvanceRulesTests|FullyQualifiedName~CharacterCreationFinalizationServiceTests|FullyQualifiedName~WorkspaceCharacterAfterRunRewardTests|FullyQualifiedName~CharacterAfterRunSettlementRulesTests|FullyQualifiedName~Sr6CoreProviderTests|FullyQualifiedName~Sr6CareerAttributeAdvancementTests"
+        shell: bash
+        run: |
+          core_source_filter="FullyQualifiedName~CharacterFileServiceTests|FullyQualifiedName~CharacterCreationPrerequisiteServiceTests|FullyQualifiedName~CharacterCreationPrerequisiteDigestTests|FullyQualifiedName~CharacterCreationContactsServiceTests|FullyQualifiedName~CharacterCreationBootstrapServiceTests|FullyQualifiedName~FileSystemCharacterSourceDataResolverTests|FullyQualifiedName~CharacterCareerKarmaExpenseEditRulesTests|FullyQualifiedName~CharacterCareerNuyenExpenseEditRulesTests|FullyQualifiedName~CharacterCareerActiveSkillAdvanceRulesTests|FullyQualifiedName~CharacterCareerSkillGroupAdvanceRulesTests|FullyQualifiedName~CharacterCareerKnowledgeSkillAdvanceRulesTests|FullyQualifiedName~CharacterCreationFinalizationServiceTests|FullyQualifiedName~WorkspaceCharacterAfterRunRewardTests|FullyQualifiedName~CharacterAfterRunSettlementRulesTests|FullyQualifiedName~Sr6CoreProviderTests|FullyQualifiedName~Sr6CareerAttributeAdvancementTests"
+          core_affected_filter="$(python3 scripts/ai/runtime-source-preseal.py --affected-test-filter)"
+          dotnet test Chummer.Tests/Chummer.Tests.csproj \
+            --configuration Release --framework net10.0 --no-restore \
+            --disable-build-servers -m:1 \
+            --filter "${core_source_filter}|${core_affected_filter}" \
+            --results-directory "${RUNNER_TEMP}/chummer-affected-source" \
+            --logger "trx;LogFileName=affected-source.trx"
+          python3 scripts/ai/runtime-source-preseal.py \
+            --verify-affected-trx "${RUNNER_TEMP}/chummer-affected-source/affected-source.trx"
       - name: Build and run workspace rule question tests
         timeout-minutes: 10
         shell: bash
@@ -318,6 +332,7 @@ jobs:
     # A skipped dependency must not yield a skipped/successful required check.
     if: always()
     outputs:
+      runtime-stage: ${{ steps.runtime-stage.outputs.stage }}
       runtime-artifact-id: ${{ steps.upload-runtime-package-bundle.outputs.artifact-id }}
       runtime-artifact-digest: ${{ steps.upload-runtime-package-bundle.outputs.artifact-digest }}
     runs-on: ubuntu-latest
@@ -341,7 +356,18 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Classify product source or validate sealed recipe
+        id: runtime-stage
+        shell: bash
+        env:
+          SOURCE_RUNTIME_STAGE: ${{ needs.source-regressions.outputs.runtime-stage }}
+        run: |
+          core_stage="$(python3 scripts/ai/runtime-source-preseal.py --repo-root . --stage)"
+          [[ "${core_stage}" == "product-source" || "${core_stage}" == "recipe" ]]
+          test "${core_stage}" = "${SOURCE_RUNTIME_STAGE}"
+          echo "stage=${core_stage}" >> "${GITHUB_OUTPUT}"
       - name: Install the digest-locked .NET SDK archive
+        if: steps.runtime-stage.outputs.stage == 'recipe'
         shell: bash
         run: |
           core_dotnet_archive="${RUNNER_TEMP}/dotnet-sdk-10.0.103-linux-x64.tar.gz"
@@ -363,15 +389,28 @@ jobs:
           echo "DOTNET_ROOT=${core_dotnet_root}" >> "${GITHUB_ENV}"
           "${core_dotnet_root}/dotnet" --info
       - name: Assert the package plane uses exact SDK 10.0.103
+        if: steps.runtime-stage.outputs.stage == 'recipe'
         shell: bash
         run: |
           test "$(dotnet --version)" = "10.0.103"
+      - name: Verify full sealed-recipe authority tests
+        if: steps.runtime-stage.outputs.stage == 'recipe'
+        run: python3 -m unittest -v tests/test_runtime_package_plane_authority.py
+      - name: Verify source no-siblings boundary without creating packages
+        if: steps.runtime-stage.outputs.stage == 'product-source'
+        run: |
+          test ! -e ../chummer-hub-registry
+          test ! -e ../chummer.run-services
+          python3 -m unittest -v tests/test_package_plane.py
+          echo "Product source passed source regressions and owner-package isolation; runtime packages are not qualified."
       - name: Verify immutable no-siblings package plane and export bundle
+        if: steps.runtime-stage.outputs.stage == 'recipe'
         env:
           CHUMMER_PACKAGE_PLANE_RECEIPT: ${{ runner.temp }}/chummer-core-runtime-package-plane-${{ github.sha }}.receipt.json
           CHUMMER_RUNTIME_PACKAGE_EXPORT_DIR: ${{ runner.temp }}/chummer-core-runtime-package-plane-${{ github.sha }}
         run: bash scripts/ai/verify-no-siblings-package-plane.sh
       - name: Upload exact Core runtime package bundle
+        if: steps.runtime-stage.outputs.stage == 'recipe'
         id: upload-runtime-package-bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -383,6 +422,7 @@ jobs:
           overwrite: false
           include-hidden-files: false
       - name: Verify uploaded runtime package artifact authority
+        if: steps.runtime-stage.outputs.stage == 'recipe'
         env:
           RUNTIME_ARTIFACT_ID: ${{ steps.upload-runtime-package-bundle.outputs.artifact-id }}
           RUNTIME_ARTIFACT_DIGEST: ${{ steps.upload-runtime-package-bundle.outputs.artifact-digest }}
@@ -393,6 +433,7 @@ jobs:
   publish-public-runtime-package-handoff:
     name: Publish secret-free Core runtime handoff
     if: >-
+      needs.no-siblings.outputs.runtime-stage == 'recipe' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'ArchonMegalon/chummer6-core'
