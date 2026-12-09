@@ -1,6 +1,7 @@
 using System.Globalization;
 using Chummer.Application.Characters;
 using Chummer.Application.Content;
+using Chummer.Contracts.Characters;
 
 namespace Chummer.Infrastructure.Xml;
 
@@ -200,8 +201,8 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         }
     }
 
-    // A saved Quality retains its original answered selecttext bonus. Its XPath
-    // is document syntax, not a filesystem address. This scope is reached only
+    // A saved Quality retains its original selecttext and lifecycle conditions.
+    // Their bounded XPath syntax is not a filesystem address. This scope is reached only
     // from retained CharacterXml or a decoded SR5 workspace payload; ordinary
     // strings, comments and embedded XML remain on the strict text path.
     internal static void ValidatePortableCharacterDocumentXml(string value)
@@ -273,6 +274,7 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         System.Text.StringBuilder? schemaText = null;
         bool ammunitionCapacity = false;
         bool savedFocusCondition = false;
+        bool savedQualityPhaseCondition = false;
         int schemaTextDepth = -1;
         while (reader.Read())
         {
@@ -305,6 +307,14 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
                 {
                     schemaText = new();
                     schemaTextDepth = reader.Depth;
+                }
+                if (characterDocument && unqualified && reader.LocalName == "condition" && !reader.IsEmptyElement
+                    && ancestry.Count > 0 && IsPortableSavedQualityPhaseParent(ancestry[^1])
+                    && string.Join("/", ancestry.Take(ancestry.Count - 1)) == "character/qualities/quality/bonus")
+                {
+                    schemaText = new();
+                    schemaTextDepth = reader.Depth;
+                    savedQualityPhaseCondition = true;
                 }
                 if (ruleSource && unqualified && reader.LocalName == "ammo" && !reader.IsEmptyElement
                     && string.Join("/", ancestry) == "chummer/weapons/weapon")
@@ -346,10 +356,12 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
                     {
                         if (ammunitionCapacity) ValidatePortableRuleAmmunitionCapacity(schemaText.ToString());
                         else if (savedFocusCondition) ValidatePortableSavedFocusCondition7520(schemaText.ToString());
+                        else if (savedQualityPhaseCondition) ValidatePortableSavedQualityPhaseCondition(schemaText.ToString());
                         else ValidatePortableRuleExpression(schemaText.ToString(), allowConditionProse: true);
                         schemaText = null;
                         ammunitionCapacity = false;
                         savedFocusCondition = false;
+                        savedQualityPhaseCondition = false;
                     }
                     while (ancestry.Count > reader.Depth + ancestryOffset) ancestry.RemoveAt(ancestry.Count - 1);
                 }
@@ -367,6 +379,25 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         // All other text keeps the existing path guard. Do not admit general
         // rule expressions in saved characters, notes, comments or unknown XML.
         if (value != "not(/spell/alchemical)") ValidatePortableTransferText(value);
+    }
+
+    // These are the saved Quality bonus cost nodes supported by the legacy
+    // projector's knowledge/skill karma contract. Their original source condition
+    // survives materialization even though the emitted Improvement uses a native
+    // create/career token. This only classifies the exact lifecycle literals;
+    // retained source admission and history replay still bind the unchanged XML.
+    private static bool IsPortableSavedQualityPhaseParent(string parent) => parent is
+        "skillcategorykarmacost" or "skillcategorykarmacostmultiplier"
+        or "skillcategorypointcostmultiplier" or "skillcategoryspecializationkarmacostmultiplier"
+        or "skillcategoryspecializationkarmacost" or "activeskillkarmacost" or "activeskillkarmacostmultiplier"
+        or "knowledgeskillkarmacost" or "knowledgeskillkarmacostmultiplier"
+        or "skillgroupkarmacost" or "skillgroupkarmacostmultiplier"
+        or "skillgroupcategorykarmacost" or "skillgroupcategorykarmacostmultiplier";
+
+    private static void ValidatePortableSavedQualityPhaseCondition(string value)
+    {
+        if (!CharacterCreationKnowledgeCategoryRules.TryLowerNativeCondition(value, out _))
+            ValidatePortableTransferText(value);
     }
 
     private void ValidatePortablePrivacy()
