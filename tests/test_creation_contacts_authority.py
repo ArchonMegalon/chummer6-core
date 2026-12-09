@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import importlib.util
 import unittest
 from pathlib import Path
 
@@ -106,7 +107,13 @@ class CreationContactsAuthoritySourceContracts(unittest.TestCase):
 
     def test_hosted_package_plane_runs_the_authority_and_source_contract_tests(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(encoding="utf-8")
-        self.assertIn("CharacterCreationContactsServiceTests", workflow)
+        runner = "scripts/ai/run-source-regressions.py"
+        self.assertIn("python3 " + runner, workflow)
+        spec = importlib.util.spec_from_file_location("contacts_regression_runner", REPO_ROOT / runner)
+        regressions = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(regressions)
+        _, selected_classes = regressions.source_selection(REPO_ROOT)
+        self.assertIn("CharacterCreationContactsServiceTests", selected_classes)
         self.assertIn("test_creation_contacts_authority.py", workflow)
 
 
