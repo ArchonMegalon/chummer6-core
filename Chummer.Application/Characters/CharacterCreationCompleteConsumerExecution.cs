@@ -96,7 +96,7 @@ internal sealed class CharacterCreationCompleteConsumerExecution
             review.Skills, review.UpstreamBudget.Qualities.Qualities,
             (inputs.Magic.SelectedTalent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
             cancellationToken, authority.Schema == CharacterCreationCompleteAssessment.SchemaV4,
-            CharacterCreationSkillsService.ProjectFundedSkillGroups(authority.Schema));
+            CharacterCreationSkillsService.ProjectFundedSkillGroups(authority.Schema, review.Request.RuleSourceExecutionSchema));
         CharacterCreationCompletionCost3340.Log.Checkpoint(42); // cost3340 consumer.skills.returned
         var qualityLimit947 = Q947.ExecuteFull(inputs, review, authority, out var qualities, cancellationToken);
         CharacterCreationCompletionCost3340.Log.Checkpoint(43); // cost3340 consumer.quality.returned
@@ -155,7 +155,7 @@ internal sealed class CharacterCreationCompleteConsumerExecution
         var skills = ExecuteSkills(witness.Skills, request.Selections, witness.EffectivePolicy!, result.Skills,
             result.Qualities, (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
             cancellationToken, authority.Schema == CharacterCreationCompleteAssessment.SchemaV4,
-            CharacterCreationSkillsService.ProjectFundedSkillGroups(authority.Schema));
+            CharacterCreationSkillsService.ProjectFundedSkillGroups(authority.Schema, request.RuleSourceExecutionSchema));
         var qualityLimit947 = Q947.ExecuteSelected(witness, request, result, authority, out var qualities, cancellationToken,
             ruleSourceExecution, contactComponent);
         var funding = CharacterCreationResourcesService.CompleteFundingExecution.FromSelected(witness, request, result, authority, cancellationToken, lifestyles);

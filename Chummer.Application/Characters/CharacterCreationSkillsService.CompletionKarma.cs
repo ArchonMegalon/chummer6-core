@@ -7,10 +7,12 @@ namespace Chummer.Application.Characters;
 
 public sealed partial class CharacterCreationSkillsService
 {
-    // The pre-rule-source V2 assessment contract retains sparse group projections.
+    // The pre-rule-source V2 assessment and pre-purchase V1 rule-source contracts
+    // retain sparse group projections, including V1's later assessment schemas.
     // Current previews still enumerate funded groups even without personal purchases.
-    internal static bool ProjectFundedSkillGroups(string? assessmentSchema)
-        => assessmentSchema != CharacterCreationCompleteAssessment.SchemaV2;
+    internal static bool ProjectFundedSkillGroups(string? assessmentSchema, string? ruleSourceExecutionSchema)
+        => assessmentSchema != CharacterCreationCompleteAssessment.SchemaV2
+            && ruleSourceExecutionSchema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1;
 
     /// <summary>Exact individual purchases layered over the unchanged point/grant
     /// preview. This prices intervals, not a second allocation of the point pools.

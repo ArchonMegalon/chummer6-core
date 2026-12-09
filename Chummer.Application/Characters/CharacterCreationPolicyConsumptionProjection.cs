@@ -106,7 +106,7 @@ internal static class CharacterCreationPolicyConsumptionProjection
                 inputs.EffectivePolicy, inputs.Skills, review.Request.Selections, review.Skills,
                 review.UpstreamBudget?.Qualities.Qualities,
                 (inputs.Magic.SelectedTalent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
-                CharacterCreationSkillsService.ProjectFundedSkillGroups(review.Request.CompleteAssessmentSchema)) : null);
+                CharacterCreationSkillsService.ProjectFundedSkillGroups(review.Request.CompleteAssessmentSchema, review.Request.RuleSourceExecutionSchema)) : null);
     }
 
     internal static CharacterCreationPolicyConsumption? FromSelected(CharacterCreationSelectedCompletionWitness witness,
@@ -134,7 +134,7 @@ internal static class CharacterCreationPolicyConsumptionProjection
             CharacterCreationSelectedPolicyProjection.SkillGroupExecutions(witness.EffectivePolicy, witness.Skills,
                 request.Selections, result.Skills, result.Qualities,
                 (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
-                CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema)));
+                CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema)));
     }
 
     // The result fields here are the same common fields checked by MatchesFullReview.
