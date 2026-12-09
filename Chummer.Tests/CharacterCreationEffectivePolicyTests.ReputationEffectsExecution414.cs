@@ -138,10 +138,19 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [DataRow("divisor-overflow")]
     public void Reputation414_Relevant_malformed_ambiguous_and_impossible_values_reject(string change)
     {
-        using var context = ReputationContext414();
-        var root = PrepareReputation414(context).Execution.CopyCompiledGraph();
+        // Graph-parser inputs are independent of stage admission. Creation
+        // deliberately rejects retained effects before attribute allocation.
+        var root = XElement.Parse("""
+            <character><created>False</created>
+            <streetcred>0</streetcred><notoriety>0</notoriety><publicawareness>0</publicawareness>
+            <burntstreetcred>0</burntstreetcred><expenses/><improvements/></character>
+            """);
         var rows = root.Element("improvements")!;
-        var row = rows.Elements().First();
+        var row = Improvement414("PublicAwareness", "6", custom: true);
+        rows.Add(row);
+        Assert.IsTrue(TryEvaluateGraph(root, new(false), CharacterReputationPhase.Creation,
+            out var baseline, out string baselineError), baselineError);
+        Assert.AreEqual(6, baseline!.Reputation.TotalPublicAwareness);
         switch (change)
         {
             case "malformed": row.SetElementValue("val", "private-invalid-value"); break;
