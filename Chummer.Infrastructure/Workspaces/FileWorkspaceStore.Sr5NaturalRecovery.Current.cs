@@ -59,10 +59,11 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     }
 
     private static ICharacterSourceDataResolver RecoverySources(GearCurrentEnvironment? current,
-        ICharacterSourceDataResolver sources)
+        ICharacterSourceDataResolver sources, bool readObservationValidated = false)
     {
         if (current is null) return sources;
-        current.ValidateReadObservation();
+        if (!readObservationValidated || current.Capture.SourcebookSelection is not null)
+            current.ValidateReadObservation();
         if (!current.Capture.MatchesOriginalCharacter(current.Stored.Document.Content))
             throw new IOException("recovery_current_capture_mismatch");
         return current.Capture.CreateCurrentEnvironmentResolution(current.Execution.ExecutionProfile,
@@ -99,7 +100,12 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         if (HasPendingGearEquipment(saved)) throw new IOException("recovery_pending_equipment");
         using var scope = current is null ? (sources as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope() : null;
         string binding = RecoveryBinding(path, stamp, saved, current);
-        var result = project(saved, RecoverySources(current, scope ?? sources), RecoveryRuntime(current), binding,
+        // The synchronous complete read just validated this exact environment.
+        // With immutable queries, no intervening work changes its evaluation;
+        // keep the final live observation below and all write/session observations.
+        var result = project(saved, RecoverySources(current, scope ?? sources,
+                readObservationValidated: _retainedCharacterQueries is Chummer.Infrastructure.Xml.XmlCharacterFileQueries
+                    { HasImmutableEvaluationQueries2764: true }), RecoveryRuntime(current), binding,
             LearningContext5703(current, saved));
         current?.ValidateReadObservation(); RecoveryOwner(owners, lease, stamp);
         if (RecoveryBinding(path, stamp, saved, current) != binding) throw new IOException("recovery_observation_changed");
