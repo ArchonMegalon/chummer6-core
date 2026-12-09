@@ -270,10 +270,16 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             before = File.ReadAllBytes(Record418(context));
             Assert.AreEqual(CharacterCareerReputationOutcome.Conflict, career.Commit(preview.Preview!.Command).Outcome);
             CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
+            var stale = career.Preview(preview.Preview.Command.Request with { OperationId = Guid.NewGuid() });
+            Assert.AreEqual(CharacterCareerReputationOutcome.Available, stale.Outcome, stale.Error);
             var command = preview.Preview.Command with { ExplicitlyConfirmed = true };
             var applied = career.Commit(command);
             Assert.AreEqual(CharacterCareerReputationOutcome.Applied, applied.Outcome, applied.Error);
             Assert.AreEqual(CharacterCareerReputationOutcome.Replayed, career.Commit(command).Outcome);
+            before = File.ReadAllBytes(Record418(context));
+            Assert.AreEqual(CharacterCareerReputationOutcome.Conflict,
+                career.Commit(stale.Preview!.Command with { ExplicitlyConfirmed = true }).Outcome);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
             saved = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries)
                 .Get(context.WorkspaceId).Value!;
             Assert.AreEqual(applied.Receipt!.CommittedWorkspaceRevision, saved.ContentRevision);

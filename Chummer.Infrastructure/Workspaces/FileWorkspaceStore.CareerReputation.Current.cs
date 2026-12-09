@@ -178,6 +178,13 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
                             execution.ExecutionProfile, execution.ExecutionProfileFingerprint, [])
                     } };
             }
+            else
+            {
+                // The shared writer preserves the frozen source manifest and its
+                // storage schema. Bind that same record into the exact-record
+                // fence before an ordinary saved workspace enters publication.
+                record = PreserveRetainedRuleSources(path, record, WorkspaceWriteDisposition.ReplaceExisting);
+            }
             void Fence()
             {
                 cancellationToken.ThrowIfCancellationRequested();
