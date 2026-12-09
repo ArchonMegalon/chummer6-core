@@ -119,7 +119,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        var first = PrepareDraft550(context, store, owners);
+        // The cold continuation reader observes Loadout as well as the retained receipts.
+        var first = PrepareDraft550(context, store, owners, includeLoadout: true);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         var legacy = new OwnerBoundCharacterCreationAttributesService(store, owners, context.Resolver);
@@ -150,12 +151,16 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(priorState.CharacterCreationAttributesDraft!.DraftDigest, priorState.CharacterCreationSkillsDraft!.AttributesDraftDigest);
 
         state = Success425(legacy.Load(owners.Capture(), new(context.WorkspaceId)));
+        // Preserve the saved Karma purchases; fund this further BOD increase with an unused priority point.
+        Assert.IsTrue(state.NormalPointBudget.Remaining > 0);
         allocations = state.Attributes.Select(row => new CharacterCreationAttributeAllocation(row.AttributeId,
-            row.PriorityPointsSpent, row.KarmaLevels + (row.AttributeId == "BOD" ? 1 : 0))).ToArray();
+            row.PriorityPointsSpent + (row.AttributeId == "BOD" ? 1 : 0), row.KarmaLevels)).ToArray();
         Assert.IsNull(legacy.Preview(owners.Capture(), new(state.Binding, allocations)).Value);
         var factory = new CampaignFactory774(owners);
         var service = Rebase774(context, store, owners, factory);
         var preview = Success425(service.PreviewRebase(owners.Capture(), new(state.Binding, allocations)));
+        Assert.AreEqual(state.CreationKarmaBudget.Used, preview.Review.Review.Skills!.Attributes.CreationKarmaBudget.Used);
+        Assert.AreEqual(first.Command.Review.Review.Balances.RemainingCreationKarma, preview.Review.Review.Balances.RemainingCreationKarma);
         Assert.IsTrue(preview.Review.Review.Request.Selections.SkillAllocations.Any(row => row.SourceSkillId == point.SourceSkillId && row.Rating == 1));
         var receipt = Success425(service.ConfirmRebase(owners.Capture(), preview, "attributes774-after-skills", true));
         var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
@@ -176,10 +181,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         AssertRows774(allocations, effectiveAttributes.Attributes.Select(row => new CharacterCreationAttributeAllocation(
             row.AttributeId, row.PriorityPointsSpent, row.KarmaLevels)).ToArray());
         Assert.AreEqual(preview.Review.Review.Skills!.Attributes.CreationKarmaBudget.Used, effectiveAttributes.CreationKarmaBudget.Used);
-        var next = ReviewPricing747(context, cold, owners);
+        // Retain both full Draft baselines and their sources within the existing private-carrier limit.
+        var next = ReviewPricing747(context, cold, owners, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         Assert.AreEqual(preview.Review.Review.Balances, next.Command.Review.Review.Balances);
         byte[] beforeRetry = File.ReadAllBytes(Record418(context));
-        Assert.AreEqual(skillReceipt, Success425(new CharacterCreationSkillsService(cold, context.Resolver).Confirm(skillCommand)));
+        // Cold receipts deserialize choice collections as lists; compare the complete persisted value.
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(skillReceipt,
+            Success425(new CharacterCreationSkillsService(cold, context.Resolver).Confirm(skillCommand))));
         Assert.AreEqual(receipt, Success425(Rebase774(context, cold, owners, factory)
             .ConfirmRebase(owners.Capture(), preview, "attributes774-after-skills", true)));
         CollectionAssert.AreEqual(beforeRetry, File.ReadAllBytes(Record418(context)));
