@@ -3707,7 +3707,19 @@ public sealed class CharacterCreationBootstrapServiceTests
         }
         var budget = QuoteKarmaSkills(fixture, new([native, new(pistols.SourceSkillId, pistols.Kind, 1)], []), karma: 0)!;
         CollectionAssert.Contains(budget.Blockers.ToArray(), CharacterCreationKarmaSkillsRules.KarmaBudgetExceeded);
-        Assert.IsTrue(QuoteKarmaSkills(fixture, new([native, new(magic.SourceSkillId, magic.Kind, 1)], []), talent: MagicianId)!.CanSelect);
+        var magicSelection = new CharacterCreationKarmaSkillsSelection([native, new(magic.SourceSkillId, magic.Kind, 1)], []);
+        var magician = QuoteKarmaSkills(fixture, magicSelection, talent: MagicianId);
+        Assert.IsNotNull(magician);
+        Assert.IsTrue(magician.CanSelect);
+        Assert.AreEqual(2m, magician.KarmaUsed);
+        var mundane = QuoteKarmaSkills(fixture, magicSelection);
+        Assert.IsNotNull(mundane);
+        Assert.IsFalse(mundane.CanSelect);
+        CollectionAssert.Contains(mundane.Blockers.ToArray(), CharacterCreationSkillsBlockers.TalentAccessRequired);
+        var repeated = QuoteKarmaSkills(fixture, magicSelection, talent: MagicianId);
+        Assert.IsNotNull(repeated);
+        Assert.IsTrue(repeated.CanSelect);
+        Assert.AreEqual(magician.QuoteDigest, repeated.QuoteDigest);
     }
 
     [TestMethod]
@@ -3872,7 +3884,10 @@ public sealed class CharacterCreationBootstrapServiceTests
         var quote = CharacterCreationKarmaAttributesRules.Evaluate(human,
             talents.Options.Single(item => item.OptionId == talent), attributePolicy, attributes ?? []);
         Assert.IsNotNull(quote);
-        return CharacterCreationKarmaSkillsRules.Evaluate(catalog, policy, talents, human, talent, quote, karma, selection);
+        Assert.IsTrue(context.TryResolveCreationKarmaGrantSources(human.OptionId, talent,
+            out var racialSources, out var talentSource));
+        return CharacterCreationKarmaSkillsRules.Evaluate(catalog, policy, talents, human, talent, quote, karma, selection,
+            nativeSources: new(racialSources, talentSource));
     }
 
     [TestMethod]
