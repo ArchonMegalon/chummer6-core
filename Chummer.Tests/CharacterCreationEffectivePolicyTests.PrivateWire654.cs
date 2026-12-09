@@ -126,19 +126,26 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         byte[] finalRecord = File.ReadAllBytes(Record418(context));
         second.Authority.State = CharacterCreationCampaignState.Unavailable;
         second.Authority.Failure = CharacterCreationCampaignFailure.Unavailable;
+        // Live Apply setup observes authority once. Saved-source export/import
+        // and exact receipt recovery must not make any further live observations.
+        int readsBeforeCapture = second.Authority.Reads;
+        var unavailable = CharacterCreationCampaignExecutionContext.Capture(second.Authority, CharacterCreationCampaignPhase.Apply);
+        Assert.AreEqual(readsBeforeCapture + 1, second.Authority.Reads, "Live Apply capture observes authority once.");
+        int reads = second.Authority.Reads;
         Directory.Delete(Path.Combine(context.Directory, "source"), recursive: true);
         var careerExport = finalStore.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
+        Assert.AreEqual(reads, second.Authority.Reads, "Cold export uses saved sources only.");
         var careerImport = WorkspacePrivateRuleSourceClosure.Import(careerExport.ExportPrivateBytes(),
             careerExport.Binding, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries);
+        Assert.AreEqual(reads, second.Authority.Reads, "Private import validates saved sources only.");
         Assert.AreEqual(3, careerImport.Binding.CampaignCount);
         CollectionAssert.AreEqual(finalRecord, File.ReadAllBytes(Record418(context)));
-        int reads = second.Authority.Reads;
-        var unavailable = CharacterCreationCampaignExecutionContext.Capture(second.Authority, CharacterCreationCampaignPhase.Apply);
         var finalService = DraftService550(context, finalStore, owners);
         Assert.AreEqual(secondReceipt, Success425(finalService.ApplyDraftWithCampaign(owners.Capture(), command, unavailable)));
+        Assert.AreEqual(reads, second.Authority.Reads, "Exact Draft retry recovers its committed receipt without live authority.");
         Assert.AreEqual(firstReceipt, Success425(finalService.LookupDraft(owners.Capture(),
             CharacterCreationCompletionDraftTransaction.LookupRequest(first.Command))));
-        Assert.AreEqual(reads, second.Authority.Reads);
+        Assert.AreEqual(reads, second.Authority.Reads, "Historical Draft lookup uses saved authority only.");
         Assert.IsNull(finalService.ApplyDraftWithCampaign(owners.Capture(),
             command with { IdempotencyKey = "private654-different-command" }, unavailable).Value);
         CollectionAssert.AreEqual(finalRecord, File.ReadAllBytes(Record418(context)));
