@@ -1,0 +1,193 @@
+using System.Xml.Linq;
+using Chummer.Application.Characters;
+using Chummer.Application.Workspaces;
+using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace Chummer.Tests;
+
+public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
+{
+    private static readonly Guid RunContactA = Guid.Parse("da152016-0000-4000-8000-000000000001");
+    private static readonly Guid RunContactB = Guid.Parse("da152016-0000-4000-8000-000000000002");
+
+    private static string RunContactsImport(string sources)
+    {
+        var root = XElement.Parse(CreatePriorityImport10101(sources));
+        var contacts = root.Element("contacts") ?? new XElement("contacts");
+        if (contacts.Parent is null) root.Add(contacts);
+        foreach (var (id, name) in new[] { (RunContactA, "Contact A"), (RunContactB, "Contact B") })
+            contacts.Add(new XElement("contact", new XElement("guid", id), new XElement("name", name),
+                new XElement("role", "Fixer"), new XElement("type", "Contact"),
+                new XElement("connection", 2), new XElement("loyalty", 3)));
+        return root.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static WorkspaceWizardRequest RunContactsRequest(SavedRunner f, Guid reward, params Guid[] selected)
+    {
+        var saved = f.ReadCurrent();
+        var prior = saved.Document.AuxiliaryState.RunContactPlan;
+        return new(f.Id, saved.ContentRevision, Guid.NewGuid(), new WorkspaceRunContacts(reward,
+            prior?.RewardId, prior?.ContactIds.ToArray() ?? [], selected));
+    }
+
+    private static WorkspaceWizardCommand PreviewRunContacts(SavedRunner f, WorkspaceWizardRequest request)
+    {
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var read = f.Store.ReadWizardRunContacts(f.Owners, stamp, lease!, f.Id, request.ExpectedContentRevision);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, read.Outcome, read.Error);
+            var preview = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+            Assert.IsNotNull(preview.RunContacts);
+            CollectionAssert.AreEqual(((WorkspaceRunContacts)request.Action).ContactIds.ToArray(),
+                preview.RunContacts.Selected.Select(c => c.ContactId).ToArray());
+            return preview.Command!;
+        }
+    }
+
+    private static WorkspaceWizardResult CommitRunContacts(SavedRunner f, WorkspaceWizardCommand command)
+    {
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease) return f.Store.CommitWizardMutation(f.Owners, stamp, lease!, command);
+    }
+
+    [TestMethod]
+    public void RunContacts2016_AB_cancel_remove_clear_and_separate_reload_preserve_source_and_amends()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var original = f.ReadCurrent();
+        var reward = Guid.NewGuid();
+        var request = RunContactsRequest(f, reward, RunContactA, RunContactB);
+        var command = PreviewRunContacts(f, request);
+        // Cancel means abandoning this uncommitted review. No reservation or receipt exists.
+        Assert.AreEqual(original.Document.AuxiliaryStateDigest, f.ReadCurrent().Document.AuxiliaryStateDigest);
+        Assert.AreEqual(original.ContentRevision, f.ReadCurrent().ContentRevision);
+        var committed = CommitRunContacts(f, command);
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied, committed.Outcome, committed.Error);
+        Assert.AreEqual(original.Document.Content, f.ReadCurrent().Document.Content);
+        var accepted = f.ReadCurrent();
+        var reordered = RunContactsRequest(f, reward, RunContactB, RunContactA);
+        var ownerStamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(ownerStamp, out var sameSetLease));
+        using (sameSetLease)
+        {
+            var unchanged = f.Store.PreviewWizardMutation(f.Owners, ownerStamp, sameSetLease!, reordered);
+            Assert.IsNull(unchanged.Command);
+            Assert.AreNotEqual(WorkspaceWizardOutcome.Available, unchanged.Outcome);
+        }
+        var removeA = CharacterRunContacts.Review(accepted, new WorkspaceRunContacts(
+            reward, reward, [RunContactB, RunContactA], [RunContactB]));
+        Assert.AreEqual(RunContactA, removeA.Removed.Single().ContactId);
+        Assert.AreEqual(accepted.ContentRevision, f.ReadCurrent().ContentRevision);
+
+        var closure = f.Export();
+        var portable = closure.ExportContinuation().Snapshot.Workspace.Document;
+        CollectionAssert.AreEqual(new[] { RunContactA, RunContactB }, portable.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
+        Assert.AreEqual(original.Document.Content, portable.Content);
+
+        f.Reopen(); // a separate FileWorkspaceStore, no in-memory selection cache
+        var reopened = f.ReadCurrent();
+        CollectionAssert.AreEqual(new[] { RunContactA, RunContactB }, reopened.Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
+        CollectionAssert.AreEqual(closure.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+        var replay = CommitRunContacts(f, command);
+        Assert.AreEqual(WorkspaceWizardOutcome.Replayed, replay.Outcome, replay.Error);
+        Assert.AreEqual(committed.Receipt!.ReceiptDigest, replay.Receipt!.ReceiptDigest);
+        Assert.AreEqual(reopened.ContentRevision, f.ReadCurrent().ContentRevision);
+
+        // The real retained-source amendment path must carry the complete portable state.
+        f.StageAmend();
+        using (var amend = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), closure.Binding, f.Resolver()))
+        {
+            var applied = f.Service.Confirm(amend, true);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, applied.Outcome,
+                string.Join(",", applied.Blockers ?? []));
+        }
+        f.Reopen();
+        CollectionAssert.AreEqual(new[] { RunContactA, RunContactB }, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
+
+        // A+B -> B removes A explicitly; a canceled clear leaves B selected.
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied,
+            CommitRunContacts(f, PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactB))).Outcome);
+        var clear = PreviewRunContacts(f, RunContactsRequest(f, reward));
+        f.Reopen();
+        CollectionAssert.AreEqual(new[] { RunContactB }, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied, CommitRunContacts(f, clear).Outcome);
+        f.Reopen();
+        Assert.AreEqual(0, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
+        Assert.AreEqual(reward, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.RewardId);
+        Assert.AreEqual(original.Document.Content, f.ReadCurrent().Document.Content);
+        var clearedRevision = f.ReadCurrent().ContentRevision;
+        Assert.AreEqual(WorkspaceWizardOutcome.Replayed, CommitRunContacts(f, command).Outcome);
+        Assert.AreEqual(clearedRevision, f.ReadCurrent().ContentRevision);
+        Assert.AreEqual(0, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
+    }
+
+    [TestMethod]
+    public void RunContacts2016_stale_owner_revision_selection_and_cross_run_are_rejected()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var reward = Guid.NewGuid();
+        var first = PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactA));
+        var competing = PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactB));
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied, CommitRunContacts(f, first).Outcome);
+        Assert.AreEqual(WorkspaceWizardOutcome.Rejected, CommitRunContacts(f, competing).Outcome);
+        var request = RunContactsRequest(f, reward, RunContactA, RunContactB);
+        var owner = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(owner, out var lease));
+        using (lease)
+        {
+            var action = (WorkspaceRunContacts)request.Action;
+            foreach (var bad in new[] { action with { RewardId = Guid.NewGuid() },
+                action with { ExpectedContactIds = [] }, action with { ContactIds = [Guid.NewGuid()] },
+                action with { ContactIds = [RunContactA, RunContactA] } })
+                Assert.AreEqual(WorkspaceWizardOutcome.Rejected,
+                    f.Store.PreviewWizardMutation(f.Owners, owner, lease!, request with { Action = bad }).Outcome);
+        }
+        var reviewed = PreviewRunContacts(f, request);
+        f.Owners.Set(owner.Owner); // same account, different owner stamp
+        Assert.AreEqual(WorkspaceWizardOutcome.Rejected, CommitRunContacts(f, reviewed).Outcome);
+        f.Owners.Set(new OwnerScope("install-account-v1:" + new string('b', 64)));
+        Assert.AreEqual(WorkspaceWizardOutcome.Rejected, CommitRunContacts(f, reviewed).Outcome);
+        f.Owners.Set(owner.Owner);
+        CollectionAssert.AreEqual(new[] { RunContactA }, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
+    }
+
+    [TestMethod]
+    public void RunContacts2016_AfterRun_consumes_same_reward_identity_then_allows_next_run()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var reward = Guid.NewGuid();
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied,
+            CommitRunContacts(f, PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactA, RunContactB))).Outcome);
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var request = new CharacterAfterRunRewardPreviewRequest(f.Id, Guid.NewGuid(), reward,
+                0, 0, new DateTime(2078, 9, 6, 18, 30, 0), "No award", Kind: CharacterAfterRunRewardKind.NoAward);
+            var wrong = f.Store.PreviewAfterRunReward(f.Owners, lease!, request with { RewardId = Guid.NewGuid() });
+            Assert.IsNull(wrong.Preview);
+            Assert.AreEqual("reward_prepared_run_identity_conflict", wrong.Error);
+            var preview = f.Store.PreviewAfterRunReward(f.Owners, lease!, request);
+            Assert.AreEqual(CharacterAfterRunRewardOutcome.Available, preview.Outcome, preview.Error);
+            var result = f.Store.CommitAfterRunReward(f.Owners, lease!,
+                preview.Preview!.Command with { ExplicitlyConfirmed = true }, default);
+            Assert.AreEqual(CharacterAfterRunRewardOutcome.Applied, result.Outcome, result.Error);
+        }
+        f.Reopen();
+        Assert.IsTrue(CharacterRunContacts.Read(f.ReadCurrent()).Completed);
+        var next = Guid.NewGuid();
+        var newRun = (WorkspaceRunContacts)RunContactsRequest(f, next, RunContactB).Action;
+        Assert.AreEqual(0, CharacterRunContacts.Review(f.ReadCurrent(), newRun).Removed.Count);
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied,
+            CommitRunContacts(f, PreviewRunContacts(f, RunContactsRequest(f, next, RunContactB))).Outcome);
+        Assert.IsFalse(CharacterRunContacts.Read(f.ReadCurrent()).Completed);
+        Assert.AreEqual(next, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.RewardId);
+    }
+}

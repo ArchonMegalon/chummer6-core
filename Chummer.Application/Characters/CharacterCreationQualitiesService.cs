@@ -73,6 +73,9 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
             return Blocked<CharacterCreationQualitiesPreview>(
                 CharacterCreationFoundationOutcomes.Conflict,
                 CharacterCreationQualitiesBlockers.RevisionConflict);
+        if (state.IsAugmentationContextLocked)
+            return Blocked<CharacterCreationQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked);
         CharacterCreationQualitiesPreview preview = CharacterCreationQualitiesRules.Evaluate(new(
             state.Binding,
             state.Authority,
@@ -145,6 +148,9 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
                 CharacterCreationFoundationOutcomes.Conflict,
                 CharacterCreationQualitiesBlockers.RevisionConflict);
 
+        if (state.IsAugmentationContextLocked)
+            return Blocked<CharacterCreationQualitiesDraftReceipt>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked);
         CharacterCreationQualitiesPreview preview = CharacterCreationQualitiesRules.Evaluate(new(
             state.Binding,
             state.Authority,
@@ -412,6 +418,10 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
             normalized,
             CanEdit: normalized.Length == 0,
             SnapshotDigest: string.Empty);
+        state = state with
+        {
+            IsAugmentationContextLocked = CharacterCreationAugmentationContextLock.IsLocked(workspace)
+        };
         state = state with
         {
             SnapshotDigest = CharacterCreationQualitiesRules.ComputeStateDigest(state)

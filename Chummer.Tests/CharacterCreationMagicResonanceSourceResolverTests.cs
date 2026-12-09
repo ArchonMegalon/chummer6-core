@@ -15,6 +15,103 @@ public sealed class CharacterCreationMagicResonanceSourceResolverTests
     private const string StandardPrioritySettingsId = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
 
     [TestMethod]
+    public void Magic_cached_prerequisite_reuses_only_its_immediate_entry_validation()
+    {
+        string root = FindCoreRoot();
+        var resolver = new FileSystemCharacterSourceDataResolver(
+            new FileSystemContentOverlayCatalogService(root, root, null));
+        var context = resolver.TryCreateContext(
+            $"<character><settings>{StandardPrioritySettingsId}</settings></character>")!;
+        Assert.IsNotNull(context);
+        Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var first));
+        Assert.IsTrue(first.IsAuthoritative, string.Join(",", first.Blockers));
+        var before = resolver.LastSourceInputSnapshotDiagnostics!;
+
+        Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var repeated));
+        var after = resolver.LastSourceInputSnapshotDiagnostics!;
+        Assert.AreEqual(first.AuthorityDigest, repeated.AuthorityDigest);
+        Assert.AreEqual(first.SourceInputsDigest, repeated.SourceInputsDigest);
+        Assert.AreEqual(before.PhysicalReadCount, after.PhysicalReadCount);
+        Assert.AreEqual(before.ValidationReadCount + before.PhysicalReadsByPath.Count,
+            after.ValidationReadCount, "The immediate prerequisite lookup must not reread every input twice.");
+        Assert.IsTrue(after.ValidationBytesRead > before.ValidationBytesRead,
+            "A new public magic call must still observe live source bytes.");
+
+        Assert.IsTrue(context.TryResolveCreationPrerequisiteAuthority(out var prerequisite));
+        Assert.AreEqual(first.PrerequisiteAuthorityDigest, prerequisite.AuthorityDigest);
+        Assert.AreEqual(after.ValidationReadCount + after.PhysicalReadsByPath.Count,
+            resolver.LastSourceInputSnapshotDiagnostics!.ValidationReadCount,
+            "The entry proof must not escape to a later prerequisite call.");
+    }
+
+    [TestMethod]
+    [DataRow(0)]
+    [DataRow(1)]
+    [DataRow(31)]
+    [DataRow(32)]
+    [DataRow(33)]
+    [DataRow(65)]
+    public void Catalog_fragment_batches_preserve_exact_raw_identity_and_per_row_xml_normalization(int count)
+    {
+        string[] payloads = [
+            "\n  <category>Combat</category>\n",
+            "<x> a <b/> b </x>",
+            "<x xml:space='preserve'>  <b/>  </x>",
+            "<x xml:space='preserve'><y xml:space='default'> <b/> </y></x>",
+            "<!-- note --><x><![CDATA[  <raw>\r\n ]]></x><?sample test?>",
+            "<x xmlns:p='urn:test'><p:a p:b='&amp;&#13;&#10;&#9;'>𐐷 &lt;&amp;</p:a></x>",
+            "<x a='&#13;&#10;&#9;'>a&#13;b</x>",
+            "<x> </x><y></y><z/>",
+            "<x xmlns='urn:other'><y xmlns=''/></x>",
+            "<x>" + new string('a', 5_000) + "</x>",
+            "<x>" + new string('a', 100_000) + "</x>"
+        ];
+        XElement[] rows = Enumerable.Range(0, count).Select(i => XElement.Parse(
+            $"<spell><id>{i + 1:x8}-0000-0000-0000-000000000001</id><name>Test {i}</name><source>SR5</source><page>1</page>{payloads[i % payloads.Length]}</spell>",
+            LoadOptions.PreserveWhitespace)).ToArray();
+        if (count > 1)
+        {
+            rows[0].SetAttributeValue(XNamespace.Xml + "space", "preserve");
+            rows[0].AddFirst(new XText("  "));
+            rows[1].Add(new XText("a"), new XText(" "), new XText("b"));
+        }
+        string[] raw = rows.Select(row => row.ToString(SaveOptions.DisableFormatting)).ToArray();
+        string digest = CharacterCreationMagicResonanceDigest.ComputeUtf8("batch-source");
+        var blockers = new List<string>();
+        var options = CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog(rows, "spell", digest, ["SR5"], blockers);
+        Assert.AreEqual(count, options.Length);
+        Assert.AreEqual(0, blockers.Count);
+        for (int i = 0; i < count; i++)
+        {
+            string id = rows[i].Element("id")!.Value;
+            var option = options.Single(item => item.Identity.SourceId == id);
+            string canonical = XElement.Parse(raw[i], LoadOptions.None).ToString(SaveOptions.DisableFormatting);
+            Assert.AreEqual(canonical, option.CanonicalSourceXml, id);
+            Assert.AreEqual(CharacterCreationMagicResonanceDigest.ComputeUtf8(canonical), option.CanonicalSourceXmlDigest, id);
+            Assert.AreEqual(CharacterCreationMagicResonanceDigest.ComputeSourceNodeDigest("spell", digest, id, raw[i]), option.SourceNodeDigest, id);
+            Assert.AreEqual(raw[i], rows[i].ToString(SaveOptions.DisableFormatting), "Projection mutated its input.");
+        }
+    }
+
+    [TestMethod]
+    public void Catalog_fragment_batches_keep_invalid_duplicate_disabled_and_changed_rows_bound()
+    {
+        XElement row = XElement.Parse("<spell><id>00000001-0000-0000-0000-000000000001</id><name>Spell</name><source>SR5</source><page>1</page><category>Combat</category></spell>");
+        var rows = Enumerable.Range(0, 33).Select(_ => new XElement(row)).ToArray();
+        rows[0].Element("name")!.Remove();
+        var blockers = new List<string>();
+        var options = CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog(rows, "spell", "inputs", [], blockers);
+        Assert.AreEqual(32, options.Length);
+        Assert.IsTrue(blockers.Contains(CharacterCreationMagicResonanceBlockers.AuthorityUnavailable));
+        Assert.IsTrue(options.All(option => !option.IsEnabled && option.Blockers.Contains(CharacterCreationMagicResonanceBlockers.OptionDisabled)));
+        var original = CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog([row], "spell", "inputs", ["SR5"], []).Single();
+        row.Element("name")!.Value = "Changed spell";
+        var changed = CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog([row], "spell", "inputs", ["SR5"], []).Single();
+        Assert.AreNotEqual(original.SourceNodeDigest, changed.SourceNodeDigest);
+        Assert.AreNotEqual(original.CanonicalSourceXmlDigest, changed.CanonicalSourceXmlDigest);
+    }
+
+    [TestMethod]
     [DataRow("Hermetic", "Materialization")]
     [DataRow("Qabbalism", "Possession")]
     [DataRow("Vodou", "Possession")]
@@ -526,6 +623,7 @@ public sealed class CharacterCreationMagicResonanceSourceResolverTests
     [DataRow("qualities.xml")]
     [DataRow("gear.xml")]
     [DataRow("settings.xml")]
+    [DataRow("priorities.xml")]
     public void Existing_magic_context_rejects_quality_byte_drift_and_fresh_context_rebinds(string changedFile)
     {
         string root = Path.Combine(Path.GetTempPath(), $"chummer-magic-quality-source-{Guid.NewGuid():N}");
@@ -548,6 +646,8 @@ public sealed class CharacterCreationMagicResonanceSourceResolverTests
                 ? bytes.Replace("<name>MAG</name>", "<name>DEP</name>", StringComparison.Ordinal)
                 : changedFile == "settings.xml"
                     ? bytes.Replace("<karmamysadpp>5</karmamysadpp>", "<karmamysadpp>7</karmamysadpp>", StringComparison.Ordinal)
+                    : changedFile == "priorities.xml"
+                        ? bytes.Replace("<resources>450000</resources>", "<resources>450001</resources>", StringComparison.Ordinal)
                     : bytes.Replace("<firewall>{WIL}</firewall>", "<firewall>{LOG}</firewall>", StringComparison.Ordinal);
             Assert.AreNotEqual(bytes, changed);
             Assert.AreEqual(bytes.Length, changed.Length);
@@ -569,6 +669,8 @@ public sealed class CharacterCreationMagicResonanceSourceResolverTests
                 Assert.AreEqual(7, after.MysticAdeptPowerPointPolicy!.KarmaPerPowerPoint);
                 Assert.AreNotEqual(before.MysticAdeptPowerPointPolicy.PolicyDigest, after.MysticAdeptPowerPointPolicy.PolicyDigest);
             }
+            else if (changedFile == "priorities.xml")
+                Assert.AreNotEqual(before.PrerequisiteAuthorityDigest, after.PrerequisiteAuthorityDigest);
             else
             {
                 var prior = before.Talents.First(item => item.Kind == "technomancer").GrantedQualitySources!.Single().GrantedGearSources!.Single();

@@ -540,6 +540,248 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
         Assert.AreEqual(result.PreviousCharacterDigest, result.NewCharacterDigest);
     }
 
+    private const string AdapsinId = "3f8b9030-662e-4212-8f30-5aa394a41568";
+
+    [TestMethod]
+    public void Adapsin_purchase_is_owned_single_and_retains_old_Career_Essence_snapshots()
+    {
+        WithAdapsinAuthority((authority, _) =>
+        {
+            string initial = AdapsinCharacterXml();
+            var before = authority.PrepareAugmentation(initial, 10, CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(before.Exact, string.Join("; ", before.Blockers));
+            var oldSelection = AugmentationSelection(before, "Simrig", "Alphaware");
+            var oldQuote = authority.QuoteAugmentation(before, oldSelection);
+            Assert.IsTrue(oldQuote.Allowed, oldQuote.BlockReason);
+            Assert.AreEqual(0.16m, oldQuote.InstalledEssence);
+            var oldPurchase = authority.MaterializeAugmentation(initial, 10, AugmentationCommand(before, oldQuote));
+            Assert.IsTrue(oldPurchase.Applied, oldPurchase.BlockReason);
+            var oldWare = XElement.Parse(oldPurchase.CharacterXml).Element("cyberwares")!.Elements("cyberware").Single();
+            oldWare.SetElementValue("notes", "Preserve this imported note");
+            // Imported Career nonretroactive modifiers are charged as saved.
+            oldWare.SetElementValue("extraessadditivemultiplier", "-0.1");
+            oldWare.SetElementValue("extraessmultiplicativemultiplier", "0.8");
+            var original = XElement.Parse(oldPurchase.CharacterXml);
+            original.Element("cyberwares")!.ReplaceNodes(new XElement(oldWare));
+            original.Add(new XElement("vendor-extension", new XAttribute("version", "1"), "opaque data"));
+            string xml = original.ToString(SaveOptions.DisableFormatting);
+            var preparation = authority.PrepareAugmentation(xml, 11, CharacterAugmentationKind.Bioware);
+            Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+            Assert.AreEqual(5.89m, preparation.CurrentEssence); // Round(.2 * (.8-.1) * .8) = .11.
+            var selection = AugmentationSelection(preparation, "Adapsin", "None");
+            var quote = authority.QuoteAugmentation(preparation, selection);
+            Assert.IsTrue(quote.Allowed, quote.BlockReason);
+            Assert.AreEqual(30_000m, quote.ChargedCost);
+            Assert.AreEqual(0.2m, quote.InstalledEssence);
+            Assert.AreEqual(5.69m, quote.NewEssence);
+            Assert.AreEqual("Adapsin", quote.Effects.Single().Type);
+            Assert.AreEqual("adapsin", quote.Effects.Single().UniqueName);
+            Assert.IsFalse(authority.QuoteAugmentation(preparation, selection with { Quantity = 2 }).Allowed);
+            Assert.IsFalse(authority.QuoteAugmentation(preparation, selection with { GradeId = Guid.Parse(StandardGradeId) }).Allowed);
+            var command = AugmentationCommand(preparation, quote);
+            var purchased = authority.MaterializeAugmentation(xml, 11, command);
+            Assert.IsTrue(purchased.Applied, purchased.BlockReason);
+            var saved = XElement.Parse(purchased.CharacterXml);
+            var treatment = saved.Element("cyberwares")!.Elements("cyberware").Single(w => w.Element("sourceid")!.Value == AdapsinId);
+            Assert.AreEqual("True", treatment.Element("isgeneware")!.Value);
+            Assert.AreEqual("None", treatment.Element("grade")!.Value);
+            Assert.IsTrue(XNode.DeepEquals(oldWare, saved.Element("cyberwares")!.Elements("cyberware")
+                .Single(w => w.Element("guid")!.Value == oldWare.Element("guid")!.Value)));
+            Assert.IsTrue(XNode.DeepEquals(original.Element("vendor-extension"), saved.Element("vendor-extension")));
+            var effect = saved.Element("improvements")!.Elements("improvement").Single();
+            Assert.AreEqual(treatment.Element("guid")!.Value, effect.Element("sourcename")!.Value);
+            Assert.AreEqual("Bioware", effect.Element("improvementsource")!.Value);
+            Assert.AreEqual("Adapsin", effect.Element("improvementttype")!.Value);
+            Assert.AreEqual("adapsin", effect.Element("unique")!.Value);
+            Assert.AreEqual("0", effect.Element("val")!.Value);
+            var cold = authority.PrepareAugmentation(saved.ToString(), 12, CharacterAugmentationKind.Bioware);
+            Assert.IsTrue(cold.Exact, string.Join("; ", cold.Blockers));
+            Assert.AreEqual(quote.NewEssence, cold.CurrentEssence);
+            Assert.IsFalse(authority.QuoteAugmentation(cold, selection).Allowed);
+            var recovered = authority.LookupAugmentation(saved.ToString(), command.Binding);
+            Assert.IsTrue(recovered.AlreadyApplied, recovered.BlockReason);
+            Assert.AreEqual(purchased.Receipt!.ReceiptDigest, recovered.Receipt!.ReceiptDigest);
+        });
+    }
+
+    [TestMethod]
+    public void Adapsin_grades_use_canonical_multipliers_once_and_keep_grade_and_source_guards()
+    {
+        WithAdapsinAuthority((authority, _) =>
+        {
+            string initial = AdapsinCharacterXml();
+            var absent = authority.PrepareAugmentation(initial, 1, CharacterAugmentationKind.Cyberware);
+            var simrig = absent.Entries.Single(e => e.Name == "Simrig");
+            Assert.IsFalse(simrig.Grades.Any(g => g.Name.Contains("Adapsin", StringComparison.Ordinal)));
+            var unearned = AugmentationSelection(absent, "Simrig", "Standard") with
+                { GradeId = Guid.Parse("5fc14253-7bf8-4266-af24-072607a86d45") };
+            Assert.IsFalse(authority.QuoteAugmentation(absent, unearned).Allowed);
+            string installed = InstallAdapsin(authority, initial);
+            var available = authority.PrepareAugmentation(installed, 2, CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(available.Exact, string.Join("; ", available.Blockers));
+            simrig = available.Entries.Single(e => e.Name == "Simrig");
+            foreach (var (grade, multiplier, essence) in new[]
+                { ("Standard (Adapsin)", .9m, .18m), ("Used (Adapsin)", 1.125m, .23m), ("Alphaware (Adapsin)", .7m, .14m) })
+            {
+                Assert.AreEqual(multiplier, simrig.Grades.Single(g => g.Name == grade).EssenceMultiplier);
+                var quote = authority.QuoteAugmentation(available, AugmentationSelection(available, "Simrig", grade));
+                Assert.IsTrue(quote.Allowed, quote.BlockReason);
+                Assert.AreEqual(essence, quote.InstalledEssence);
+                Assert.AreEqual(5.8m - essence, quote.NewEssence);
+                var applied = authority.MaterializeAugmentation(installed, 2, AugmentationCommand(available, quote));
+                Assert.IsTrue(applied.Applied, applied.BlockReason);
+                var cold = authority.PrepareAugmentation(applied.CharacterXml, 3, CharacterAugmentationKind.Bioware);
+                Assert.IsTrue(cold.Exact, string.Join("; ", cold.Blockers));
+                Assert.AreEqual(quote.NewEssence, cold.CurrentEssence);
+                var ware = XElement.Parse(applied.CharacterXml).Element("cyberwares")!.Elements("cyberware")
+                    .Single(w => w.Element("sourceid")!.Value == SimrigId);
+                Assert.AreEqual(grade, ware.Element("grade")!.Value);
+                Assert.AreEqual("0", ware.Element("extraessadditivemultiplier")!.Value);
+                Assert.AreEqual("1", ware.Element("extraessmultiplicativemultiplier")!.Value);
+                var forged = XElement.Parse(applied.CharacterXml);
+                forged.Element("cyberwares")!.Elements("cyberware").Single(w => w.Element("sourceid")!.Value == SimrigId)
+                    .SetElementValue("grade", "Standard (Burnout's Way) (Adapsin)");
+                Assert.IsFalse(authority.PrepareAugmentation(forged.ToString(), 3, CharacterAugmentationKind.Bioware).Exact,
+                    "An installed combined grade is not earned by Adapsin alone.");
+            }
+            // The profile bans Betaware: its Adapsin suffix must not evade that ban.
+            Assert.IsFalse(simrig.Grades.Any(g => g.Name.StartsWith("Betaware", StringComparison.Ordinal)));
+            Assert.IsFalse(simrig.Grades.Any(g => g.Name.Contains("Burnout", StringComparison.Ordinal)
+                || g.Name.StartsWith("Omegaware", StringComparison.Ordinal) || g.Name.StartsWith("Greyware", StringComparison.Ordinal)));
+            var spoofed = XElement.Parse(installed);
+            spoofed.Add(new XElement("qualities", new XElement("quality", new XElement("name", "The Burnout's Way"))));
+            var spoofedGrades = authority.PrepareAugmentation(spoofed.ToString(), 2, CharacterAugmentationKind.Cyberware);
+            Assert.IsFalse(spoofedGrades.Entries.SelectMany(e => e.Grades).Any(g => g.Name.Contains("Burnout", StringComparison.Ordinal)));
+            CollectionAssert.AreEqual(absent.Entries.Select(e => e.SourceId).ToArray(), available.Entries.Select(e => e.SourceId).ToArray(),
+                "A grade entitlement must not admit modular, paired or complex source rows.");
+            var bio = authority.PrepareAugmentation(installed, 2, CharacterAugmentationKind.Bioware);
+            Assert.IsFalse(bio.Entries.SelectMany(e => e.Grades).Any(g => g.Name.Contains("Adapsin", StringComparison.Ordinal)));
+            Assert.IsFalse(authority.Prepare(installed, 2).Exact, "The historical Cyberware-only operation does not own special effects.");
+        });
+    }
+
+    [TestMethod]
+    public void Adapsin_orphan_duplicate_disabled_and_forged_owners_do_not_unlock_grades()
+    {
+        WithAdapsinAuthority((authority, _) =>
+        {
+            string installed = InstallAdapsin(authority, AdapsinCharacterXml());
+            foreach (Action<XElement> corrupt in new Action<XElement>[]
+            {
+                r => r.Element("cyberwares")!.RemoveNodes(),
+                r => r.Element("improvements")!.RemoveNodes(),
+                r => r.Element("improvements")!.Add(new XElement(r.Element("improvements")!.Elements().Single())),
+                r => r.Element("cyberwares")!.Add(new XElement(r.Element("cyberwares")!.Elements().Single())),
+                r => r.Element("improvements")!.Elements().Single().SetElementValue("sourcename", Guid.NewGuid()),
+                r => r.Element("improvements")!.Elements().Single().SetElementValue("enabled", "0"),
+                r => r.Element("improvements")!.Elements().Single().SetElementValue("val", "0.9"),
+                r => r.Element("improvements")!.Elements().Single().SetElementValue("improvementsource", "Quality"),
+                r => r.Element("cyberwares")!.Elements().Single().SetElementValue("sourceid", Guid.NewGuid()),
+                r => r.Element("cyberwares")!.Elements().Single().SetElementValue("grade", "Standard"),
+                r => r.Element("cyberwares")!.Elements().Single().SetElementValue("isgeneware", "False"),
+                r => r.Element("cyberwares")!.Elements().Single().Element("bonus")!.Add(new XElement("adapsin"))
+            })
+            {
+                var root = XElement.Parse(installed);
+                corrupt(root);
+                foreach (var kind in new[] { CharacterAugmentationKind.Cyberware, CharacterAugmentationKind.Bioware })
+                {
+                    var denied = authority.PrepareAugmentation(root.ToString(), 2, kind);
+                    Assert.IsFalse(denied.Exact, "Forged Adapsin state admitted for " + kind);
+                    Assert.IsFalse(authority.QuoteAugmentation(denied, new(kind, Guid.Parse(SimrigId),
+                        Guid.Parse("5fc14253-7bf8-4266-af24-072607a86d45"), 0, 1, 0, false, 0, false)).Allowed);
+                }
+            }
+        });
+    }
+
+    [TestMethod]
+    public void Adapsin_preview_is_read_only_and_stale_confirmation_cannot_apply()
+    {
+        WithAdapsinAuthority((authority, directory) =>
+        {
+            string xml = AdapsinCharacterXml();
+            var prepared = authority.PrepareAugmentation(xml, 1, CharacterAugmentationKind.Bioware);
+            var selection = AugmentationSelection(prepared, "Adapsin", "None");
+            var quote = authority.QuoteAugmentation(prepared, selection);
+            Assert.IsTrue(quote.Allowed, quote.BlockReason);
+            Assert.AreEqual(xml, prepared.CharacterXml); // Cancel by discarding the preview.
+            var command = AugmentationCommand(prepared, quote);
+            Assert.IsFalse(authority.LookupAugmentation(xml, command.Binding).AlreadyApplied);
+            foreach (var denied in new[]
+            {
+                authority.MaterializeAugmentation(xml, 2, command),
+                authority.MaterializeAugmentation(xml.Replace("100000", "99999", StringComparison.Ordinal), 1, command),
+                authority.MaterializeAugmentation(xml, 1, command with { ExpectedQuoteDigest = new string('a', 64) }),
+                authority.MaterializeAugmentation(xml, 1, command with { Selection = selection with { Quantity = 2 } })
+            })
+            {
+                Assert.IsFalse(denied.Applied);
+                Assert.IsNull(denied.Receipt);
+            }
+            string profilePath = Path.Combine(directory, "settings.xml");
+            var profiles = XDocument.Load(profilePath);
+            profiles.Root!.Element("settings")!.Elements("setting").Single(s => s.Element("id")!.Value == ProfileId)
+                .Element("books")!.Elements("book").Where(b => b.Value == "CF").Remove();
+            profiles.Save(profilePath);
+            var freshOverlays = new OverlayCatalog(directory, enabled: false);
+            var fresh = new FileSystemCharacterCyberwarePurchaseAuthority(freshOverlays, new FileSystemCharacterSourceDataResolver(freshOverlays));
+            var stale = fresh.MaterializeAugmentation(xml, 1, command);
+            Assert.IsFalse(stale.Applied);
+            Assert.AreEqual(xml, stale.CharacterXml);
+        });
+    }
+
+    private static string InstallAdapsin(FileSystemCharacterCyberwarePurchaseAuthority authority, string xml)
+    {
+        var preparation = authority.PrepareAugmentation(xml, 1, CharacterAugmentationKind.Bioware);
+        Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+        var quote = authority.QuoteAugmentation(preparation, AugmentationSelection(preparation, "Adapsin", "None"));
+        Assert.IsTrue(quote.Allowed, quote.BlockReason);
+        var result = authority.MaterializeAugmentation(xml, 1, AugmentationCommand(preparation, quote));
+        Assert.IsTrue(result.Applied, result.BlockReason);
+        return result.CharacterXml;
+    }
+
+    private static CharacterAugmentationPurchaseSelection AugmentationSelection(CharacterAugmentationPurchasePreparation p, string name, string grade)
+    {
+        var entry = p.Entries.Single(e => e.Name == name);
+        return new(p.Kind, entry.SourceId, entry.Grades.Single(g => g.Name == grade).Id, entry.MinimumRating, 1, 0, false, 0, false);
+    }
+
+    private static CharacterAugmentationPurchaseCommand AugmentationCommand(CharacterAugmentationPurchasePreparation p, CharacterAugmentationPurchaseQuote q)
+        => new(new("local", "adapsin-test", Guid.NewGuid()), p.ContentRevision, p.CharacterDigest, p.CatalogDigest,
+            q.QuoteDigest, p.SettingsProfileId, q.Selection, [Guid.NewGuid()], Guid.NewGuid(),
+            new DateTimeOffset(2081, 5, 6, 7, 8, 9, TimeSpan.Zero));
+
+    private static string AdapsinCharacterXml()
+    {
+        var root = XElement.Parse(CharacterXml());
+        root.SetElementValue("nuyen", "100000");
+        root.Element("cyberwares")!.RemoveNodes();
+        root.Add(new XElement("attributes", new XElement("attribute", new XElement("name", "ESS"), new XElement("metatypemax", "6"))));
+        foreach (string field in new[] { "magenabled", "resenabled", "depenabled" }) root.SetElementValue(field, "False");
+        return root.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static void WithAdapsinAuthority(Action<FileSystemCharacterCyberwarePurchaseAuthority, string> test)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"chummer-adapsin-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            foreach (string file in new[] { "settings.xml", "cyberware.xml", "bioware.xml" })
+                File.Copy(Path.Combine(DataPath(), file), Path.Combine(directory, file));
+            var profiles = XDocument.Load(Path.Combine(directory, "settings.xml"));
+            profiles.Root!.Element("settings")!.Elements("setting").Single(s => s.Element("id")!.Value == ProfileId)
+                .Element("books")!.Add(new XElement("book", "CF"), new XElement("book", "SG"));
+            profiles.Save(Path.Combine(directory, "settings.xml"));
+            var overlays = new OverlayCatalog(directory, enabled: false);
+            test(new(overlays, new FileSystemCharacterSourceDataResolver(overlays)), directory);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     private static FileSystemCharacterCyberwarePurchaseAuthority CreateAuthority(bool withEnabledOverlay = false)
     {
         var overlays = new OverlayCatalog(DataPath(), withEnabledOverlay);

@@ -282,8 +282,9 @@ public static class CharacterCreationBootstrapAuthority
             // only additional supported choices were admitted. Reconstruct the
             // old catalog from fresh sources; any other drift still fails below.
             if (document.AuxiliaryState.CharacterCreationBootstrapBinding is { } existing
-                && CharacterCreationPriorityAuthorityCompatibility.MatchesLegacyHumanCatalog(
-                    existing.PrerequisiteAuthorityDigest, prerequisiteAuthority))
+                && prerequisiteAuthorityDigest != existing.PrerequisiteAuthorityDigest
+                && (CharacterCreationPriorityAuthorityCompatibility.MatchesLegacyBootstrapBinding(existing, prerequisiteAuthority)
+                    || MatchesRetainedBootstrapPrerequisites(context, existing)))
                 prerequisiteAuthorityDigest = existing.PrerequisiteAuthorityDigest;
         }
 
@@ -338,6 +339,19 @@ public static class CharacterCreationBootstrapAuthority
         sourceAnchorIds = anchors;
         blockers = [];
         return true;
+    }
+
+    private static bool MatchesRetainedBootstrapPrerequisites(
+        ICharacterSourceDataContext context, CharacterCreationBootstrapBinding saved)
+    {
+        // Identify the original bootstrap catalog using the same retained source bytes.
+        // The current catalog still supplies eligibility and prices for actual selections.
+        return context.TryResolveHistoricalCreationPrerequisiteAuthority3053(out var original)
+            && original.IsAuthoritative && original.Blockers is { Count: 0 }
+            && original.SettingsProfileId == saved.SettingsProfileId && original.BuildMethod == saved.BuildMethod
+            && original.RawProfileInputsDigest == saved.RawProfileInputsDigest
+            && original.AuthorityDigest == saved.PrerequisiteAuthorityDigest
+            && original.AuthorityDigest == CharacterCreationPrerequisiteAuthorityDigest.Compute(original);
     }
 
     public static bool TryValidatePending(

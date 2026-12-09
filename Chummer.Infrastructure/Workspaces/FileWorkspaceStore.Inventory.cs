@@ -69,6 +69,13 @@ public sealed partial class FileWorkspaceStore
     private static string[] RunnerPaths(string directory)
         => Directory.EnumerateFileSystemEntries(directory, "*", SearchOption.TopDirectoryOnly)
             .Where(path => Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase))
+            // Outcome and recovery sidecars are siblings of the primary runner record.
+            .Where(path => !path.EndsWith(".json" + GearOriginalArchiveSuffix, StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".json" + GearSaleOriginalArchiveSuffix, StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".json" + SpecializationOriginalArchiveSuffix, StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".json" + SustainedCancellationSuffix, StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".json" + ConditionOriginalSuffix5472, StringComparison.OrdinalIgnoreCase)
+                && !path.EndsWith(".json" + RecoveryContinuationSuffix5472, StringComparison.OrdinalIgnoreCase))
             .OrderBy(path => path, PathComparer).ToArray();
 
     private bool IsConfirmedMissingInventoryDirectory(string directory)

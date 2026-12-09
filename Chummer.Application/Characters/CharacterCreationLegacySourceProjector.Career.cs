@@ -13,7 +13,7 @@ public static partial class CharacterCreationLegacySourceProjector
     internal static bool TryBuildCareerQualityInstance(
         string sourceXml, Guid sourceId, Guid internalId, int? armCount,
         bool includeFirstLevelBonus, out CharacterCareerQualityDefinition definition,
-        out XElement quality, out XElement[] improvements)
+        out XElement quality, out XElement[] improvements, bool importedCareerEffects5698 = false)
     {
         definition = null!;
         quality = new XElement("quality");
@@ -42,7 +42,12 @@ public static partial class CharacterCreationLegacySourceProjector
             XElement metadata = new(original);
             metadata.Elements("chargenonly").Remove();
             metadata.Elements("refundkarma").Remove();
-            if (!TryReadQualityDefinition(metadata, out var parsed, armCount)
+            if (!TryReadQualityDefinition(metadata, out var parsed, armCount,
+                    // Career's current sheet/skill consumers own Notoriety and
+                    // category-defaulting effects for native and imported runners.
+                    // Keep their complete source-defined records; Creation's
+                    // narrower selectable-quality filter remains unchanged.
+                    importedCareerEffects5698: true)
                 || parsed.SourceId != sourceId || parsed.Name.Length > CharacterCareerQualityRules.MaximumTextLength
                 || parsed.Karma is < -CharacterCareerQualityRules.MaximumKarma or > CharacterCareerQualityRules.MaximumKarma)
                 return false;
@@ -73,4 +78,30 @@ public static partial class CharacterCreationLegacySourceProjector
             return false;
         }
     }
+
+    // Chummer5a specificattribute/val becomes Improvement.Augmented, not Value.
+    // affectbase selects the Base target in that same channel; it never edits allocations or limits.
+    // Selectors, expressions, precedence and natural/augmented bounds need separate authority.
+    private static bool TryReadCareerLiteralAttribute(XElement effect, out CompiledEffect compiled)
+    {
+        compiled = null!;
+        var children = effect.Elements().ToArray();
+        if (effect.Name != "specificattribute" || effect.HasAttributes
+            || effect.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))
+            || children.Length is < 2 or > 3 || children.Any(child => child.HasAttributes || child.HasElements)
+            || children.Count(child => child.Name == "name") != 1
+            || children.Count(child => child.Name == "val") != 1
+            || children.Any(child => child.Name != "name" && child.Name != "val" && child.Name != "affectbase")
+            || effect.Element("affectbase") is { } affectBase && !IsEmptyMarker(affectBase))
+            return false;
+        string name = effect.Element("name")!.Value;
+        if (name is not ("BOD" or "AGI" or "REA" or "STR" or "CHA" or "INT" or "LOG" or "WIL" or "EDG")
+            || !int.TryParse(effect.Element("val")!.Value, NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out int value) || value is < -100 or > 100)
+            return false;
+        compiled = new CompiledEffect("Attribute", name + (effect.Element("affectbase") is null ? "" : "Base"),
+            0m, Augmented: value);
+        return true;
+    }
+
 }

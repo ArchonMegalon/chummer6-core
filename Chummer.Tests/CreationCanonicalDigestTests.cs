@@ -13,6 +13,60 @@ namespace Chummer.Tests;
 public sealed class CreationCanonicalDigestTests
 {
     [TestMethod]
+    public void Foundation_digest_reuses_only_complete_ordered_property_shapes()
+    {
+        using var rows = JsonDocument.Parse("""
+            [{"z":1,"a":2,"a":3},{"z":4,"a":5,"a":6},
+             {"a":5,"z":4,"a":6},{"z":4,"b":5,"a":6},
+             {"é":"first","x":{"z":-0,"a":1e+20}},
+             {"\u00e9":"second","x":{"z":1.0,"a":1E+20}},
+             {"z":null,"a":false,"a":[true,"東京 😀 <>&"]}]
+            """);
+        string expected = "sha256:" + LegacyDigest(rows.RootElement);
+        Assert.AreEqual(expected,
+            CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(rows.RootElement));
+
+        // Fill and exceed both scratch bounds. Different dictionaries must not
+        // borrow another row's names or canonical order, including on fallback.
+        var varied = Enumerable.Range(0, 80).Select(i =>
+            new Dictionary<string, object?> { ["z" + i] = i, ["a" + i] = rows.RootElement }).ToList();
+        varied.Add(Enumerable.Range(0, 80).ToDictionary(i => "key" + i, i => (object?)i));
+        Assert.AreEqual("sha256:" + LegacyDigest(varied),
+            CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(varied));
+        string before = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(varied);
+        varied[0]["z0"] = "changed";
+        Assert.AreNotEqual(before,
+            CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(varied));
+        Parallel.For(0, 4, _ => Assert.AreEqual("sha256:" + LegacyDigest(varied),
+            CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(varied)));
+    }
+
+    [TestMethod]
+    public void Foundation_digest_shape_matching_keeps_invalid_name_rejection_and_recovers()
+    {
+        foreach (string json in new[]
+        {
+            """[{"a":1,"b":2},{"a":3,"\uD800":4}]""",
+            """[{"a":1,"b":2},{"\uDC00":3,"b":4}]""",
+            """[{"a":1,"b":2},{"a":3,"b":"\uD800"}]"""
+        })
+        {
+            var value = new RawEqualityValue(json);
+            Type? expectedFailure = null;
+            try { LegacyDigest(value); }
+            catch (Exception exception) { expectedFailure = exception.GetType(); }
+            Assert.IsNotNull(expectedFailure, "The retained traversal must reject malformed Unicode.");
+            Type? actualFailure = null;
+            try { CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(value); }
+            catch (Exception exception) { actualFailure = exception.GetType(); }
+            Assert.AreEqual(expectedFailure, actualFailure);
+        }
+        var valid = new[] { new { z = 1, a = "first" }, new { z = 2, a = "second" } };
+        Assert.AreEqual("sha256:" + LegacyDigest(valid),
+            CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(valid));
+    }
+
+    [TestMethod]
     public void Completion_archive_and_receipt_extensions_preserve_historical_null_bytes()
     {
         const string legacyReceiptJson = """
@@ -578,8 +632,11 @@ public sealed class CreationCanonicalDigestTests
         long hashBytes = Allocations(hashed);
         long equalityBytes = Allocations(compared);
         Console.WriteLine($"Canonical equality warm allocation: equality={equalityBytes}; two-digests={hashBytes}.");
-        Assert.IsTrue(equalityBytes < hashBytes / 4,
-            $"Identical catalogs must avoid repeated property sorting/copies: {equalityBytes:N0} versus {hashBytes:N0}.");
+        // Canonical hashing also reuses property layouts now. Keep a fixed
+        // allocation bound instead of requiring another optimized path to
+        // allocate at least four times as much as equality.
+        Assert.IsTrue(equalityBytes < 16_384,
+            $"Identical catalogs must avoid per-row copies: {equalityBytes:N0} bytes.");
     }
 
     private sealed class ChangingEqualityValue

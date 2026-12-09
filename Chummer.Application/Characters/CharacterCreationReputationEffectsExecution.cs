@@ -53,7 +53,8 @@ internal sealed class CharacterCreationReputationEffectsExecution
         CharacterCreationOriginalCharacterSource original,
         CharacterCreationCompleteAssessment authority, CharacterCreationSelectedEffectsConsumer effects,
         out CharacterCreationReputationEffectsExecution? execution, out string error,
-        CancellationToken cancellationToken = default, CharacterCreationCampaignExecutionContext? campaign = null)
+        CancellationToken cancellationToken = default, CharacterCreationCampaignExecutionContext? campaign = null,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8562 = null, string? admittedOwnerId8725 = null)
     {
         execution = null;
         error = "creation_reputation_inputs_unavailable";
@@ -68,7 +69,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
                 || !original.MatchesInputs(request.InputsSnapshotDigest)) return false;
             // Reuse the existing source/original admission helper. A matching public
             // capture digest alone cannot replace this reconstruction and comparison.
-            var admitted = new CharacterCreationRuleSourceExecutionContext(capture, queries)
+            var admitted = new CharacterCreationRuleSourceExecutionContext(capture, queries, admittedOwnerId8725, observation)
                 .Resolve(observation, request, cancellationToken);
             if (admitted is null || !original.MatchesInputs(admitted.Inputs.SnapshotDigest)
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(authority,
@@ -110,16 +111,27 @@ internal sealed class CharacterCreationReputationEffectsExecution
             }
             // Review evaluates creation only. Its admitted selections and finalization
             // seed determine native provenance; caller-supplied final IDs never do.
-            var ruleSources = new CharacterCreationRuleSourceExecutionContext(capture, queries);
-            var reviewed = campaign is { IsCommittedReplay: true }
-                ? CharacterCreationCompletionReviewService.ReplayCommittedCampaign(
-                    admitted.Inputs, request, observation, ruleSources, campaign, cancellationToken)
-                : CharacterCreationCompletionReviewService.Review(admitted.Inputs, request,
-                    cancellationToken, ruleSources, campaign);
-            if (reviewed.Outcome != CharacterCreationFoundationOutcomes.Success || reviewed.Value is not { } review
-                || !TryBuildFinalImprovements(admitted.Inputs, review, original, out var finalImprovements, cancellationToken)
+            var ruleSources = new CharacterCreationRuleSourceExecutionContext(capture, queries, admittedOwnerId8725, observation);
+            var review = currentReview8562?.CopyReputationReview8562(
+                capture, queries, admitted.Inputs, request, campaign, cancellationToken);
+            if (review is not null) CharacterCreationCompletionCost3340.Log.Checkpoint(8562);
+            if (review is null)
+            {
+                // Independent selected/committed replay and any changed inputs
+                // retain the original full admission/evaluation path.
+                var reviewed = campaign is { IsCommittedReplay: true }
+                    ? CharacterCreationCompletionReviewService.ReplayCommittedCampaign(
+                        admitted.Inputs, request, observation, ruleSources, campaign, cancellationToken)
+                    : CharacterCreationCompletionReviewService.Review(admitted.Inputs, request,
+                        cancellationToken, ruleSources, campaign);
+                if (reviewed.Outcome != CharacterCreationFoundationOutcomes.Success) return false;
+                review = reviewed.Value;
+            }
+            if (review is null
+                || !TryBuildFinalImprovements(admitted.Inputs, review, original, ruleSources,
+                    out var finalImprovements, out var finalAmmunitionGraph, cancellationToken)
                 || !TryBindAmmunition(review, request, authority, candidate,
-                    out var ammunitionIdentities, cancellationToken)
+                    finalAmmunitionGraph!, out var ammunitionIdentities, cancellationToken)
                 || deltas.Count(row => row.Kind == "ammunition-assignment") != ammunitionIdentities.Length) return false;
             string binding = CharacterCreationFinalizationDigest.Compute(new
             {
@@ -210,11 +222,17 @@ internal sealed class CharacterCreationReputationEffectsExecution
 
     private static bool TryBuildFinalImprovements(CharacterCreationCompletionReviewInputs inputs,
         CharacterCreationCompletionReview review, CharacterCreationOriginalCharacterSource original,
-        out XElement? improvements, CancellationToken cancellationToken)
+        CharacterCreationRuleSourceExecutionContext ruleSources,
+        out XElement? improvements, out XElement? finalAmmunitionGraph, CancellationToken cancellationToken)
     {
         improvements = null;
+        finalAmmunitionGraph = null;
         if (review.Skills is null || review.UpstreamBudget is null || review.Lifestyles is null
             || review.Contacts is null || inputs.Skills.PrerequisiteDraft.HeritageSelection is not { } heritage)
+            return false;
+        var essence1222 = CharacterCreationCompleteRuleSourceExecution.WantsEssence1222(review.Request)
+            ? ruleSources.Resolve(inputs, review.Request, cancellationToken) : null;
+        if (CharacterCreationCompleteRuleSourceExecution.WantsEssence1222(review.Request) && essence1222 is null)
             return false;
         var qualities = review.UpstreamBudget.Qualities.Qualities;
         var lifestyles = review.Lifestyles;
@@ -231,6 +249,10 @@ internal sealed class CharacterCreationReputationEffectsExecution
             new CharacterCreationCompletionFinalizationProjector.FullAwakenedGraphInputs(inputs.Magic, review.UpstreamBudget.Magic),
             review.ReviewDigest, review.ReviewDigest)
         {
+            // Reproduce the final compiler's source-bound graph with its native
+            // seed and pre-purchase funds; never infer its effects.
+            Essence1222 = essence1222,
+            VehicleFunds = review.Balances.RemainingNuyen + (review.Vehicles?.QuotedCost ?? 0),
             Loadout = review.Loadout,
             AmmunitionAssignments = review.Request.Selections.AmmunitionAssignments,
             OriginalLoadoutInstances = inputs.Loadout?.PendingDraft?.Instances
@@ -242,13 +264,22 @@ internal sealed class CharacterCreationReputationEffectsExecution
         var root = document.Root!;
         _ = CharacterCreationCareerBaseline.InitializeMissing(root);
         ValidateSavedInputShape(root);
-        root.SetElementValue("metatype", heritage.MetatypeName);
-        root.SetElementValue("metavariant", heritage.MetavariantName ?? string.Empty);
-        root.SetElementValue("buildmethod", graph.Prerequisite.BuildMethod);
+        CharacterCreationCompletionFinalizationProjector.CompilePrerequisiteSelection(
+            root, graph.Prerequisite);
         int order = 0;
         if (CharacterCreationCompletionFinalizationProjector.CompileSelectedGraph(document, graph, [], ref order,
                 cancellationToken) is not null || root.Element("improvements") is not { } generated) return false;
         improvements = new(generated);
+        // Finish applies the source-proven initial load after compiling selections.
+        // Bind that same transfer, including its exact clip owner and round count;
+        // an unloaded reconstruction cannot attest the resulting final graph.
+        if (review.Request.Selections.InitialAmmunitionLoads3847 is { Count: > 0 } loads)
+        {
+            if (essence1222 is null
+                || !essence1222.TryLoadInitialAmmunition3847(root, loads, out _, out var stock)
+                || stock is null) return false;
+        }
+        finalAmmunitionGraph = new(root);
         return true;
     }
 
@@ -317,7 +348,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
 
     private static bool TryBindAmmunition(CharacterCreationCompletionReview review,
         CharacterCreationCompletionReviewRequest request, CharacterCreationCompleteAssessment authority,
-        XElement compiled,
+        XElement compiled, XElement finalGraph,
         out AmmunitionIdentity[] identities, CancellationToken cancellationToken)
     {
         identities = [];
@@ -346,7 +377,6 @@ internal sealed class CharacterCreationReputationEffectsExecution
             return graph;
         }
         var compilerGraph = Build(compilerSeed);
-        var finalGraph = Build(review.ReviewDigest);
         var assignmentOrder = compilerGraph.Descendants("ammunitionassignment").ToArray();
         identities = assignments.Select(assignment =>
         {

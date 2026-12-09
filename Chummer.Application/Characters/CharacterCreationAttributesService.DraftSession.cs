@@ -53,6 +53,26 @@ public sealed partial class CharacterCreationAttributesService
                 _state.PendingDraft?.PlayerChosenAttributeIds, validatePlayerChoiceChanges: false).Result);
         }
 
+        // Completion must reprice retained choices even after an augmentation locks
+        // editing. Only the exact saved logical payload may cross that boundary;
+        // it keeps DraftDuplicate/CanConfirm=false and confers no edit authority.
+        internal CharacterCreationFoundationResult<CharacterCreationAttributesPreview> PreviewCompletion(
+            IReadOnlyList<CharacterCreationAttributeAllocation> allocations)
+        {
+            ArgumentNullException.ThrowIfNull(allocations);
+            if (!_state.IsAugmentationContextLocked) return Preview(allocations);
+            if (_state.PendingDraft is not { } retained)
+                return Blocked<CharacterCreationAttributesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                    CharacterCreationDraftEditBlockers.AugmentationContextLocked);
+            var evaluated = EvaluatePreparedState(RulesState, allocations.ToArray(), retained.PlayerChosenAttributeIds,
+                validatePlayerChoiceChanges: false, validateEditAdmission: false);
+            if (evaluated.Draft is not { } draft
+                || !CharacterCreationAttributesDraftIntegrity.HasSameLogicalPayload(retained, draft))
+                return Blocked<CharacterCreationAttributesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                    CharacterCreationDraftEditBlockers.AugmentationContextLocked);
+            return Detach(evaluated.Result);
+        }
+
         /// <summary>
         /// Previews an explicit cumulative player-choice snapshot with the same
         /// admission rules as live Preview. The session remains read-only.

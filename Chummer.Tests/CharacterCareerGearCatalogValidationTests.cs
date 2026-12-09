@@ -1,0 +1,124 @@
+using System.Reflection;
+using System.Xml.Linq;
+using Chummer.Application.Characters;
+using Chummer.Contracts.Characters;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+namespace Chummer.Tests;
+
+[TestClass]
+public sealed class CharacterCareerGearCatalogValidationTests
+{
+    private static readonly Guid SourceId = Guid.Parse("785e7b5d-b7a5-413f-9113-b833f098be97");
+    private const BindingFlags Internal = BindingFlags.Instance | BindingFlags.NonPublic;
+    private const string Settings = "<settings><multiplyrestrictedcost>True</multiplyrestrictedcost>"
+        + "<restrictedcostmultiplier>2</restrictedcostmultiplier><multiplyforbiddencost>False</multiplyforbiddencost>"
+        + "<nuyenformat>#,0.00</nuyenformat></settings>";
+
+    [TestMethod]
+    public void Catalog_validation_matches_purchase_kernel_for_ratings_prices_and_source_rejections()
+    {
+        foreach (string cost in new[] { "Rating * 100", "100", "-1", "Rating / 0", "79228162514264337593543950335 * Rating" })
+        foreach (string avail in new[] { "Rating * 2R", "12F", "0", "2147483648", "0.5" })
+        foreach (int rating in new[] { 0, 1, 3, 6, 7 })
+            Compare(Source(cost, avail), Request(rating), Settings);
+
+        string valid = Source("Rating * 100", "Rating * 2R");
+        foreach (string invalid in new[]
+        {
+            valid.Replace("<cost>", "<cost unsupported='true'>"),
+            valid.Replace("</gear>", "<bonus><unknown /></bonus></gear>"),
+            valid.Replace("<rating>6</rating>", "<rating>6</rating><rating>7</rating>"),
+            valid.Replace("<page>1</page>", ""),
+            valid.Replace("Catalog probe", "Changed name"),
+            valid.Replace(SourceId.ToString(), Guid.Empty.ToString()),
+            valid.Replace("Catalog probe", "Bad&#x0;name"),
+            "<!DOCTYPE gear [<!ENTITY x 'probe'>]>" + valid
+        })
+            Assert.IsFalse(Compare(invalid, Request(1), Settings));
+
+        Assert.IsTrue(Compare(valid, Request(1), Settings));
+        Assert.IsFalse(Compare(valid, Request(1), "<settings>"));
+        Assert.IsTrue(Compare(valid.Replace("2R", "2F"), Request(1), Settings));
+        Assert.IsFalse(Compare(valid, Request(1), Settings.Replace("<restrictedcostmultiplier>2", "<restrictedcostmultiplier>bad")));
+    }
+
+    [TestMethod]
+    public void Catalog_validation_keeps_request_checks_and_does_not_change_purchase_payloads()
+    {
+        string source = Source("Rating * 100", "Rating * 2R");
+        var request = Request(3);
+        Assert.IsTrue(Compare(source, request, Settings));
+        foreach (var invalid in new[]
+        {
+            request with { SourceId = Guid.Empty }, request with { ParentGearId = SourceId },
+            request with { StackTargetId = SourceId }, request with { BlackMarketDiscount = true },
+            request with { MarkupPercent = 1001m }, request with { Quantity = 0m },
+            request with { Quantity = 0.5m }
+        })
+            Assert.IsFalse(Compare(source, invalid, Settings));
+        Assert.IsTrue(Compare(source.Replace("Rating * 100", "Rating * 200"), request, Settings));
+        Assert.IsTrue(Compare(source, request, Settings));
+    }
+
+    [TestMethod]
+    public void Retained_focus_and_ammunition_match_each_original_per_rating_projection()
+    {
+        var projector = typeof(CharacterCreationLegacySourceProjector);
+        var policyType = projector.GetNestedType("CareerGearPricePolicyEvaluation", BindingFlags.NonPublic)!;
+        var original = policyType.GetMethod("TryBuildPurchasedGearFromSource", Internal)!;
+        foreach (string cost in new[] { "Rating * 100", "100 / (3 - Rating)", "-1", "79228162514264337593543950335 * Rating" })
+        foreach (string avail in new[] { "Rating * 2R", "12F", "2147483648", "Rating / 2" })
+        foreach (bool focus in new[] { false, true })
+        {
+            var source = XElement.Parse(Source(cost, avail));
+            string kind = focus ? "RetainedCareerFocus6511" : "RetainedCareerAmmunition";
+            var retainedType = projector.GetNestedType(kind, BindingFlags.NonPublic)!;
+            object retained;
+            if (focus)
+            {
+                var withBonus = new XElement(source);
+                withBonus.Add(new XElement("bonus"));
+                retained = Activator.CreateInstance(retainedType, Internal, null, [withBonus], null)!;
+            }
+            else retained = Activator.CreateInstance(retainedType, Internal, null,
+                [source, new HashSet<string> { "Pistols" }, "loadout"], null)!;
+            var policy = Activator.CreateInstance(policyType, Internal, null, [Settings], null)!;
+            bool expected = true;
+            for (int rating = 1; rating <= 6; rating++)
+            {
+                object?[] values = [source, Request(rating), SourceId, null, null, null, null, null, null];
+                if (!(bool)original.Invoke(policy, values)!) { expected = false; break; }
+            }
+            var validate = retainedType.GetMethods(Internal).Single(method => method.Name == "ValidateCatalog"
+                && method.GetParameters()[1].ParameterType == policyType);
+            Assert.AreEqual(expected, (bool)validate.Invoke(retained, [Request(0), policy])!, kind + " " + source);
+        }
+    }
+
+    private static string Source(string cost, string avail) => $"<gear><id>{SourceId}</id>"
+        + $"<name>Catalog probe</name><category>Tools</category><rating>6</rating><cost>{cost}</cost>"
+        + $"<avail>{avail}</avail><source>SR5</source><page>1</page></gear>";
+    private static CharacterCareerGearPurchaseRequest Request(int rating)
+        => new(new("catalog-validation"), Guid.Empty, SourceId, rating, 1m, DateTime.UnixEpoch);
+
+    private static bool Compare(string xml, CharacterCareerGearPurchaseRequest request, string settings)
+    {
+        var projector = typeof(CharacterCreationLegacySourceProjector);
+        var rowType = projector.GetNestedType("CareerGearRowEvaluation", BindingFlags.NonPublic)!;
+        var policyType = projector.GetNestedType("CareerGearPricePolicyEvaluation", BindingFlags.NonPublic)!;
+        var source = new CharacterCareerGearPurchaseSource(SourceId, "Catalog probe", "SR5", xml, "source", "profile", "custom");
+        var row = Activator.CreateInstance(rowType, Internal, null, [source], null)!;
+        var policy = Activator.CreateInstance(policyType, Internal, null, [settings], null)!;
+        var build = policyType.GetMethods(Internal).Single(method => method.Name == "TryBuildPurchasedGear"
+            && method.GetParameters()[0].ParameterType == rowType);
+        object?[] before = [row, request, SourceId, null, null, null, null, null, null];
+        bool expected = (bool)build.Invoke(policy, before)!;
+        bool actual = (bool)policyType.GetMethod("ValidateCatalogRating", Internal)!.Invoke(policy, [row, request])!;
+        Assert.AreEqual(expected, actual, xml);
+        object?[] after = [row, request, SourceId, null, null, null, null, null, null];
+        Assert.AreEqual(expected, (bool)build.Invoke(policy, after)!);
+        CollectionAssert.AreEqual(before.Skip(3).ToArray(), after.Skip(3).ToArray());
+        return actual;
+    }
+}

@@ -57,7 +57,7 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
                 var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(
                     view, resolver, characterQueries, new(workspaceId)
                         { IncludeKarmaPurchasePolicy = proposal.Selections.SkillKarmaPurchases is not null },
-                    proposal, cancellationToken, captured: value => ruleSources = new(value, characterQueries));
+                    proposal, cancellationToken, captured: value => ruleSources = new(value, characterQueries, expectedOwner.Owner.Value, original));
                 if (loaded.Outcome != CharacterCreationFoundationOutcomes.Success || loaded.Value is not { } inputs)
                     return new(loaded.Outcome, null, loaded.Blockers);
                 if ((proposal.CampaignAuthority is null) != (campaign is null)
@@ -137,6 +137,54 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
             ? ReviewDraftCore(expectedOwner, workspaceId, proposal, cancellationToken, campaign)
             : DraftRejected(CharacterCreationCampaignExecutionContext.Blocker);
 
+    public CharacterCreationFoundationResult<CharacterCreationCompletionDraftComputation> PrepareDraftReviewWithCampaign(
+        OwnerContextStamp expectedOwner, CharacterWorkspaceId workspaceId,
+        CharacterCreationCompletionReviewRequest proposal, CharacterCreationCampaignExecutionContext campaign,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(proposal);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (campaign.Phase != CharacterCreationCampaignPhase.Review)
+            return new(CharacterCreationFoundationOutcomes.Blocked, null, [CharacterCreationCampaignExecutionContext.Blocker]);
+        if ((expectedOwner.Owner.UsesLocalSingleUserValue && !expectedOwner.Owner.IsLocalSingleUser)
+            || !OwnerContextAdmission.TryAcquire(ownerContext, expectedOwner, out var lease))
+            return new(CharacterCreationFoundationOutcomes.Conflict, null, [CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
+        using (lease)
+        {
+            using var validation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+            var prepared = CharacterCreationCompletionDraftReviewer.Prepare(store, lease, expectedOwner, workspaceId,
+                sourceResolver, characterQueries, proposal, cancellationToken, campaign);
+            return new(prepared.Outcome, prepared.Value is { } value
+                ? new CharacterCreationCompletionDraftComputation(this, value) : null, prepared.Blockers);
+        }
+    }
+
+    public CharacterCreationFoundationResult<CharacterCreationCompletionDraftReview> CompleteDraftReviewWithCampaign(
+        OwnerContextStamp expectedOwner, CharacterWorkspaceId workspaceId,
+        CharacterCreationCompletionReviewRequest proposal, CharacterCreationCompletionDraftComputation computation,
+        CharacterCreationCampaignExecutionContext campaign, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(proposal);
+        ArgumentNullException.ThrowIfNull(computation);
+        var prepared = computation.Take(this, expectedOwner, workspaceId);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (campaign.Phase != CharacterCreationCampaignPhase.Review)
+            return DraftRejected(CharacterCreationCampaignExecutionContext.Blocker);
+        if (prepared is null || (expectedOwner.Owner.UsesLocalSingleUserValue && !expectedOwner.Owner.IsLocalSingleUser)
+            || !OwnerContextAdmission.TryAcquire(ownerContext, expectedOwner, out var lease))
+            return DraftRejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict,
+                CharacterCreationFoundationOutcomes.Conflict);
+        using (lease)
+        {
+            using var validation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+            var result = CharacterCreationCompletionDraftReviewer.Complete(store, lease, expectedOwner, workspaceId,
+                sourceResolver, characterQueries, proposal, prepared, cancellationToken, campaign);
+            if (result is { Outcome: CharacterCreationFoundationOutcomes.Success, Value: { } review, Blockers.Count: 0 })
+                computation.Published(review, prepared.Computed?.StartingCash);
+            return result;
+        }
+    }
+
     private CharacterCreationFoundationResult<CharacterCreationCompletionDraftReview> ReviewDraftCore(
         OwnerContextStamp expectedOwner, CharacterWorkspaceId workspaceId,
         CharacterCreationCompletionReviewRequest proposal, CancellationToken cancellationToken,
@@ -153,8 +201,13 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
             // Each public review owns a fresh memo, even when invoked from a
             // callback inside another operation on this thread.
             using var validation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
-            return CharacterCreationCompletionDraftReviewer.Review(store, lease, expectedOwner, workspaceId,
+            var ordinary = CharacterCreationCompletionDraftReviewer.Review(store, lease, expectedOwner, workspaceId,
                 sourceResolver, characterQueries, proposal, cancellationToken, campaign);
+            if (ordinary.Value is null && ordinary.Blockers.Contains(CharacterCreationFinalizationBlockers.WorkspaceUnavailable)
+                && campaign is null && proposal.CampaignAuthority is null && proposal.RuleSourceExecutionSchema is null
+                && store is IRetainedCreationStarterStore retained)
+                return retained.ReviewStarterDraft(ownerContext, lease, expectedOwner, workspaceId, proposal, cancellationToken);
+            return ordinary;
         }
     }
 
@@ -167,6 +220,69 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
         OwnerContextStamp expectedOwner, CharacterCreationCompletionDraftApplyRequest request,
         CharacterCreationCampaignExecutionContext campaign, CancellationToken cancellationToken = default)
         => ApplyDraftCore(expectedOwner, request, cancellationToken, campaign);
+
+    public CharacterCreationFoundationResult<CharacterCreationCompletionDraftApplyComputation> PrepareDraftApplyWithCampaign(
+        OwnerContextStamp expectedOwner, CharacterCreationCompletionDraftApplyRequest request,
+        CharacterCreationCampaignExecutionContext campaign, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (campaign.Phase != CharacterCreationCampaignPhase.Review || campaign.IsCalculationOnly || campaign.IsCommittedReplay)
+            return Rejected(CharacterCreationCampaignExecutionContext.Blocker);
+        if ((expectedOwner.Owner.UsesLocalSingleUserValue && !expectedOwner.Owner.IsLocalSingleUser)
+            || !OwnerContextAdmission.TryAcquire(ownerContext, expectedOwner, out var lease))
+            return Rejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
+        using (lease)
+        using (CharacterCreationCompletionDraftTransaction.BeginValidationOperation())
+        {
+            try
+            {
+                request = CharacterCreationCompletionDraftTransaction.Freeze(request);
+                if (!CharacterCreationCompletionDraftTransaction.IsConfirmed(request)
+                    || request.Review.OwnerStampDigest != CharacterCreationFinalizationDigest.Compute(expectedOwner)
+                    || request.Review.OwnerScopeDigest != CharacterCreationFinalizationDigest.Compute(expectedOwner.Owner)
+                    || request.Review.RetainedWorkspaceDigest is not null)
+                    return Rejected(CharacterCreationFinalizationBlockers.ExplicitConfirmationRequired);
+                var view = new OwnerBoundCreationWorkspaceStore(store, lease, expectedOwner,
+                    request.Review.Binding.WorkspaceId, reuseReadObservation: true);
+                var read = view.Get(request.Review.Binding.WorkspaceId);
+                if (!read.Success || read.Value is not { } original)
+                    return Rejected(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
+                var calculation = campaign.CaptureReviewCalculation(expectedOwner.Owner.Value, original,
+                    request.Review.Review.Request.CampaignAuthority, cancellationToken);
+                if (calculation is null) return Rejected(CharacterCreationCampaignExecutionContext.Blocker);
+                string? sources = null;
+                if (!CharacterCreationCompletionDraftTransaction.TryBuildCore(view, expectedOwner.Owner, original,
+                    sourceResolver, characterQueries, request, calculation, cancellationToken,
+                    out var replacement, out var receipt, captured =>
+                    {
+                        byte[] bytes = captured.ExportPrivateInputs();
+                        try { sources = "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes)); }
+                        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+                    }, null, null, calculationOnly: true) || sources is null)
+                    return Rejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
+                return new(CharacterCreationFoundationOutcomes.Success,
+                    new(this, expectedOwner, request, original, replacement!, receipt!, sources), []);
+            }
+            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException
+                or ArgumentException or InvalidOperationException or OverflowException or System.Xml.XmlException)
+            { return Rejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict); }
+        }
+        static CharacterCreationFoundationResult<CharacterCreationCompletionDraftApplyComputation> Rejected(string blocker)
+            => new(CharacterCreationFoundationOutcomes.Blocked, null, [blocker]);
+    }
+
+    public CharacterCreationFoundationResult<CharacterCreationCompletionDraftReceipt> ApplyCalculatedDraftWithCampaign(
+        OwnerContextStamp expectedOwner, CharacterCreationCompletionDraftApplyRequest request,
+        CharacterCreationCompletionDraftApplyComputation computation,
+        CharacterCreationCampaignExecutionContext campaign, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(computation);
+        if (campaign.Phase != CharacterCreationCampaignPhase.Apply || campaign.IsCalculationOnly || campaign.IsCommittedReplay
+            || computation.Take(this, expectedOwner, request) is not { } calculation)
+            return CharacterCreationCompletionDraftTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
+        return ApplyDraftCore(expectedOwner, request, cancellationToken, campaign.WithDraftCalculation(calculation));
+    }
 
     private CharacterCreationFoundationResult<CharacterCreationCompletionDraftReceipt> ApplyDraftCore(
         OwnerContextStamp expectedOwner, CharacterCreationCompletionDraftApplyRequest request,
@@ -188,6 +304,13 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
             return CharacterCreationCompletionDraftTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
         using (lease)
         {
+            if (request.Review.RetainedWorkspaceDigest is not null)
+            {
+                if (campaign is not null || request.Review.Review.Request.CampaignAuthority is not null
+                    || request.Review.Review.Request.RuleSourceExecutionSchema is not null || store is not IRetainedCreationStarterStore retained)
+                    return CharacterCreationCompletionDraftTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
+                return retained.ApplyStarterDraft(ownerContext, lease, expectedOwner, request, cancellationToken);
+            }
             var admitted = sourceResolver.ForCreationSourceExecution(request.Review.Review.Request.RuleSourceExecutionSchema);
             // The atomic store reconciles exact retained receipts before live admission.
             // A refused schema still reaches that lookup; TryBuild refuses fresh execution.

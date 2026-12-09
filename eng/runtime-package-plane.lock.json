@@ -20,7 +20,7 @@
   "build_authority_files": [
     {
       "path": ".github/workflows/package-plane.yml",
-      "sha256": "f8ef9703ad9005b822ca6fd53b25132bb467bd50e81c21db324b14bb4089b40a"
+      "sha256": "707d5c407f0fd663ab44bd54aac935f5744591f4b005dcde96219754fcd2f635"
     },
     {
       "path": "Chummer.CoreEngine.sln",

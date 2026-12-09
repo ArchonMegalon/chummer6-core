@@ -55,6 +55,7 @@ public static class CharacterCreationFinalizationTransaction
         replacement = null; receipt = null;
         if (!IsConfirmed(request) || request.Binding.WorkspaceId != saved.Id
             || saved.Document.AuxiliaryState.CharacterCreationLoadoutDraft is null
+                && saved.Document.AuxiliaryState.CharacterCreationAugmentationDraft is null
             || Lookup(saved, request) is not null) return false;
         try
         {

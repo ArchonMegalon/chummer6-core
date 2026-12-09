@@ -1,4 +1,5 @@
 using System.IO;
+using Chummer.Application.Owners;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -15,7 +16,8 @@ using Chummer.Application.Characters;
 
 namespace Chummer.Application.Workspaces;
 
-public sealed class WorkspaceService : IWorkspaceService
+public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurrentRuleEnvironmentReadCapability,
+    IWorkspaceCurrentDisplayRosterCapability, IWorkspaceCurrentSaveCapability, IWorkspaceCurrentMetadataCapability, IWorkspaceCurrentPrintCapability
 {
     private const string DenseWorkbenchParityFamilyId = "family:initiative_action_notes_and_workflow_state";
     private const string ExchangeParityFamilyId = "family:sheet_export_print_viewer_and_exchange";
@@ -54,19 +56,26 @@ public sealed class WorkspaceService : IWorkspaceService
         WorkspaceStoreAccess access,
         WorkspaceImportDocument document)
     {
+        WorkspacePayloadEnvelope? portableWorkspace = ReadPortableWorkspace(document);
         string? rulesetId = RulesetDefaults.NormalizeOptional(document.RulesetId)
+            ?? RulesetDefaults.NormalizeOptional(portableWorkspace?.RulesetId)
             ?? _workspaceImportRulesetDetector.Detect(document);
         if (rulesetId is null)
             throw new InvalidOperationException("Workspace ruleset is required or must be detectable from import content.");
 
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(rulesetId);
-        WorkspacePayloadEnvelope envelope = codec.WrapImport(rulesetId, document);
+        WorkspaceImportDocument nativeDocument = portableWorkspace is null
+            ? document
+            : UnwrapPortableWorkspace(document, portableWorkspace, rulesetId, codec);
+        WorkspacePayloadEnvelope envelope = codec.WrapImport(rulesetId, nativeDocument);
         if (CharacterCreationBootstrapAuthority.HasBootstrapState(
-                new WorkspaceDocument(envelope, document.Format)))
+                new WorkspaceDocument(envelope, nativeDocument.Format)))
         {
             throw new InvalidOperationException(
                 "A character creation bootstrap must use the typed, resolver-bound atomic creation service.");
         }
+        if (portableWorkspace is not null && !codec.Validate(envelope).IsValid)
+            throw new InvalidOperationException("Portable native character was not accepted by its ruleset codec.");
         CharacterFileSummary summary = codec.ParseSummary(envelope);
         DataExportBundle bundle = codec.BuildExportBundle(envelope);
         CharacterWorkspaceId id = new(Guid.NewGuid().ToString("N"));
@@ -79,7 +88,9 @@ public sealed class WorkspaceService : IWorkspaceService
             envelope.RulesetId,
             summary,
             importedAtUtc,
-            payloadSha256);
+            payloadSha256,
+            preservesNativePayload: portableWorkspace is not null
+                || document.Format == WorkspaceDocumentFormat.NativeXml);
         WorkspaceWorkflowDeterministicReceipt workflowReceipt = BuildWorkflowDeterministicReceipt(
             importReceiptId,
             id,
@@ -91,7 +102,7 @@ public sealed class WorkspaceService : IWorkspaceService
             id,
             new WorkspaceDocument(
                 PayloadEnvelope: envelope,
-                Format: document.Format));
+                Format: nativeDocument.Format));
         if (!created.Success || created.Entry is not WorkspaceStoreEntry createdEntry)
         {
             throw new InvalidOperationException(created.Error ?? "Workspace could not be created.");
@@ -107,6 +118,77 @@ public sealed class WorkspaceService : IWorkspaceService
             WorkflowDeterministicReceipt: workflowReceipt,
             ContentRevision: createdEntry.ContentRevision,
             SavedRevision: createdEntry.SavedRevision);
+    }
+
+    private static WorkspacePayloadEnvelope? ReadPortableWorkspace(WorkspaceImportDocument document)
+    {
+        if (document.Format != WorkspaceDocumentFormat.Json)
+            return null;
+
+        using JsonDocument json = JsonDocument.Parse(document.Content);
+        if (json.RootElement.ValueKind != JsonValueKind.Object
+            || !json.RootElement.TryGetProperty(nameof(DataExportBundle.NativeWorkspace), out JsonElement native))
+            return null; // Keep other codecs' JSON contracts, including SR6 Hero Lab Online.
+
+        // Do not silently discard duplicate or future source/authority fields.
+        // Projected sections are display data only; all imported character truth
+        // comes from the native payload and is checked again by the native codec.
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        foreach (JsonProperty property in json.RootElement.EnumerateObject())
+        {
+            if (!seen.Add(property.Name) || property.Name is not (
+                nameof(DataExportBundle.Summary) or nameof(DataExportBundle.Profile)
+                or nameof(DataExportBundle.Progress) or nameof(DataExportBundle.Attributes)
+                or nameof(DataExportBundle.Skills) or nameof(DataExportBundle.Inventory)
+                or nameof(DataExportBundle.Qualities) or nameof(DataExportBundle.Contacts)
+                or nameof(DataExportBundle.Lifestyles) or nameof(DataExportBundle.NativeWorkspace)))
+                throw new InvalidOperationException("Portable workspace contains duplicate or unsupported fields.");
+        }
+        if (native.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException("Portable workspace must contain a native payload envelope.");
+
+        seen.Clear();
+        foreach (JsonProperty property in native.EnumerateObject())
+        {
+            if (!seen.Add(property.Name) || property.Name is not (
+                nameof(WorkspacePayloadEnvelope.RulesetId) or nameof(WorkspacePayloadEnvelope.SchemaVersion)
+                or nameof(WorkspacePayloadEnvelope.PayloadKind) or nameof(WorkspacePayloadEnvelope.Payload)))
+                throw new InvalidOperationException("Native payload envelope contains duplicate or unsupported fields.");
+        }
+        if (seen.Count != 4)
+            throw new InvalidOperationException("Native payload envelope is incomplete.");
+
+        return native.Deserialize<WorkspacePayloadEnvelope>()
+            ?? throw new InvalidOperationException("Native payload envelope is missing.");
+    }
+
+    private static WorkspaceImportDocument UnwrapPortableWorkspace(
+        WorkspaceImportDocument document,
+        WorkspacePayloadEnvelope portable,
+        string rulesetId,
+        IRulesetWorkspaceCodec codec)
+    {
+        if (!string.Equals(RulesetDefaults.NormalizeOptional(portable.RulesetId), rulesetId, StringComparison.Ordinal)
+            || !string.Equals(RulesetDefaults.NormalizeOptional(codec.RulesetId), rulesetId, StringComparison.Ordinal)
+            || portable.SchemaVersion != codec.SchemaVersion
+            || !string.Equals(portable.PayloadKind, codec.PayloadKind, StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(portable.Payload))
+            throw new InvalidOperationException("Native payload envelope does not match the selected ruleset codec.");
+
+        XElement? character = XDocument.Parse(portable.Payload, LoadOptions.PreserveWhitespace).Root;
+        if (character is null || character.Name != "character")
+            throw new InvalidOperationException("Portable native payload must contain a character root.");
+        XElement[] editions = character.Elements("gameedition").ToArray();
+        if (editions.Length > 1 || (editions.Length == 1
+            && !string.Equals(WorkspaceRulesetDetection.Detect(null,
+                new XElement("gameedition", editions[0].Value.Trim()).ToString(SaveOptions.DisableFormatting)),
+                rulesetId, StringComparison.Ordinal)))
+            throw new InvalidOperationException("Native character edition does not match its payload envelope.");
+
+        // No reserialization: unknown character/source/amend elements survive.
+        // The outer JSON remains the import provenance; only the decoded native
+        // payload is handed to the codec and stored as NativeXml.
+        return document with { Content = portable.Payload, RulesetId = rulesetId, Format = WorkspaceDocumentFormat.NativeXml };
     }
 
     public IReadOnlyList<WorkspaceListItem> List(int? maxCount = null)
@@ -186,6 +268,9 @@ public sealed class WorkspaceService : IWorkspaceService
             SavedRevision: stored.SavedRevision);
     }
 
+    public WorkspaceStoreReadResult GetWorkspaceObservation(OwnerScope owner, CharacterWorkspaceId id)
+        => ScopedStoreAccess(owner).Get(id);
+
     public CommandResult<WorkspaceDocumentSnapshot> GetWorkspace(CharacterWorkspaceId id)
     {
         return GetWorkspaceCore(LocalStoreAccess(), id);
@@ -194,6 +279,67 @@ public sealed class WorkspaceService : IWorkspaceService
     public CommandResult<WorkspaceDocumentSnapshot> GetWorkspace(OwnerScope owner, CharacterWorkspaceId id)
     {
         return GetWorkspaceCore(ScopedStoreAccess(owner), id);
+    }
+
+    public IWorkspaceStartupDisplayObservation? BeginWorkspaceRefreshObservation(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, CharacterWorkspaceId id)
+        => (_workspaceStore as IWorkspaceCurrentDisplayRosterStoreCapability)
+            ?.BeginWorkspaceRefreshObservation(owners, expectedOwner, _workspaceCodecResolver, id);
+
+    public IWorkspaceStartupDisplayObservation? BeginStartupDisplayObservation(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, CharacterWorkspaceId? preferredId = null)
+        => (_workspaceStore as IWorkspaceCurrentDisplayRosterStoreCapability)
+            ?.BeginStartupDisplayObservation(owners, expectedOwner, _workspaceCodecResolver, preferredId);
+
+    public IWorkspaceCurrentDisplayObservation? BeginCurrentDisplayObservation(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, CharacterWorkspaceId id)
+        => (_workspaceStore as IWorkspaceCurrentDisplayStoreCapability)
+            ?.BeginCurrentDisplayObservation(owners, expectedOwner, id, _workspaceCodecResolver);
+
+    public CommandResult<WorkspaceDocumentSnapshot> GetCurrentDisplayWorkspace(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        CharacterWorkspaceId id, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _workspaceStore is IWorkspaceCurrentDisplayStoreCapability currentDisplay
+            ? NormalizeCurrentDisplayResult(currentDisplay.GetCurrentDisplayWorkspace(
+                owners, expectedOwner, ownerLease, id, cancellationToken))
+            : CurrentDisplayUnavailable<WorkspaceDocumentSnapshot>(RecoveryPhase.DisplayWorkspaceCapability);
+    }
+
+    public CommandResult<WorkspaceOverviewProjection> GetCurrentDisplayOverview(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        CharacterWorkspaceId id, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _workspaceStore is IWorkspaceCurrentDisplayStoreCapability currentDisplay
+            ? NormalizeCurrentDisplayResult(currentDisplay.GetCurrentDisplayOverview(
+                owners, expectedOwner, ownerLease, id, _workspaceCodecResolver, cancellationToken))
+            : CurrentDisplayUnavailable<WorkspaceOverviewProjection>(RecoveryPhase.DisplayOverviewCapability);
+    }
+
+    public CommandResult<IReadOnlyList<WorkspaceListItem>> ListCurrentDisplayWorkspaces(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        int? maxCount = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _workspaceStore is IWorkspaceCurrentDisplayRosterStoreCapability roster
+            ? NormalizeCurrentDisplayResult(roster.ListCurrentDisplayWorkspaces(
+                owners, expectedOwner, ownerLease, _workspaceCodecResolver, maxCount, cancellationToken))
+            : CurrentDisplayUnavailable<IReadOnlyList<WorkspaceListItem>>(RecoveryPhase.DisplayRosterCapability);
+    }
+
+    private static CommandResult<T> NormalizeCurrentDisplayResult<T>(CommandResult<T>? result) where T : class
+        => result is { Success: true, Value: not null } && result.Outcome == WorkspaceOperationOutcome.Success
+            || result is { Success: false, Value: null } && Enum.IsDefined(result.Outcome)
+                && result.Outcome != WorkspaceOperationOutcome.Success
+            ? result! : CurrentDisplayUnavailable<T>(RecoveryPhase.DisplayServiceResult);
+
+    private static CommandResult<T> CurrentDisplayUnavailable<T>(RecoveryPhase phase) where T : class
+    {
+        RecoveryPhaseMeasurement.RecordDenial(phase);
+        return new(false, default, "Workspace display is unavailable for the current owner and rule environment.",
+            WorkspaceOperationOutcome.Unavailable);
     }
 
     private static CommandResult<WorkspaceDocumentSnapshot> GetWorkspaceCore(
@@ -376,13 +522,12 @@ public sealed class WorkspaceService : IWorkspaceService
         CharacterWorkspaceId id,
         string sectionId)
     {
-        if (!TryResolveEnvelope(access, id, out WorkspacePayloadEnvelope envelope))
-        {
-            return null;
-        }
-
+        var read = access.Get(id);
+        if (!read.Success || read.Value is not { } observation) return null;
+        var envelope = ResolveEnvelope(observation.Document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        object? section = codec.ParseSection(sectionId, envelope);
+        object? section = string.Equals(sectionId?.Trim(), "sheetderived", StringComparison.OrdinalIgnoreCase)
+            ? codec.ParseSection(sectionId!, observation) : codec.ParseSection(sectionId!, envelope);
         return section is BuildLabConceptIntakeProjection projection
             ? BuildLabWorkspaceProjectionFactory.BindWorkspaceId(projection, id.Value)
             : section;
@@ -825,25 +970,9 @@ public sealed class WorkspaceService : IWorkspaceService
             return ConflictFailure<WorkspaceSaveReceipt>();
         }
 
-        WorkspaceDocument document = current.Document;
-        WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
+        WorkspacePayloadEnvelope envelope = ResolveEnvelope(current.Document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        DataExportBundle bundle = codec.BuildExportBundle(envelope);
-        string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
-        string receiptId = BuildReceiptId("save", id.Value, payloadSha256);
-        WorkspaceSaveReceipt receipt = new(
-            Id: id,
-            DocumentLength: envelope.Payload.Length,
-            RulesetId: envelope.RulesetId,
-            ReceiptId: receiptId,
-            WorkflowDeterministicReceipt: BuildWorkflowDeterministicReceipt(
-                receiptId,
-                id,
-                envelope.RulesetId,
-                bundle,
-                envelope.Payload),
-            ContentRevision: current.ContentRevision,
-            SavedRevision: current.ContentRevision);
+        WorkspaceSaveReceipt receipt = BuildSaveReceipt(id, current, envelope, codec.BuildExportBundle(envelope));
         WorkspaceStoreMutationResult checkpoint = access.SaveCheckpoint(
             id,
             expectedContentRevision);
@@ -861,6 +990,49 @@ public sealed class WorkspaceService : IWorkspaceService
                 },
                 Error: null,
                 OperationOutcome: WorkspaceOperationOutcome.Success);
+    }
+
+    public CommandResult<WorkspaceMetadataResult> UpdateMetadataCurrent(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        CharacterWorkspaceId id, long expectedContentRevision, UpdateWorkspaceMetadata command,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _workspaceStore is IWorkspaceCurrentMetadataStoreCapability current
+            ? current.UpdateMetadataCurrent(owners, expectedOwner, ownerLease, id,
+                expectedContentRevision, command, _workspaceCodecResolver, cancellationToken)
+            : new(false, null, "Current owner-bound metadata editing is unavailable.", WorkspaceOperationOutcome.Unavailable);
+    }
+
+    public CommandResult<WorkspaceSaveReceipt> SaveCurrent(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        CharacterWorkspaceId id, long expectedContentRevision, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _workspaceStore is IWorkspaceCurrentSaveStoreCapability currentSave
+            ? currentSave.SaveCurrent(owners, expectedOwner, ownerLease, id, expectedContentRevision,
+                _workspaceCodecResolver, (saved, bundle) => BuildSaveReceipt(id, saved, saved.Document.PayloadEnvelope, bundle), cancellationToken)
+            : new(false, null, "Current owner-bound workspace Save is unavailable.", WorkspaceOperationOutcome.Unavailable);
+    }
+
+    private static WorkspaceSaveReceipt BuildSaveReceipt(
+        CharacterWorkspaceId id, WorkspaceStoredDocument current, WorkspacePayloadEnvelope envelope, DataExportBundle bundle)
+    {
+        string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
+        string receiptId = BuildReceiptId("save", id.Value, payloadSha256);
+        return new(
+            Id: id,
+            DocumentLength: envelope.Payload.Length,
+            RulesetId: envelope.RulesetId,
+            ReceiptId: receiptId,
+            WorkflowDeterministicReceipt: BuildWorkflowDeterministicReceipt(
+                receiptId,
+                id,
+                envelope.RulesetId,
+                bundle,
+                envelope.Payload),
+            ContentRevision: current.ContentRevision,
+            SavedRevision: current.ContentRevision);
     }
 
     public CommandResult<WorkspaceDownloadReceipt> Download(CharacterWorkspaceId id)
@@ -932,7 +1104,8 @@ public sealed class WorkspaceService : IWorkspaceService
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
         DataExportBundle bundle = codec.BuildExportBundle(envelope);
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
-        WorkspaceExportReceipt receipt = BuildExportReceipt(id, envelope.RulesetId, bundle, payloadSha256, envelope.Payload);
+        WorkspaceExportReceipt receipt = BuildExportReceipt(id, envelope.RulesetId,
+            bundle with { NativeWorkspace = envelope }, payloadSha256, envelope.Payload);
 
         return new CommandResult<WorkspaceExportReceipt>(
             Success: true,
@@ -940,6 +1113,16 @@ public sealed class WorkspaceService : IWorkspaceService
             Error: null,
             OperationOutcome: WorkspaceOperationOutcome.Success);
     }
+
+    public bool SupportsCurrentPrint => _workspaceStore is IWorkspaceCurrentPrintStoreCapability;
+
+    public CommandResult<WorkspacePrintReceipt> PrintCurrent(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        CharacterWorkspaceId id, long expectedContentRevision, CancellationToken cancellationToken = default)
+        => _workspaceStore is IWorkspaceCurrentPrintStoreCapability current
+            ? current.PrintCurrent(owners, expectedOwner, ownerLease, id, expectedContentRevision,
+                _workspaceCodecResolver, cancellationToken)
+            : new(false, null, "Current character printing is unavailable.", WorkspaceOperationOutcome.Unavailable);
 
     public CommandResult<WorkspacePrintReceipt> Print(CharacterWorkspaceId id)
     {
@@ -966,7 +1149,7 @@ public sealed class WorkspaceService : IWorkspaceService
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
         DataExportBundle bundle = codec.BuildExportBundle(envelope);
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
-        WorkspacePrintReceipt receipt = BuildPrintReceipt(id, envelope.RulesetId, bundle, payloadSha256, envelope.Payload);
+        WorkspacePrintReceipt receipt = BuildPrintReceipt(id, codec, envelope, bundle, payloadSha256);
 
         return new CommandResult<WorkspacePrintReceipt>(
             Success: true,
@@ -1033,15 +1216,48 @@ public sealed class WorkspaceService : IWorkspaceService
 
     private static WorkspacePrintReceipt BuildPrintReceipt(
         CharacterWorkspaceId id,
-        string rulesetId,
+        IRulesetWorkspaceCodec codec,
+        WorkspacePayloadEnvelope envelope,
         DataExportBundle bundle,
-        string payloadSha256,
-        string payload)
+        string payloadSha256)
     {
+        string rulesetId = envelope.RulesetId;
+        string payload = envelope.Payload;
         string title = string.IsNullOrWhiteSpace(bundle.Summary.Name)
             ? $"Character {id.Value}"
             : bundle.Summary.Name;
-        string html = BuildPrintHtml(bundle, title);
+        string html = CharacterSheetHtmlFormatter.Format(codec, envelope, bundle, title);
+        return BuildPrintReceiptCore(id, envelope, bundle, payloadSha256, title, html);
+    }
+
+    // Called synchronously by the admitted store print read. Sections come only
+    // from that observation's frozen resolver; no resolver leaves the store.
+    public static WorkspacePrintReceipt BuildCurrentPrintReceipt(CharacterWorkspaceId id,
+        WorkspaceStoredDocument observation, CharacterFileSummary summary, ICharacterSectionQueries sections)
+    {
+        T? Section<T>(string sectionId) where T : class
+        {
+            try { return sections.ParseSection(sectionId, observation) as T; }
+            catch (Exception e) when (e is NotSupportedException or InvalidOperationException
+                or FormatException or ArgumentException or System.Xml.XmlException) { return null; }
+        }
+        var bundle = new DataExportBundle(summary, Section<CharacterProfileSection>("profile"),
+            Section<CharacterProgressSection>("progress"), Section<CharacterAttributesSection>("attributes"),
+            Section<CharacterSkillsSection>("skills"), Section<CharacterInventorySection>("inventory"),
+            Section<CharacterQualitiesSection>("qualities"), Section<CharacterContactsSection>("contacts"),
+            Section<CharacterLifestylesSection>("lifestyles"));
+        var envelope = observation.Document.PayloadEnvelope;
+        string title = string.IsNullOrWhiteSpace(summary.Name) ? $"Character {id.Value}" : summary.Name;
+        string html = CharacterSheetHtmlFormatter.Format(sections, observation, bundle, title);
+        return BuildPrintReceiptCore(id, envelope, bundle,
+            ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload)), title, html);
+    }
+
+    private static WorkspacePrintReceipt BuildPrintReceiptCore(CharacterWorkspaceId id,
+        WorkspacePayloadEnvelope envelope, DataExportBundle bundle, string payloadSha256, string title, string html)
+    {
+        string rulesetId = envelope.RulesetId;
+        string payload = envelope.Payload;
         byte[] bytes = Encoding.UTF8.GetBytes(html);
         string receiptId = BuildReceiptId("print", id.Value, payloadSha256);
 
@@ -1068,73 +1284,6 @@ public sealed class WorkspaceService : IWorkspaceService
                 payload: payload));
     }
 
-    private static string BuildPrintHtml(DataExportBundle bundle, string title)
-    {
-        string encodedTitle = WebUtility.HtmlEncode(title);
-        string alias = WebUtility.HtmlEncode(bundle.Profile?.Alias ?? bundle.Summary.Alias);
-        string metatype = WebUtility.HtmlEncode(bundle.Profile?.Metatype ?? bundle.Summary.Metatype);
-        string buildMethod = WebUtility.HtmlEncode(bundle.Profile?.BuildMethod ?? bundle.Summary.BuildMethod);
-        string playerName = WebUtility.HtmlEncode(bundle.Profile?.PlayerName ?? string.Empty);
-        string concept = WebUtility.HtmlEncode(bundle.Profile?.Concept ?? string.Empty);
-        string karma = bundle.Progress?.Karma.ToString("0.##") ?? bundle.Summary.Karma.ToString("0.##");
-        string nuyen = bundle.Progress?.Nuyen.ToString("0.##") ?? bundle.Summary.Nuyen.ToString("0.##");
-        string streetCred = bundle.Progress?.StreetCred.ToString() ?? "0";
-        string initiative = bundle.Progress?.InitiateGrade.ToString() ?? "0";
-        string attributeCount = bundle.Attributes?.Count.ToString() ?? "0";
-        string skillCount = bundle.Skills?.Count.ToString() ?? "0";
-        string gearCount = bundle.Inventory?.GearCount.ToString() ?? "0";
-        string contactCount = bundle.Contacts?.Count.ToString() ?? "0";
-
-        StringBuilder html = new();
-        html.AppendLine("<!DOCTYPE html>");
-        html.AppendLine("<html lang=\"en\">");
-        html.AppendLine("<head>");
-        html.AppendLine("  <meta charset=\"utf-8\" />");
-        html.AppendLine($"  <title>{encodedTitle}</title>");
-        html.AppendLine("  <style>");
-        html.AppendLine("    body { font-family: 'Segoe UI', sans-serif; margin: 2rem; color: #111827; }");
-        html.AppendLine("    h1, h2 { margin-bottom: 0.5rem; }");
-        html.AppendLine("    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.5rem; }");
-        html.AppendLine("    .card { border: 1px solid #d1d5db; border-radius: 12px; padding: 1rem 1.25rem; margin-bottom: 1rem; }");
-        html.AppendLine("    dt { font-weight: 700; }");
-        html.AppendLine("    dd { margin: 0 0 0.5rem 0; }");
-        html.AppendLine("  </style>");
-        html.AppendLine("</head>");
-        html.AppendLine("<body>");
-        html.AppendLine($"  <h1>{encodedTitle}</h1>");
-        html.AppendLine("  <div class=\"card\">");
-        html.AppendLine("    <h2>Profile</h2>");
-        html.AppendLine("    <dl class=\"grid\">");
-        html.AppendLine($"      <dt>Alias</dt><dd>{alias}</dd>");
-        html.AppendLine($"      <dt>Metatype</dt><dd>{metatype}</dd>");
-        html.AppendLine($"      <dt>Build Method</dt><dd>{buildMethod}</dd>");
-        html.AppendLine($"      <dt>Player</dt><dd>{playerName}</dd>");
-        html.AppendLine($"      <dt>Concept</dt><dd>{concept}</dd>");
-        html.AppendLine("    </dl>");
-        html.AppendLine("  </div>");
-        html.AppendLine("  <div class=\"card\">");
-        html.AppendLine("    <h2>Progress</h2>");
-        html.AppendLine("    <dl class=\"grid\">");
-        html.AppendLine($"      <dt>Karma</dt><dd>{WebUtility.HtmlEncode(karma)}</dd>");
-        html.AppendLine($"      <dt>Nuyen</dt><dd>{WebUtility.HtmlEncode(nuyen)}</dd>");
-        html.AppendLine($"      <dt>Street Cred</dt><dd>{WebUtility.HtmlEncode(streetCred)}</dd>");
-        html.AppendLine($"      <dt>Initiate Grade</dt><dd>{WebUtility.HtmlEncode(initiative)}</dd>");
-        html.AppendLine("    </dl>");
-        html.AppendLine("  </div>");
-        html.AppendLine("  <div class=\"card\">");
-        html.AppendLine("    <h2>Coverage</h2>");
-        html.AppendLine("    <dl class=\"grid\">");
-        html.AppendLine($"      <dt>Attributes</dt><dd>{WebUtility.HtmlEncode(attributeCount)}</dd>");
-        html.AppendLine($"      <dt>Skills</dt><dd>{WebUtility.HtmlEncode(skillCount)}</dd>");
-        html.AppendLine($"      <dt>Gear</dt><dd>{WebUtility.HtmlEncode(gearCount)}</dd>");
-        html.AppendLine($"      <dt>Contacts</dt><dd>{WebUtility.HtmlEncode(contactCount)}</dd>");
-        html.AppendLine("    </dl>");
-        html.AppendLine("  </div>");
-        html.AppendLine("</body>");
-        html.AppendLine("</html>");
-        return html.ToString();
-    }
-
     private static string SanitizeFileName(string value)
     {
         char[] invalidChars = Path.GetInvalidFileNameChars();
@@ -1154,14 +1303,22 @@ public sealed class WorkspaceService : IWorkspaceService
         string rulesetId,
         CharacterFileSummary summary,
         DateTimeOffset importedAtUtc,
-        string payloadSha256)
+        string payloadSha256,
+        bool preservesNativePayload)
     {
         string displayName = string.IsNullOrWhiteSpace(summary.Name) ? id.Value : summary.Name;
-        bool needsReview = document.Format != WorkspaceDocumentFormat.NativeXml;
+        bool missingSettings = rulesetId == "sr5" && document.Format == WorkspaceDocumentFormat.NativeXml
+            && XDocument.Parse(document.Content.TrimStart('\uFEFF')).Root?.Elements("settings").ToArray() is [var selectedSettings]
+            && !Guid.TryParse(selectedSettings.Value, out _);
+        bool needsReview = document.Format != WorkspaceDocumentFormat.NativeXml || missingSettings;
         string receiptId = BuildReceiptId("import", id.Value, payloadSha256);
         string outputKind = document.Format == WorkspaceDocumentFormat.Json
             ? WorkspacePortabilityOutputKinds.PortableDossier
             : WorkspacePortabilityOutputKinds.NativeWorkspaceXml;
+        WorkspacePortabilityNote settingsNote = new(
+            Code: "missing-settings",
+            Severity: WorkspacePortabilityNoteSeverities.Warning,
+            Summary: "This character-only import has no retained standalone settings binding. Import a complete private rule environment from the source installation, including the original selected settings file and its ordered custom data.");
         WorkspacePortabilityNote formatNote = new(
             Code: "format-identity",
             Severity: needsReview
@@ -1192,8 +1349,12 @@ public sealed class WorkspaceService : IWorkspaceService
                 : "Portable import completed as governed dossier truth and is ready for normal use or portable export.",
             ProvenanceSummary: $"Imported workspace {id.Value} from {document.Format} with payload hash {payloadSha256[..12]} on {rulesetId}.",
             PayloadSha256: payloadSha256,
-            NextSafeAction: needsReview
-                ? "Open the Rules and Profile tabs, then export a fresh portable package before you authorize merge or replace elsewhere."
+            NextSafeAction: missingSettings
+                ? settingsNote.Summary
+                : needsReview
+                ? preservesNativePayload
+                    ? "Review the native character and installed sources before authorizing merge or replace; imported data does not confer authority."
+                    : "Open the Rules and Profile tabs, then export a fresh portable package before you authorize merge or replace elsewhere."
                 : "Use the workspace normally or export a portable package when you need a governed cross-surface handoff.",
             SupportedExchangeModes:
             [
@@ -1205,7 +1366,8 @@ public sealed class WorkspaceService : IWorkspaceService
             [
                 formatNote,
                 rulesetNote,
-                provenanceNote
+                provenanceNote,
+                .. (missingSettings ? new[] { settingsNote } : Array.Empty<WorkspacePortabilityNote>())
             ],
             OutputKind: outputKind,
             Lineage:
@@ -1232,13 +1394,15 @@ public sealed class WorkspaceService : IWorkspaceService
                 WarningCodes: needsReview ? ["format-review-required"] : [],
                 BlockingCodes: []),
             Loss: new WorkspacePortabilityLossReceipt(
-                State: needsReview
+                State: needsReview && !preservesNativePayload
                     ? WorkspacePortabilityLossStates.BoundedLoss
                     : WorkspacePortabilityLossStates.None,
-                Summary: needsReview
+                Summary: preservesNativePayload
+                    ? "The canonical native character payload is preserved; auxiliary workspace state and external source files require the separate continuation and source-admission paths."
+                    : needsReview
                     ? "Portable import may omit native-only detail until the governed workspace is re-exported."
                     : "No governed content loss was detected on import.",
-                AffectedSections: needsReview ? ["native-workspace-review"] : []),
+                AffectedSections: needsReview && !preservesNativePayload ? ["native-workspace-review"] : []),
             Provenance: new WorkspacePortabilityProvenanceReceipt(
                 ReceiptId: receiptId,
                 GeneratedAtUtc: importedAtUtc,
@@ -1535,6 +1699,10 @@ public sealed class WorkspaceService : IWorkspaceService
                     Code: "format-identity",
                     Severity: WorkspacePortabilityNoteSeverities.Info,
                     Summary: $"Package format {WorkspacePortabilityFormatIds.PortableDossierV1} stays attached to {normalizedRulesetId} dossier truth."),
+                new WorkspacePortabilityNote(
+                    Code: "native-character-scope",
+                    Severity: WorkspacePortabilityNoteSeverities.Info,
+                    Summary: "The JSON includes the native character payload for codec import. Owner authority, auxiliary ledgers and external source files require separate continuation and source admission; this package does not activate amends or authorize account sync."),
                 new WorkspacePortabilityNote(
                     Code: "section-coverage",
                     Severity: hasWarnings

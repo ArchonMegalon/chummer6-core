@@ -5764,6 +5764,68 @@ public sealed class CharacterCreationBootstrapServiceTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Real_source_activation_preserves_owner_lifetime_and_initial_disk_save(bool expireOwner)
+    {
+        string coreRoot = FindCoreRoot();
+        string stateRoot = Path.Combine(Path.GetTempPath(), "chummer-bootstrap-entry-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new FileWorkspaceStore(stateRoot);
+            var resolver = CreateSourceResolver(coreRoot);
+            var queries = CreateFileQueries();
+            var projector = new CharacterCreationBootstrapActivationProjector(store, queries,
+                new XmlLifeModulesCatalogService(Path.Combine(coreRoot, "Chummer", "data", "lifemodules.xml")),
+                new UnavailableCharacterCreationFoundationApplyAuthority());
+            var service = CreateService(store, resolver, queries, projector);
+            using var owner = new RequestOwnerContextAccessor(new("bootstrap-entry-owner"));
+            var stamp = owner.Capture();
+            var bound = new OwnerBoundCharacterCreationBootstrapService(service, owner);
+            var attempt = bound.CreateActivation(stamp, CanonicalRequest());
+            Assert.AreEqual(CharacterCreationBootstrapOutcomes.Success, attempt.Outcome, string.Join(",", attempt.Blockers));
+            Assert.IsNotNull(attempt.Bundle);
+            Assert.IsNotNull(attempt.Receipt);
+
+            using var foreign = new RequestOwnerContextAccessor(new("bootstrap-entry-foreign"));
+            Assert.IsFalse(new OwnerBoundCharacterCreationBootstrapService(service, foreign)
+                .TryValidateCurrent(foreign.Capture(), attempt.Bundle, out _));
+            using var replacementLifetime = new RequestOwnerContextAccessor(stamp.Owner);
+            Assert.IsFalse(new OwnerBoundCharacterCreationBootstrapService(service, replacementLifetime)
+                .TryValidateCurrent(replacementLifetime.Capture(), attempt.Bundle, out _));
+
+            if (expireOwner) owner.Dispose();
+            Assert.AreEqual(!expireOwner, bound.TryValidateCurrent(stamp, attempt.Bundle, out _));
+            Assert.IsFalse(bound.TryValidateCurrent(stamp, attempt.Bundle, out _),
+                "Expired and consumed activations cannot be reused.");
+
+            var reopened = new FileWorkspaceStore(stateRoot).Get(stamp.Owner, attempt.Receipt.WorkspaceId);
+            Assert.IsTrue(reopened.Success);
+            Assert.IsNotNull(reopened.Value);
+            Assert.AreEqual(attempt.Receipt.ContentRevision, reopened.Value.ContentRevision);
+            Assert.AreEqual(attempt.Receipt.SavedRevision, reopened.Value.SavedRevision);
+            Assert.AreEqual(attempt.Bundle.RecoveryBinding.WorkspaceDocumentDigest,
+                CharacterCreationBootstrapActivationIntegrity.ComputeDocumentDigest(reopened.Value.Document));
+            if (!expireOwner)
+            {
+                Assert.IsTrue(store.SaveCheckpoint(stamp.Owner, attempt.Receipt.WorkspaceId,
+                    attempt.Receipt.ContentRevision).Success);
+                var saved = new FileWorkspaceStore(stateRoot).Get(stamp.Owner, attempt.Receipt.WorkspaceId);
+                Assert.IsTrue(saved.Success);
+                Assert.IsNotNull(saved.Value);
+                Assert.AreEqual(attempt.Receipt.ContentRevision, saved.Value.ContentRevision);
+                Assert.AreEqual(saved.Value.ContentRevision, saved.Value.SavedRevision);
+                Assert.AreEqual(attempt.Bundle.RecoveryBinding.WorkspaceDocumentDigest,
+                    CharacterCreationBootstrapActivationIntegrity.ComputeDocumentDigest(saved.Value.Document));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(stateRoot)) Directory.Delete(stateRoot, recursive: true);
+        }
+    }
+
+    [TestMethod]
     public void Activation_bundle_uses_one_source_context_no_store_read_and_matches_individual_loads()
     {
         string coreRoot = FindCoreRoot();

@@ -25,7 +25,7 @@ public sealed partial class CharacterCreationGearService
     {
         ArgumentNullException.ThrowIfNull(workspace);
 
-        AuthorityContext context = BuildContext(workspace);
+        AuthorityContext context = BuildContext(workspace, originalInventoryRead3475: true);
         var receipts = workspace.Document.AuxiliaryState.CharacterCreationGearReceipts ?? [];
         bool initialResources = context.ResourcesDraft is null && context.PendingDraft is null
             && receipts.Count == 0 && context.Binding.ResourcesDraftRevision == 0
@@ -308,9 +308,12 @@ public sealed partial class CharacterCreationGearService
             || binding.ResourcesDraftRevision != (resources.PendingDraft?.DraftRevision ?? 0)
             || binding.ResourcesDraftDigest != (resources.PendingDraft?.DraftDigest ?? string.Empty)
             || !resources.PurchaseAuthorityExact
+            || !CharacterCreationAugmentationRules.IsValidLedger(binding.WorkspaceId, binding.ContentRevision,
+                resources.AugmentationDraft, resources.AugmentationReceipts)
             || !CharacterCreationResourcesService.TryGetRetainedCompletionLifestyleCost(resources, out decimal lifestyleCost)
             || !CharacterCreationResourcesService.TryGetRetainedCompletionLoadoutCost(resources, out decimal loadoutCost)
-            || resources.KnownPurchaseCost - lifestyleCost - loadoutCost != (state.PendingDraft?.Budget?.BasketCost ?? 0m))
+            || resources.KnownPurchaseCost - lifestyleCost - loadoutCost - (resources.AugmentationDraft?.PurchaseCost ?? 0m)
+                != (state.PendingDraft?.Budget?.BasketCost ?? 0m))
             return false;
 
         if (state.ResourcesDraft is { } savedResources && (savedResources.Budget?.Blockers is null
@@ -340,10 +343,7 @@ public sealed partial class CharacterCreationGearService
             || pending.Budget?.Blockers is null || pending.FinalizationContribution?.SourceAnchorIds is null
             || state.ResourcesDraft is null && pending.CompositePurchase is null
             || !SameCompletionDigest(pending.BaseRawCharacterXmlDigest, binding.RawCharacterXmlDigest)
-            || !SameCompletionDigest(pending.AuthorityDigest, authority.AuthorityDigest)
-            || !SameCompletionDigest(pending.SourceDigest, authority.SourceDigest)
-            || !SameCompletionDigest(pending.RulesDigest, authority.RulesDigest)
-            || !SameCompletionDigest(pending.RuntimeDigest, authority.RuntimeDigest)
+            || !CharacterCreationGearRules.MatchesRetainedCatalog(pending, authority)
             || !TryResolvePendingResourcesTotal(pending, state.ResourcesDraft, resources.Receipts, out decimal historicalTotal))
             return false;
         return PendingMatchesCurrentAuthority(pending, authority, historicalTotal);

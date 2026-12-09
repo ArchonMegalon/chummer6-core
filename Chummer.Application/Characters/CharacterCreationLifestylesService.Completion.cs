@@ -14,7 +14,8 @@ public sealed partial class CharacterCreationLifestylesService
         CharacterCreationLifestylesLoadRequest request) => LoadCompletionInputs(request, false);
 
     internal CharacterCreationLifestyleResult<CharacterCreationLifestylesCompletionInputs> LoadCompletionInputs(
-        CharacterCreationLifestylesLoadRequest request, bool knowledgeModifiers)
+        CharacterCreationLifestylesLoadRequest request, bool knowledgeModifiers,
+        CharacterCreationContactsService.CompletionPreviewReuse? contactsPreviewReuse = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_completionQueries is null)
@@ -84,9 +85,13 @@ public sealed partial class CharacterCreationLifestylesService
             var selected = composite.Selections;
             var current = PreviewCompletion(inputs, magic.Value, selected.AttributeAllocations,
                 selected.MagicSelections, selected.QualityOptionIds, selected.TotalKarmaInvestment,
-                selected.Gear, selected.Lifestyles, selected.StartingLifestyleId);
+                selected.Gear, selected.Lifestyles, selected.StartingLifestyleId, loadout: null,
+                previewReuse: contactsPreviewReuse);
             if (current.Blockers.Count != 0)
                 return new(CharacterCreationLifestyleOutcomes.Blocked, null, current.Blockers);
+            if (current.Value?.Gear.Resources.UpstreamBudget.Qualities is { } upstream)
+                contactsPreviewReuse?.RememberUpstream(inputs.Qualities, selected.AttributeAllocations,
+                    selected.QualityOptionIds, upstream);
         }
         return new(CharacterCreationLifestyleOutcomes.Available, DetachCompletion(inputs), []);
     }
@@ -122,7 +127,8 @@ public sealed partial class CharacterCreationLifestylesService
         CharacterCreationLoadoutCompletionProjection? loadout,
         CancellationToken cancellationToken = default,
         Action<CompleteGraphExecution>? observeCompleteGraph = null,
-        CharacterCreationCompleteAssessment? completeAuthority = null)
+        CharacterCreationCompleteAssessment? completeAuthority = null,
+        CharacterCreationContactsService.CompletionPreviewReuse? previewReuse = null)
     {
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(magicInputs);
@@ -141,11 +147,20 @@ public sealed partial class CharacterCreationLifestylesService
         magicSelections = DetachCompletion(magicSelections);
         qualityOptionIds = qualityOptionIds.ToArray();
         basket = basket.ToArray();
+        string? preparationKey = previewReuse?.CreateLifestyleKey(inputs, magicInputs,
+            attributeAllocations, magicSelections, qualityOptionIds, totalKarmaInvestment);
+        if (previewReuse?.TryTakeLifestyle(preparationKey!, cancellationToken) is { } reused)
+            return reused.Preview(basket, frozen, startingLifestyleId, loadout, cancellationToken,
+                observeCompleteGraph, completeAuthority);
         var prepared = PrepareDetachedCompletionPreview(inputs, magicInputs, attributeAllocations,
             magicSelections, qualityOptionIds, totalKarmaInvestment, cancellationToken);
-        return prepared.Value is { } session
-            ? session.Preview(basket, frozen, startingLifestyleId, loadout, cancellationToken, observeCompleteGraph, completeAuthority)
-            : new(prepared.Outcome, null, prepared.Blockers);
+        if (prepared.Value is not { } session)
+            return new(prepared.Outcome, null, prepared.Blockers);
+        var result = session.Preview(basket, frozen, startingLifestyleId, loadout, cancellationToken,
+            observeCompleteGraph, completeAuthority);
+        if (result is { Outcome: CharacterCreationLifestyleOutcomes.Available, Value: not null, Blockers.Count: 0 })
+            previewReuse?.RememberLifestyle(preparationKey!, session);
+        return result;
     }
 
     // Only private copies admitted for this call enter this preparation boundary.
@@ -211,7 +226,10 @@ public sealed partial class CharacterCreationLifestylesService
                 return Blocked<CharacterCreationLifestylesCompletionProjection>(CharacterCreationLifestyleOutcomes.Blocked,
                     CharacterCreationLoadoutCompletionSchemas.AuthorityUnavailable);
             decimal loadoutCost = loadout?.PurchaseCost ?? inputs.Gear.Resources.LoadoutDraft?.PurchaseCost ?? 0m;
-            if (loadoutCost > gear.Budget.RemainingNuyen)
+            // Gear's basket budget excludes the separately retained augmentation reservation.
+            decimal augmentationCost = inputs.Gear.Resources.AugmentationDraft?.PurchaseCost ?? 0m;
+            decimal lifestyleFunds = gear.Budget.RemainingNuyen - loadoutCost - augmentationCost;
+            if (lifestyleFunds < 0m)
                 return Blocked<CharacterCreationLifestylesCompletionProjection>(CharacterCreationLifestyleOutcomes.Blocked,
                     CharacterCreationResourcesBlockers.InsufficientNuyen);
             IReadOnlyList<string> purchaseAnchors = loadout is null ? gear.SourceAnchorIds : gear.SourceAnchorIds
@@ -223,7 +241,7 @@ public sealed partial class CharacterCreationLifestylesService
             var qualities = gear.Resources.UpstreamBudget.Qualities;
             var pricing = CompleteGraphExecution.Price(new(inputs.Authority, inputs.Qualities.PrerequisiteDraft,
                 magicInputs.SelectedTalent.GrantedQualitySources ?? [], qualities.Qualities.Selections,
-                qualities.ProposalDigest, frozen, startingLifestyleId, gear.Budget.RemainingNuyen - loadoutCost,
+                qualities.ProposalDigest, frozen, startingLifestyleId, lifestyleFunds,
                 purchaseAnchors, gear.Blockers), cancellationToken, observeCompleteGraph, completeAuthority);
             if (pricing.Value is not { } priced)
                 return new(pricing.Outcome, null, pricing.Blockers);
@@ -280,7 +298,7 @@ public sealed partial class CharacterCreationLifestylesService
             return Blocked<SelectedCompletionLifestylesPrice>(CharacterCreationLifestyleOutcomes.Blocked,
                 CharacterCreationLifestylesBlockers.AuthorityUnavailable);
         if (!AreCompletionGrantEffectsSupported(input.Prerequisite, input.TalentQualitySources)
-            || !TryCompletionAuthority(input.Authority, input.QualitySelections,
+            || !TryCompletionAuthority(input.Authority, input.Prerequisite, input.QualitySelections,
                 input.QualityProjectionProvenanceSeed, out var authority))
             return Blocked<SelectedCompletionLifestylesPrice>(CharacterCreationLifestyleOutcomes.Blocked,
                 CharacterCreationLifestylesBlockers.UnsupportedSemantics);
@@ -361,8 +379,8 @@ public sealed partial class CharacterCreationLifestylesService
     }
 
     private static bool TryCompletionAuthority(CharacterCreationLifestylesAuthority original,
-        IReadOnlyList<CharacterCreationQualitySelection> qualitySelections, string qualityProjectionProvenanceSeed,
-        out CharacterCreationLifestylesAuthority effective)
+        CharacterCreationPrerequisiteDraft prerequisite, IReadOnlyList<CharacterCreationQualitySelection> qualitySelections,
+        string qualityProjectionProvenanceSeed, out CharacterCreationLifestylesAuthority effective)
     {
         effective = CharacterCreationLifestylesAuthority.Unavailable;
         if (!CharacterCreationLifestyleImprovementRules.IsValidPurchasedQualityCosts(original.PurchasedQualityCosts)
@@ -377,6 +395,25 @@ public sealed partial class CharacterCreationLifestylesService
             if (effect.ImprovedName.Length != 0 || effect.Value is < 1m or > 4m
                 || effect.Value != decimal.Truncate(effect.Value) || level != 0) return false;
             level = (int)effect.Value;
+        }
+        // C2 gen3: bind the admitted source-backed pending heritage lifestyle
+        // surcharge into the effective MetatypeCostPercent exactly once, before
+        // materialization (Standard Low Lifestyle quotes 2400, not 2000).
+        // Provenance/digest strings mirror the resolver's racial fold exactly
+        // (resolver lines 6114-6125); the Karma path adds the same way.
+        // Refuse a nonzero incoming percent so historical replay cannot
+        // double-bind the same source-backed bonus.
+        decimal heritagePercent = 0m;
+        var heritage = prerequisite?.HeritageSelection;
+        if (heritage?.BaseBonuses is { } baseBonuses && baseBonuses.LifestyleCostPercent != 0)
+        {
+            if (original.MetatypeCostPercent != 0m
+                || baseBonuses.LifestyleCostPercent is < 0 or > 100)
+            {
+                effective = CharacterCreationLifestylesAuthority.Unavailable;
+                return false;
+            }
+            heritagePercent = baseBonuses.LifestyleCostPercent;
         }
         var candidate = original with
         {
@@ -408,6 +445,23 @@ public sealed partial class CharacterCreationLifestylesService
                     ? "unconditional-source-occurrences-min-minus100-standard-only-basic-after-racial-before-outings-v3"
                     : "unconditional-source-occurrences-min-minus100-after-racial-before-outings-v2"
             }) };
+        if (heritagePercent != 0m)
+        {
+            candidate = candidate with
+            {
+                MetatypeCostPercent = checked(original.MetatypeCostPercent + heritagePercent),
+                GmPolicyDigest = CharacterCreationSkillsDigest.Compute(new
+                {
+                    PreviousPolicyDigest = candidate.GmPolicyDigest,
+                    MetatypeCostPercent = heritagePercent
+                }),
+                RuntimeDigest = CharacterCreationSkillsDigest.Compute(new
+                {
+                    PreviousRuntimeDigest = original.RuntimeDigest,
+                    MetatypeCostLayer = "unconditional-global-racial-after-split-before-outings-v1"
+                })
+            };
+        }
         effective = candidate with { AuthorityDigest = CharacterCreationLifestylesRules.ComputeAuthorityDigest(candidate) };
         return CharacterCreationLifestylesRules.IsValidAuthority(effective);
     }
@@ -430,5 +484,5 @@ public sealed partial class CharacterCreationLifestylesService
         => CharacterCreationGearRules.DigestsEqual(left, right);
 
     private static T DetachCompletion<T>(T value)
-        => JsonSerializer.Deserialize<T>(JsonSerializer.SerializeToUtf8Bytes(value))!;
+        => Chummer.Contracts.Workspaces.WorkspaceDocumentAuxiliaryStateJsonConverter.DetachCreationCompletion(value);
 }

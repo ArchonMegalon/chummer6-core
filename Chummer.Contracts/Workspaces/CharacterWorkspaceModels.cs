@@ -212,7 +212,14 @@ public sealed record WorkspaceDocumentSnapshot(
     WorkspaceDocument Document,
     DateTimeOffset LastUpdatedUtc,
     long ContentRevision,
-    long SavedRevision);
+    long SavedRevision)
+{
+    // In-process display observation only. Issued by the current-rule reader
+    // after admitting the complete record and its retained sources. Never a
+    // saved-status summary, serialized credential, or mutation authority.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CurrentDisplayRecordFingerprint { get; init; }
+}
 
 public sealed record WorkspaceRevisionReceipt(
     CharacterWorkspaceId Id,

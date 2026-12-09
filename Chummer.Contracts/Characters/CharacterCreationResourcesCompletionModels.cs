@@ -25,6 +25,10 @@ public sealed record CharacterCreationResourcesCompletionInputs(
     decimal KnownPurchaseCost,
     string SnapshotDigest)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationAugmentationDraft? AugmentationDraft { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationAugmentationReceipt>? AugmentationReceipts { get; init; }
     public CharacterCreationLifestylesDraft? LifestylesDraft { get; init; }
     public IReadOnlyList<CharacterCreationLifestyleReceiptLedgerEntry> LifestyleReceipts { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

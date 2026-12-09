@@ -20,6 +20,15 @@ public sealed class WorkspacePrivateRuleSourceClosureLegacyFormatException : Inv
         : base("Local v1 rule inputs cannot be privately transferred; retained local history is unchanged.") { }
 }
 
+/// <summary>Explicit private current-environment blockers; contains no source bytes or paths.</summary>
+public sealed class WorkspaceCurrentRuleEnvironmentUnavailableException : InvalidOperationException
+{
+    public IReadOnlyList<string> Blockers { get; }
+    internal WorkspaceCurrentRuleEnvironmentUnavailableException(IReadOnlyList<string> blockers)
+        : base("The retained current rule environment is unavailable.")
+        => Blockers = Array.AsReadOnly(blockers.ToArray());
+}
+
 /// <summary>
 /// Core-owned private wire carrier. Import verifies content consistency only.
 /// The host must separately authenticate selection ownership, source-specific
@@ -43,6 +52,26 @@ public sealed class WorkspacePrivateRuleSourceClosure
     /// <summary>Private authenticated transport/storage only. Never a provider prompt or diagnostic.</summary>
     public byte[] ExportPrivateBytes() => _bytes.ToArray();
 
+    /// <summary>Detached candidate from these exact original bytes; not restore permission.</summary>
+    public WorkspaceContinuationExport ExportContinuation()
+    {
+        var decoded = Decode(_bytes, _bytes.Length);
+        return new(decoded.Snapshot, decoded.Binding.ContinuationDigest);
+    }
+
+    /// <summary>Detached private observation. V1 has no current-environment assertion.</summary>
+    public WorkspaceCurrentRuleEnvironmentBinding? InspectCurrentEnvironment()
+        => Decode(_bytes, _bytes.Length).CurrentEnvironment;
+
+    // One decode supplies both detached observations for this bridge export.
+    // No admission or lease is reused; no decoded graph is cached on the carrier.
+    internal (WorkspaceContinuationExport Continuation, WorkspaceCurrentRuleEnvironmentBinding? Environment)
+        InspectForExport(CancellationToken cancellationToken)
+    {
+        var decoded = Decode(_bytes, _bytes.Length, cancellationToken);
+        return (new(decoded.Snapshot, decoded.Binding.ContinuationDigest), decoded.CurrentEnvironment);
+    }
+
     public static WorkspacePrivateRuleSourceClosure Import(ReadOnlyMemory<byte> bytes,
         WorkspacePrivateRuleSourceClosureBinding expected, int maximumBytes, ICharacterFileQueries queries,
         CancellationToken cancellationToken = default)
@@ -55,7 +84,7 @@ public sealed class WorkspacePrivateRuleSourceClosure
             byte[] detached = bytes.ToArray();
             var decoded = Decode(detached, maximumBytes, cancellationToken);
             if (decoded.Binding != expected) throw Rejected();
-            using var recovery = new ObservationRecovery(decoded.Captures, decoded.Campaigns,
+            using var recovery = new ObservationRecovery(decoded,
                 queries ?? throw Rejected());
             if (!WorkspacePrivateRuleSourceClosureCompletion.ValidateHistoryObservation(decoded.Snapshot, recovery))
                 throw Rejected();
@@ -78,12 +107,15 @@ public sealed class WorkspacePrivateRuleSourceClosure
             WorkspacePrivateRuleSourceClosureBinding, TResult> evaluate,
         CancellationToken cancellationToken = default, bool sourcebookSelection = false)
     {
+        // This legacy API accepts an ambient resolver. Never silently substitute it
+        // for a V2 manifest's exact retained current environment.
+        if (Binding.Schema != WorkspacePrivateRuleSourceClosureBinding.SchemaV1) throw Rejected();
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
             var decoded = Decode(_bytes, _bytes.Length, cancellationToken);
             if (decoded.Binding != Binding) throw Rejected();
-            using var recovery = new ObservationRecovery(decoded.Captures, decoded.Campaigns, queries);
+            using var recovery = new ObservationRecovery(decoded, queries);
             return WorkspacePrivateRuleSourceClosureCompletion.Evaluate(owners, expectedOwner, currentSources,
                 queries, lifeModules, decoded.Continuation, Math.Min(_bytes.Length,
                     WorkspacePrivateRuleSourceClosureBinding.MaximumContinuationBytes),
@@ -92,11 +124,121 @@ public sealed class WorkspacePrivateRuleSourceClosure
         catch (Exception error) when (IsFailure(error)) { throw Rejected(); }
     }
 
+    /// <summary>
+    /// Observes Finish inputs from an exact V2 frozen archive, without restoring a
+    /// workspace or consulting installation rules. The caller retains linked
+    /// snapshot/custody authority; Core admits owner, history and frozen sources.
+    /// </summary>
+    public static TResult EvaluateFrozenCompletionInputs<TResult>(ReadOnlyMemory<byte> archive,
+        WorkspacePrivateRuleSourceClosureBinding binding, IOwnerContextAccessor owners,
+        OwnerContextStamp expectedOwner, ICharacterFileQueries queries, ILifeModulesCatalogService lifeModules,
+        string executionSchema,
+        Func<WorkspaceContinuationCompletionResult, CharacterCreationRuleSourceExecutionContext?,
+            WorkspacePrivateRuleSourceClosureBinding, TResult> evaluate,
+        CancellationToken cancellationToken = default, bool sourcebookSelection = false)
+    {
+        if (binding.Schema != WorkspacePrivateRuleSourceClosureBinding.SchemaV2
+            || binding.OwnerId != expectedOwner.Owner.NormalizedValue
+            || archive.IsEmpty || archive.Length > WorkspacePrivateRuleSourceClosureBinding.MaximumBytes
+            || !OwnerContextAdmission.TryAcquire(owners, expectedOwner, out var lease)) throw Rejected();
+        // Preflight without retaining a lease across Core's own non-reentrant
+        // admission. Evaluate reacquires the exact stamp after archive decoding.
+        using (lease) { }
+        {
+            byte[] bytes = archive.ToArray();
+            try
+            {
+                var decoded = DecodeForRestore(bytes, binding, queries, cancellationToken);
+                if (decoded.CurrentEnvironment is not { } environment
+                    || !decoded.Captures.TryGetValue(environment.CaptureDigest, out var capture)) throw Rejected();
+                using var recovery = new ObservationRecovery(decoded, queries);
+                if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(decoded.Snapshot, capture,
+                    environment, queries, cancellationToken, out var admitted, out _, null,
+                    recovery: recovery) || admitted is null) throw Rejected();
+                string? blocker = null;
+                using var sourcebooks = sourcebookSelection
+                    ? FileSystemCharacterSourceDataResolver.BeginFrozenSourcebookExecution11202(capture,
+                        environment.ExecutionProfile, environment.ExecutionProfileFingerprint, executionSchema, out blocker)
+                    : null;
+                if (blocker is not null)
+                    throw new WorkspaceCurrentRuleEnvironmentUnavailableException([blocker]);
+                // Preserve the frozen interpretation and all source diagnostics.
+                // Missing Finish dependencies or unsupported execution must refuse;
+                // never rewrite the archive or borrow installation source files.
+                TResult result = WorkspacePrivateRuleSourceClosureCompletion.Evaluate(owners, expectedOwner,
+                    capture.CreateReplayResolver(), queries, lifeModules, decoded.Continuation,
+                    WorkspacePrivateRuleSourceClosureBinding.MaximumContinuationBytes, binding, recovery,
+                    executionSchema, (fresh, sources, observedBinding) =>
+                    {
+                        var evaluated = evaluate(fresh, sources, observedBinding);
+                        admitted.Revalidate(cancellationToken);
+                        return evaluated;
+                    }, cancellationToken, sourcebookSelection);
+                return result;
+            }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+        }
+    }
+
+    internal static Decoded DecodeForRestore(byte[] detachedBytes, WorkspacePrivateRuleSourceClosureBinding expected,
+        ICharacterFileQueries queries, CancellationToken cancellationToken)
+    {
+        var decoded = Decode(detachedBytes, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, cancellationToken);
+        using var recovery = new ObservationRecovery(decoded, queries);
+        if (decoded.Binding != expected
+            || !WorkspacePrivateRuleSourceClosureCompletion.ValidateHistoryObservation(decoded.Snapshot, recovery))
+            throw Rejected();
+        cancellationToken.ThrowIfCancellationRequested();
+        return decoded;
+    }
+
     internal static WorkspacePrivateRuleSourceClosure Create(WorkspaceContinuationSnapshot snapshot,
         IReadOnlyList<byte[]> archives, IReadOnlyList<CharacterCreationCommittedCampaign> campaigns, int maximumBytes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WorkspaceCurrentRuleEnvironmentBinding? currentEnvironment = null,
+        WorkspaceAuthenticatedHistory? authenticatedHistory = null)
+        => PrepareForExport(snapshot, archives, campaigns, maximumBytes, cancellationToken,
+            currentEnvironment, authenticatedHistory).Closure;
+
+    // The detached observations come from the same complete canonical decode as
+    // the closure binding. They travel only with this export, after the store's
+    // final owner/record/source fences; nothing is cached on the carrier.
+    internal sealed record PreparedExport(WorkspacePrivateRuleSourceClosure Closure,
+        WorkspaceContinuationExport Continuation, WorkspaceCurrentRuleEnvironmentBinding? Environment)
+    {
+        public override string ToString() => nameof(PreparedExport);
+    }
+
+    internal static PreparedExport PrepareForExport(WorkspaceContinuationSnapshot snapshot,
+        IReadOnlyList<byte[]> archives, IReadOnlyList<CharacterCreationCommittedCampaign> campaigns, int maximumBytes,
+        CancellationToken cancellationToken, WorkspaceCurrentRuleEnvironmentBinding? currentEnvironment = null,
+        WorkspaceAuthenticatedHistory? authenticatedHistory = null,
+        IReadOnlyDictionary<string, CharacterCreationRuleSourceCapture>? restoredExportCaptures = null,
+        FileSystemCharacterSourceDataResolver.PortableCaptureValidation.ExportCapture? factoryExportCapture = null)
+        => PrepareOwned(snapshot, archives, campaigns, maximumBytes, cancellationToken, currentEnvironment,
+            authenticatedHistory, restoredExportCaptures, out _, factoryExportCapture);
+
+    // In-process enrollment keeps the factory's validated decoded object. This
+    // does not grant execution; the real store separately admits its own context.
+    internal static Decoded PrepareForNativeEnrollment(WorkspaceContinuationSnapshot snapshot,
+        CharacterCreationRuleSourceCapture capture, WorkspaceCurrentRuleEnvironmentBinding environment,
+        WorkspaceAuthenticatedHistory? authenticatedHistory)
+    {
+        _ = PrepareOwned(snapshot, [capture.ExportPrivateInputs()], [],
+            WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, default, environment, authenticatedHistory,
+            new Dictionary<string, CharacterCreationRuleSourceCapture>(StringComparer.Ordinal)
+                { [capture.IntegrityDigest] = capture }, out var decoded);
+        return decoded;
+    }
+
+    private static PreparedExport PrepareOwned(WorkspaceContinuationSnapshot snapshot,
+        IReadOnlyList<byte[]> archives, IReadOnlyList<CharacterCreationCommittedCampaign> campaigns, int maximumBytes,
+        CancellationToken cancellationToken, WorkspaceCurrentRuleEnvironmentBinding? currentEnvironment,
+        WorkspaceAuthenticatedHistory? authenticatedHistory,
+        IReadOnlyDictionary<string, CharacterCreationRuleSourceCapture>? restoredExportCaptures, out Decoded decoded,
+        FileSystemCharacterSourceDataResolver.PortableCaptureValidation.ExportCapture? factoryExportCapture = null)
     {
         CheckBound(maximumBytes);
+        cancellationToken.ThrowIfCancellationRequested();
         if (archives.Count > WorkspacePrivateRuleSourceClosureBinding.MaximumArchives
             || campaigns.Count > WorkspacePrivateRuleSourceClosureBinding.MaximumCampaigns) throw Rejected();
         byte[] continuation = WorkspaceContinuationCodec.Encode(new(snapshot, WorkspaceContinuationSnapshotDigest.Compute(snapshot)),
@@ -105,35 +247,66 @@ public sealed class WorkspacePrivateRuleSourceClosure
             .OrderBy(row => row.Digest, StringComparer.Ordinal).ToArray();
         byte[] campaignBytes = JsonSerializer.SerializeToUtf8Bytes(
             campaigns.OrderBy(c => c.ReceiptDigest, StringComparer.Ordinal).ToArray(), CampaignOptions);
+        string schema = currentEnvironment is null ? WorkspacePrivateRuleSourceClosureBinding.SchemaV1
+            : WorkspacePrivateRuleSourceClosureBinding.SchemaV2;
+        byte[]? environmentBytes = currentEnvironment is null ? null
+            : JsonSerializer.SerializeToUtf8Bytes(currentEnvironment, CampaignOptions);
+        // Optional versioned private history extension. Old V1/V2 bytes remain readable
+        // and carry no authenticated outcome. Keys and enrollment never enter this block.
+        byte[]? historyBytes = authenticatedHistory is null ? null : JsonSerializer.SerializeToUtf8Bytes(authenticatedHistory, CampaignOptions);
+        if (historyBytes is not null && (currentEnvironment is null || historyBytes.Length > WorkspaceAuthenticatedHistory.MaximumBytes)) throw Rejected();
         // Exact lengths are checked before the combined buffer is allocated.
-        long length = 4L + Utf8.GetByteCount(WorkspacePrivateRuleSourceClosureBinding.SchemaV1)
+        long length = 4L + Utf8.GetByteCount(schema)
             + 4L + continuation.Length + 4L + 4L + campaignBytes.Length;
+        if (environmentBytes is not null) length = checked(length + 4L + environmentBytes.Length);
+        if (historyBytes is not null) length = checked(length + 4L + historyBytes.Length);
         foreach (var row in ordered) length = checked(length + 4L + Utf8.GetByteCount(row.Digest) + 4L + row.Bytes.Length);
-        if (length > maximumBytes || campaignBytes.Length > MaximumCampaignBytes) throw Rejected();
-        using var stream = new MemoryStream(checked((int)length));
-        using (var writer = new BinaryWriter(stream, Utf8, leaveOpen: true))
+        if (length > maximumBytes || campaignBytes.Length > MaximumCampaignBytes
+            || environmentBytes?.Length > MaximumEnvironmentBytes) throw Rejected();
+        cancellationToken.ThrowIfCancellationRequested();
+        // The exact frame length is already bounded. Write into the owned final
+        // buffer instead of retaining a second complete MemoryStream backing array.
+        byte[] result = new byte[checked((int)length)];
+        try
         {
-            WriteBlock(writer, Utf8.GetBytes(WorkspacePrivateRuleSourceClosureBinding.SchemaV1));
-            WriteBlock(writer, continuation);
-            writer.Write(ordered.Length);
-            foreach (var row in ordered) { WriteBlock(writer, Utf8.GetBytes(row.Digest)); WriteBlock(writer, row.Bytes); }
-            WriteBlock(writer, campaignBytes);
+            using var stream = new MemoryStream(result, writable: true);
+            using (var writer = new BinaryWriter(stream, Utf8, leaveOpen: true))
+            {
+                WriteBlock(writer, Utf8.GetBytes(schema), cancellationToken);
+                WriteBlock(writer, continuation, cancellationToken);
+                writer.Write(ordered.Length);
+                foreach (var row in ordered)
+                {
+                    WriteBlock(writer, Utf8.GetBytes(row.Digest), cancellationToken);
+                    WriteBlock(writer, row.Bytes, cancellationToken);
+                }
+                WriteBlock(writer, campaignBytes, cancellationToken);
+                if (environmentBytes is not null) WriteBlock(writer, environmentBytes, cancellationToken);
+                if (historyBytes is not null) WriteBlock(writer, historyBytes, cancellationToken);
+            }
+            if (stream.Position != result.Length) throw Rejected();
+            decoded = Decode(result, maximumBytes, cancellationToken, restoredExportCaptures, factoryExportCapture);
+            return new(new(result, decoded.Binding),
+                new(decoded.Snapshot, decoded.Binding.ContinuationDigest), decoded.CurrentEnvironment);
         }
-        byte[] result = stream.ToArray();
-        var decoded = Decode(result, maximumBytes, cancellationToken);
-        return new(result, decoded.Binding);
+        catch { CryptographicOperations.ZeroMemory(result); throw; }
     }
 
     private const int MaximumCampaignBytes = 1024 * 1024;
+    private const int MaximumEnvironmentBytes = 8 * 1024 * 1024;
 
-    private static Decoded Decode(byte[] bytes, int maximumBytes, CancellationToken cancellationToken = default)
+    private static Decoded Decode(byte[] bytes, int maximumBytes, CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, CharacterCreationRuleSourceCapture>? restoredExportCaptures = null,
+        FileSystemCharacterSourceDataResolver.PortableCaptureValidation.ExportCapture? factoryExportCapture = null)
     {
         CheckBound(maximumBytes);
         cancellationToken.ThrowIfCancellationRequested();
         if (bytes.Length == 0 || bytes.Length > maximumBytes) throw Rejected();
         using var stream = new MemoryStream(bytes, writable: false);
         using var reader = new BinaryReader(stream, Utf8);
-        if (Utf8.GetString(ReadBlock(reader, 128)) != WorkspacePrivateRuleSourceClosureBinding.SchemaV1) throw Rejected();
+        string schema = Utf8.GetString(ReadBlock(reader, 128));
+        if (schema is not (WorkspacePrivateRuleSourceClosureBinding.SchemaV1
+            or WorkspacePrivateRuleSourceClosureBinding.SchemaV2)) throw Rejected();
         byte[] continuation = ReadBlock(reader, WorkspacePrivateRuleSourceClosureBinding.MaximumContinuationBytes);
         if (!WorkspaceContinuationCodec.TryDecodeCandidate(continuation, continuation.Length, out var candidate)) throw Rejected();
         // Canonical encoding excludes duplicate properties and alternate wire identities.
@@ -151,16 +324,59 @@ public sealed class WorkspacePrivateRuleSourceClosure
             string digest = Utf8.GetString(ReadBlock(reader, 71));
             if (previous is not null && StringComparer.Ordinal.Compare(previous, digest) >= 0) throw Rejected();
             previous = digest;
-            byte[] archive = ReadBlock(reader, RetainedCharacterRuleSourceInputs.MaximumArchiveBytes);
+            // This export owns the complete frame until Decode returns. Borrow
+            // its bounded archive slice for comparison/restoration; neither span
+            // consumer can retain it. Public imports keep their detached reads.
+            ReadOnlySpan<byte> archive = restoredExportCaptures is null
+                ? ReadBlock(reader, RetainedCharacterRuleSourceInputs.MaximumArchiveBytes)
+                : ReadOwnedBlock(reader, bytes, RetainedCharacterRuleSourceInputs.MaximumArchiveBytes);
             archiveBytes = checked(archiveBytes + archive.Length);
-            var inputs = FileSystemCharacterSourceDataResolver.ImportCaptureInputs(archive, digest);
+            CharacterCreationRuleSourceCapture? capture = null;
+            bool portable = false;
+            bool restored = restoredExportCaptures is not null
+                && restoredExportCaptures.TryGetValue(digest, out var previouslyRestored)
+                && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
+                    previouslyRestored, archive, digest, cancellationToken, out capture);
+            if (!restored && factoryExportCapture is not null)
+                restored = factoryExportCapture.TryReuse(archive, digest, cancellationToken, out capture);
+            if (restored) portable = true;
+            else restored = FileSystemCharacterSourceDataResolver.TryRestorePortableRuleSourceCapture(
+                archive, digest, cancellationToken, out capture, out portable);
             // Deliberate old-format refusal. No path stripping or receipt rewriting on import.
-            if (!inputs.IsPortable) throw new WorkspacePrivateRuleSourceClosureLegacyFormatException();
-            if (!FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(archive, digest, out var capture)
-                || capture is null || capture.IntegrityDigest != digest || !captures.TryAdd(digest, capture)) throw Rejected();
+            if (!portable) throw new WorkspacePrivateRuleSourceClosureLegacyFormatException();
+            if (!restored || capture is null || capture.IntegrityDigest != digest
+                || !captures.TryAdd(digest, capture)) throw Rejected();
         }
         byte[] campaignBytes = ReadBlock(reader, MaximumCampaignBytes);
         ValidatePrivateText(campaignBytes, WorkspacePrivateRuleSourceClosureBinding.MaximumCampaigns);
+        WorkspaceCurrentRuleEnvironmentBinding? environment = null;
+        byte[]? environmentBytes = null;
+        if (schema == WorkspacePrivateRuleSourceClosureBinding.SchemaV2)
+        {
+            environmentBytes = ReadBlock(reader, MaximumEnvironmentBytes);
+            ValidatePrivateText(environmentBytes);
+            environment = JsonSerializer.Deserialize<WorkspaceCurrentRuleEnvironmentBinding>(environmentBytes, CampaignOptions)
+                ?? throw Rejected();
+            if (!captures.TryGetValue(environment.CaptureDigest, out var current)) throw Rejected();
+            // Interpretation identifiers remain untrusted observations until independent
+            // canonical admission matches them. Never rewrite them to the receiver's version.
+            var canonical = DescribeCurrentEnvironment(candidate.Snapshot, current,
+                environment.ExecutionProfile, environment.ExecutionProfileFingerprint, environment.AdmissionDiagnostics);
+            // Regenerate the entire ordered inventory from original retained inputs.
+            // Mutable DTO equality or a caller-supplied digest is insufficient.
+            if (!JsonSerializer.SerializeToUtf8Bytes(canonical, CampaignOptions).AsSpan().SequenceEqual(environmentBytes))
+                throw Rejected();
+        }
+        WorkspaceAuthenticatedHistory? authenticatedHistory = null;
+        if (environment is not null && stream.Position < stream.Length)
+        {
+            byte[] historyBytes = ReadBlock(reader, WorkspaceAuthenticatedHistory.MaximumBytes);
+            authenticatedHistory = JsonSerializer.Deserialize<WorkspaceAuthenticatedHistory>(historyBytes, CampaignOptions);
+            if (authenticatedHistory?.Transitions is not { Length: > 0 } transitions
+                || transitions.Length > WorkspaceAuthenticatedHistory.MaximumTransitions
+                || transitions.Any(row => row?.Observation is null || row.Observation.Version != 1)
+                || !JsonSerializer.SerializeToUtf8Bytes(authenticatedHistory, CampaignOptions).AsSpan().SequenceEqual(historyBytes)) throw Rejected();
+        }
         if (stream.Position != stream.Length) throw Rejected();
         var campaigns = JsonSerializer.Deserialize<CharacterCreationCommittedCampaign[]>(campaignBytes, CampaignOptions);
         if (campaigns is null || campaigns.Length > WorkspacePrivateRuleSourceClosureBinding.MaximumCampaigns
@@ -169,16 +385,62 @@ public sealed class WorkspacePrivateRuleSourceClosure
                 campaigns.Select(c => c.ReceiptDigest).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), StringComparer.Ordinal)
             || !JsonSerializer.SerializeToUtf8Bytes(campaigns, CampaignOptions).AsSpan().SequenceEqual(campaignBytes))
             throw Rejected();
-        FileWorkspaceStore.ValidatePrivateClosureBindings(candidate.Snapshot, captures.Keys, campaigns);
+        FileWorkspaceStore.ValidatePrivateClosureBindings(candidate.Snapshot, captures.Keys, campaigns, environment?.CaptureDigest);
         var workspace = candidate.Snapshot.Workspace;
-        var binding = new WorkspacePrivateRuleSourceClosureBinding(WorkspacePrivateRuleSourceClosureBinding.SchemaV1,
+        var binding = new WorkspacePrivateRuleSourceClosureBinding(schema,
             candidate.Snapshot.OwnerId, workspace.Id, workspace.ContentRevision, workspace.SavedRevision,
-            candidate.SnapshotDigest, RetainedCharacterRuleSourceInputs.Digest(bytes), count, archiveBytes, campaigns.Length);
-        return new(candidate.Snapshot, continuation, captures, campaigns, binding);
+            candidate.SnapshotDigest, RetainedCharacterRuleSourceInputs.Digest(bytes), count, archiveBytes, campaigns.Length)
+        {
+            CurrentEnvironmentDigest = environmentBytes is null ? null : RetainedCharacterRuleSourceInputs.Digest(environmentBytes)
+        };
+        return new(candidate.Snapshot, continuation, captures, campaigns, binding, environment, authenticatedHistory);
     }
 
-    private sealed record Decoded(WorkspaceContinuationSnapshot Snapshot, byte[] Continuation, Dictionary<string, CharacterCreationRuleSourceCapture> Captures,
-        CharacterCreationCommittedCampaign[] Campaigns, WorkspacePrivateRuleSourceClosureBinding Binding);
+    internal sealed record Decoded(WorkspaceContinuationSnapshot Snapshot, byte[] Continuation, Dictionary<string, CharacterCreationRuleSourceCapture> Captures,
+        CharacterCreationCommittedCampaign[] Campaigns, WorkspacePrivateRuleSourceClosureBinding Binding,
+        WorkspaceCurrentRuleEnvironmentBinding? CurrentEnvironment, WorkspaceAuthenticatedHistory? AuthenticatedHistory = null);
+
+    internal static WorkspaceCurrentRuleEnvironmentBinding DescribeCurrentEnvironment(
+        WorkspaceContinuationSnapshot snapshot, CharacterCreationRuleSourceCapture capture,
+        string? executionProfile = null, string? executionProfileFingerprint = null,
+        IReadOnlyList<string>? admissionDiagnostics = null)
+    {
+        var workspace = snapshot.Workspace;
+        var inputs = FileSystemCharacterSourceDataResolver.DescribeCaptureInputs(capture);
+        if (!inputs.IsPortable || !capture.MatchesOriginalCharacter(workspace.Document.Content)
+            || inputs.CharacterXml != workspace.Document.Content
+            || !Chummer5aLegacyImportCompatibility.TryGetInterpretation(capture.CompatibilityProfile,
+                out var resolverSemantics, out var definitionFingerprint)
+            || string.IsNullOrWhiteSpace(capture.RequiredPackageSetDigest)
+            || string.IsNullOrWhiteSpace(inputs.ProfileId)
+            || capture.RequiredAssets.Count == 0
+            || (executionProfile is null) != (executionProfileFingerprint is null)
+            || executionProfile is not null && (string.IsNullOrWhiteSpace(executionProfile)
+                || string.IsNullOrWhiteSpace(executionProfileFingerprint))) throw Rejected();
+        Chummer.Contracts.Characters.CharacterRetainedSettingsFile? settingsFile = null;
+        if (Chummer.Contracts.Characters.CharacterRetainedSettingsFile.IsFileSelector(inputs.ProfileId))
+        {
+            var source = capture.CreateReplayResolver().TryCreateContext(workspace.Document.Content);
+            if (source is null || !source.TryResolveCreationSourceProfile(out var profile)
+                || profile.RetainedSettingsFile is not { } retainedFile
+                || !retainedFile.IsSelectedBy(inputs.ProfileId)) throw Rejected();
+            settingsFile = retainedFile;
+        }
+        return new(WorkspaceCurrentRuleEnvironmentBinding.SchemaV1, snapshot.OwnerId, workspace.Id,
+            workspace.ContentRevision, workspace.SavedRevision,
+            RetainedCharacterRuleSourceInputs.Digest(Utf8.GetBytes(workspace.Document.Content)),
+            capture.IntegrityDigest, capture.EffectivePolicyDigest, inputs.ProfileId,
+            capture.CompatibilityProfile!, resolverSemantics,
+            Chummer5aLegacyImportCompatibility.SourceOrderV1, capture.RequiredPackageSetDigest,
+            capture.RequiredRulePacks.ToArray(), capture.RequiredAssets.ToArray(), capture.OrderedCustomSources.ToArray())
+        {
+            CompatibilityDefinitionFingerprint = definitionFingerprint,
+            ExecutionProfile = executionProfile,
+            ExecutionProfileFingerprint = executionProfileFingerprint,
+            AdmissionDiagnostics = admissionDiagnostics?.ToArray() ?? [],
+            RetainedSettingsFile = settingsFile
+        };
+    }
 
     private static void ValidatePrivateText(byte[] json, int? maximumArrayEntries = null, object? model = null)
     {
@@ -226,8 +488,7 @@ public sealed class WorkspacePrivateRuleSourceClosure
         }
     }
 
-    private sealed class ObservationRecovery(Dictionary<string, CharacterCreationRuleSourceCapture> captures,
-        CharacterCreationCommittedCampaign[] campaigns, ICharacterFileQueries queries)
+    internal sealed class ObservationRecovery(Decoded decoded, ICharacterFileQueries queries)
         : ICharacterCreationRuleSourceRecovery, IDisposable
     {
         private bool _active = true;
@@ -235,15 +496,18 @@ public sealed class WorkspacePrivateRuleSourceClosure
         public bool TryRecoverRuleSources(string digest, out CharacterCreationRuleSourceExecutionContext? execution)
         {
             execution = null;
-            if (!_active || !captures.TryGetValue(digest, out var capture)) return false;
-            execution = new(capture, queries);
+            if (!_active || !decoded.Captures.TryGetValue(digest, out var capture)) return false;
+            // Recover the historical owner from these same decoded bytes. This
+            // observation grants no owner lease or publication authority; full
+            // history replay and the live restore fences remain required.
+            execution = new(capture, queries, decoded.Snapshot.OwnerId);
             return true;
         }
         public bool TryRecoverCampaignAuthority(CharacterCreationCampaignBinding binding, string receiptDigest,
             out CharacterCreationCampaignExecutionContext? execution)
         {
             execution = null;
-            var committed = campaigns.SingleOrDefault(c => c.ReceiptDigest == receiptDigest);
+            var committed = decoded.Campaigns.SingleOrDefault(c => c.ReceiptDigest == receiptDigest);
             return _active && committed is not null && CharacterCreationCampaignRecovery.FromCommitted(committed, this)
                 .TryRecoverCampaignAuthority(binding, receiptDigest, out execution);
         }
@@ -267,7 +531,26 @@ public sealed class WorkspacePrivateRuleSourceClosure
         byte[] result = reader.ReadBytes(count);
         return result.Length == count ? result : throw Rejected();
     }
-    private static void WriteBlock(BinaryWriter writer, byte[] bytes) { writer.Write(bytes.Length); writer.Write(bytes); }
+    private static ReadOnlySpan<byte> ReadOwnedBlock(BinaryReader reader, byte[] ownedBytes, int maximum)
+    {
+        int count = ReadCount(reader, maximum);
+        long offset = reader.BaseStream.Position;
+        if (offset > ownedBytes.Length || count > ownedBytes.Length - offset) throw Rejected();
+        reader.BaseStream.Position = offset + count;
+        return ownedBytes.AsSpan(checked((int)offset), count);
+    }
+    private static void WriteBlock(BinaryWriter writer, byte[] bytes, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        writer.Write(bytes.Length);
+        for (int offset = 0; offset < bytes.Length;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(32 * 1024, bytes.Length - offset);
+            writer.Write(bytes.AsSpan(offset, count));
+            offset += count;
+        }
+    }
     internal static bool IsFailure(Exception e) => e is not WorkspacePrivateRuleSourceClosureLegacyFormatException
         && e is (IOException or JsonException or ArgumentException
         or InvalidOperationException or OverflowException or System.Xml.XmlException or UnauthorizedAccessException

@@ -7,6 +7,7 @@ using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
+using Chummer.Infrastructure.Owners;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -139,8 +140,6 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
             JsonSerializer.Serialize(replacement.AuxiliaryState))!;
         Assert.IsTrue(CharacterCreationCompletionTransaction.IsValidArchive(fixture.Original.Id,
             cold.CharacterCreationFinalizationArchive!, receipt));
-        Assert.IsTrue(JsonSerializer.SerializeToUtf8Bytes(cold).Length <= 524288,
-            "The auxiliary state alone must not exhaust the unchanged continuation ceiling.");
         Assert.AreEqual(before, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value),
             "Review/admission/replacement construction must not create intermediate saved drafts.");
 
@@ -248,18 +247,40 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
         Assert.IsTrue(exported.Success, exported.Error);
         Assert.IsNotNull(exported.Value);
         Assert.AreEqual(owner.NormalizedValue, exported.Value.Snapshot.OwnerId);
-        const int transportMaximumBytes = 524288;
+        const int transportMaximumBytes = PrivateWorkspaceRuleRuntimeFactory.MaximumContinuationBytes;
         Console.WriteLine($"Typed loadout ownership transport: authority={committed.Document.AuxiliaryState.CharacterCreationFinalizationArchive!.CompletionAuthority!.Schema}, "
             + $"projection={projection.Schema}, completionRevision={applied.Value.ContentRevision}, exportedRevision={committed.ContentRevision}.");
         Console.WriteLine($"Typed loadout continuation components: auxiliary={JsonSerializer.SerializeToUtf8Bytes(committed.Document.AuxiliaryState).Length}, "
             + $"payloadJson={JsonSerializer.SerializeToUtf8Bytes(committed.Document.Content).Length}, "
             + $"archive={JsonSerializer.SerializeToUtf8Bytes(committed.Document.AuxiliaryState.CharacterCreationFinalizationArchive).Length}, "
             + $"selectedReplay={JsonSerializer.SerializeToUtf8Bytes(committed.Document.AuxiliaryState.CharacterCreationFinalizationArchive!.CompletionAuthority!.SelectedReplay).Length}.");
-        byte[] wire = WorkspaceContinuationCodec.Encode(exported.Value, transportMaximumBytes);
-        Console.WriteLine($"Typed loadout continuation actual wire: bytes={wire.Length}, limit={transportMaximumBytes}.");
+        byte[] wire;
+        try
+        {
+            wire = WorkspaceContinuationCodec.Encode(exported.Value, transportMaximumBytes);
+        }
+        catch (JsonException)
+        {
+            Assert.Fail("The complete typed-loadout continuation must fit the bounded private host. "
+                + $"LimitBytes={transportMaximumBytes}; " + string.Join(Environment.NewLine,
+                    SerializedSizeMetadata("ColdAuxiliaryState", cold),
+                    SerializedSizeMetadata("Archive", cold.CharacterCreationFinalizationArchive),
+                    SerializedSizeMetadata("ArchivedOriginalState", cold.CharacterCreationFinalizationArchive!.State),
+                    SerializedSizeMetadata("CompletionAuthority", cold.CharacterCreationFinalizationArchive!.CompletionAuthority),
+                    SerializedSizeMetadata("EncodedReplay", encoded),
+                    SerializedSizeMetadata("Bootstrap", fixture.Bootstrap),
+                    SerializedSizeMetadata("SelectedWitness", witness),
+                    SerializedSizeMetadata("WitnessSkills", witness.Skills),
+                    SerializedSizeMetadata("WitnessResources", witness.Resources),
+                    SerializedSizeMetadata("SelectedLoadout", witness.Loadout),
+                    SerializedSizeMetadata("FullLoadoutAuthority", fixture.Inputs.Loadout!.Authority)));
+            throw;
+        }
+        Console.WriteLine($"Typed loadout continuation actual wire: bytes={wire.Length}, limit={transportMaximumBytes}, "
+            + $"headroom={transportMaximumBytes - wire.Length}.");
         Assert.IsTrue(wire.Length <= transportMaximumBytes);
         Assert.IsTrue(WorkspaceContinuationCodec.TryDecodeCandidate(wire, transportMaximumBytes, out var transferred),
-            "The complete typed-loadout continuation must fit and decode at the unchanged real transport cap.");
+            "The complete typed-loadout continuation must fit and decode at the actual private host cap.");
         CollectionAssert.AreEqual(wire, WorkspaceContinuationCodec.Encode(transferred!, transportMaximumBytes));
         Assert.AreEqual(exported.Value.SnapshotDigest, transferred!.SnapshotDigest);
         Assert.AreEqual(committed.Document.Content, transferred.Snapshot.Workspace.Document.Content);
@@ -281,6 +302,36 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
         Assert.IsNull(transferredAuthority.Inputs);
         Assert.IsNull(transferredAuthority.BootstrapSourceSnapshot);
 
+        string sourceDirectory = ContinuationSourceDirectory(context);
+        if (OperatingSystem.IsLinux())
+        {
+            // Exercise the actual private admission policy with the same complete
+            // history-rich carrier, not an auxiliary-state estimate or a small fixture.
+            string scratchRoot = Path.Combine(context.Directory, "typed-loadout-private-runtime");
+            Directory.CreateDirectory(scratchRoot,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var factory = new PrivateWorkspaceRuleRuntimeFactory(scratchRoot,
+                sourceDirectory, sourceDirectory, configuredAmendsPath: null);
+            using (var runtime = factory.Create(owner, wire, explicitlyConfirmed: true))
+            {
+                Assert.AreEqual(owner, runtime.OwnerStamp.Owner);
+                Assert.AreEqual(context.WorkspaceId, runtime.WorkspaceId);
+                Assert.AreEqual(committed.ContentRevision, runtime.ContentRevision);
+                Assert.AreEqual(committed.SavedRevision, runtime.SavedRevision);
+                Assert.AreEqual(exported.Value.SnapshotDigest, runtime.RestoreReceipt.SnapshotDigest);
+                var privateColdStore = new FileWorkspaceStore(runtime.ScratchDirectoryPath);
+                using var privateOwners = new RequestOwnerContextAccessor(owner);
+                var privateExport = new WorkspaceContinuationExportService(privateColdStore, privateOwners)
+                    .Export(privateOwners.Capture(), context.WorkspaceId);
+                Assert.IsTrue(privateExport.Success, privateExport.Error);
+                CollectionAssert.AreEqual(wire, WorkspaceContinuationCodec.Encode(privateExport.Value!, transportMaximumBytes));
+                Assert.IsFalse(privateColdStore.Get(owner, context.WorkspaceId).Value!
+                    .CanReplayReceipt(applied.Value.ContentRevision));
+            }
+            Assert.IsFalse(Directory.EnumerateFileSystemEntries(scratchRoot).Any());
+        }
+        else Console.WriteLine("Private runtime admission is unexecuted: its scratch allocator requires Linux.");
+
         var targetOwners = new CharacterCreationAttributesServiceTests.AllocationOwners();
         targetOwners.Set(owner);
         var targetStamp = targetOwners.Capture();
@@ -289,7 +340,8 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
         var target = new FileWorkspaceStore(targetDirectory);
         Assert.IsFalse(target.Get(owner, context.WorkspaceId).Success);
         var restore = new WorkspaceContinuationRestoreService(target, targetOwners,
-            context.Resolver, context.Queries, ContinuationCatalog(), transportMaximumBytes);
+            context.Resolver, context.Queries, new XmlLifeModulesCatalogService(LifeModulesCatalogPathResolver.Resolve(
+                new FileSystemContentOverlayCatalogService(sourceDirectory, sourceDirectory, null))), transportMaximumBytes);
         using var restoreReview = restore.Review(targetStamp, wire);
         Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, restoreReview.Result.Outcome,
             JsonSerializer.Serialize(restoreReview.Result));
@@ -1143,6 +1195,23 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
         }
     }
 
+    // Only fixed DTO property names and byte counts may enter failure output.
+    // Do not recurse into dictionaries/arrays or print XML, values or replay data.
+    private static string SerializedSizeMetadata(string name, object? value)
+    {
+        byte[] serialized = JsonSerializer.SerializeToUtf8Bytes(value);
+        using var document = JsonDocument.Parse(serialized);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            return $"{name}.Bytes={serialized.Length}";
+        var largest = document.RootElement.EnumerateObject()
+            .Select(property => (property.Name, Bytes: JsonSerializer.SerializeToUtf8Bytes(property.Value).Length))
+            .OrderByDescending(property => property.Bytes)
+            .ThenBy(property => property.Name, StringComparer.Ordinal)
+            .Take(6)
+            .Select(property => $"{name}.{property.Name}.Bytes={property.Bytes}");
+        return $"{name}.Bytes={serialized.Length}; {string.Join(", ", largest)}";
+    }
+
     private sealed record Fixture(WorkspaceStoredDocument Original,
         CharacterCreationCompletionReviewInputs Inputs, CharacterCreationCompletionReviewRequest Request,
         CharacterCreationCompletionBootstrapSnapshot Bootstrap, CharacterCreationStartingCashChoice CashChoice,
@@ -1161,12 +1230,14 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
         }
     }
 
-    private static XmlLifeModulesCatalogService ContinuationCatalog()
+    private static string ContinuationSourceDirectory(ReadyContext context)
     {
+        string fixtureSources = Path.Combine(context.Directory, "source");
+        if (Directory.Exists(fixtureSources)) return fixtureSources;
         for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
         {
             string path = Path.Combine(directory.FullName, "Chummer", "data", "lifemodules.xml");
-            if (File.Exists(path)) return new(path);
+            if (File.Exists(path)) return directory.FullName;
         }
         throw new DirectoryNotFoundException("Canonical Life Modules data is missing.");
     }

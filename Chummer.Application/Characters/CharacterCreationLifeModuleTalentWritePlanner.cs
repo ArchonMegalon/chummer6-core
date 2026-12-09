@@ -64,7 +64,10 @@ internal static class CharacterCreationLifeModuleTalentWritePlanner
             if (!CharacterCreationKarmaTalentAuthority.IsCompatible(talent, racial.Metatype,
                     before.Select(item => item.Element("name")?.Value ?? string.Empty).ToArray())
                 || before.Any(item => item.Element("sourceid")?.Value == talent.OptionId)
-                || racial.Flags.Count != 0
+                || (CharacterCreationLifeModulePixie9115.IsPixie(racial.Metatype)
+                    ? !racial.Flags.SequenceEqual(new[] { "critter", "magenabled" }, StringComparer.Ordinal)
+                    : racial.Flags.Count != 0 && !CharacterCreationBiologicalMetatype10724.HasInnateMagic(racial))
+                || CharacterCreationBiologicalMetatype10724.HasInnateMagic(racial) && talent.EnabledAttribute == "RES"
                 || effects.ImprovementXml.Select(xml => XElement.Parse(xml)).Any(item =>
                     item.Element("improvementttype")?.Value is "SpecialTab" or "SpecialSkills"
                     || item.Element("unique")?.Value == "enableattribute"))
@@ -110,18 +113,44 @@ internal static class CharacterCreationLifeModuleTalentWritePlanner
                 || qualityAuthority is null || contextDigest != effects.SourceContextDigest)
                 return Failed(catalog, CharacterCreationFoundationBlockers.FinalizationEffectLedgerConflict);
             var prior = new XElement("character", new XElement("qualities", before));
+            var combinedFlags = flags.Concat(racial.Flags).ToHashSet(StringComparer.Ordinal);
             try
             {
                 if (source is not null)
-                    CharacterCreationAwakenedLegacyProjector.CheckRestrictions(XElement.Parse(source.CanonicalSourceXml), prior, qualities, flags);
+                    CharacterCreationAwakenedLegacyProjector.CheckRestrictions(XElement.Parse(source.CanonicalSourceXml), prior, qualities, combinedFlags);
                 foreach (var quality in before.Where(item => item.Element("qualitysource")?.Value != "LifeModule"))
                 {
                     if (!qualityAuthority.TryResolveExact(quality.Element("name")!.Value, out var binding)
                         || binding!.SourceId != quality.Element("sourceid")?.Value
                         || !qualityAuthority.TryGetDefinition(binding, out var definition, out _) || definition is null)
                         return Failed(catalog, CharacterCreationFoundationBlockers.FinalizationEffectLedgerConflict);
+                    if (quality.Element("qualitysource")?.Value == "Metatype"
+                        && CharacterCreationBiologicalMetatype10724.IsSupported(racial.Metatype.OptionId)
+                        && racial.QualityXml.Any(xml => XNode.DeepEquals(XElement.Parse(xml), quality)))
+                    {
+                        var biologicalSource = racial.Sources.SingleOrDefault(item => item.SourceId == binding!.SourceId);
+                        if (biologicalSource is null || !XNode.DeepEquals(definition, XElement.Parse(biologicalSource.CanonicalSourceXml)))
+                            return Failed(catalog, CharacterCreationFoundationBlockers.FinalizationEffectLedgerConflict);
+                        CharacterCreationBiologicalMetatype10724.CheckRestrictions(racial.Metatype, biologicalSource, prior, qualities, combinedFlags);
+                        continue;
+                    }
+                    // Only an exact occurrence in the bound racial plan may omit
+                    // its SURGE purchase gate. Reverse exclusions still run below.
+                    var racialSource = (quality.Element("qualitysource")?.Value is "Metatype" or "MetatypeRemovable")
+                        && (racial.Metatype.MetatypeIdentity?.MetavariantOptionId is not null
+                            || CharacterCreationLifeModulePixie9115.IsPixie(racial.Metatype))
+                        && racial.QualityXml.Any(xml => XNode.DeepEquals(XElement.Parse(xml), quality))
+                        ? racial.Sources.SingleOrDefault(item => item.SourceId == binding!.SourceId) : null;
+                    if (racialSource is not null
+                        && XNode.DeepEquals(definition, XElement.Parse(racialSource.CanonicalSourceXml))
+                        && (CharacterCreationLifeModuleRacialGrants8590.IsPurchaseOnlySurgeGrant(racial.Metatype, racialSource)
+                            || CharacterCreationLifeModulePixie9115.HasBoundMetatypeRequirement(racial.Metatype, racialSource)))
+                    {
+                        definition = new XElement(definition);
+                        definition.Elements("required").Remove();
+                    }
                     // Check the reverse direction as well as the new talent's own exclusions.
-                    CharacterCreationAwakenedLegacyProjector.CheckRestrictions(definition, prior, qualities, flags,
+                    CharacterCreationAwakenedLegacyProjector.CheckRestrictions(definition, prior, qualities, combinedFlags,
                         checkRequiredQualities: true);
                 }
             }

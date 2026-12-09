@@ -9,7 +9,7 @@ namespace Chummer.Application.Characters;
 /// Uses the existing rules and atomic auxiliary checkpoint in the admitted
 /// owner's partition. No legacy fallback, XML mutation or blind write retry.
 /// </summary>
-public sealed class OwnerBoundCharacterCreationSkillsService(
+public sealed partial class OwnerBoundCharacterCreationSkillsService(
     IWorkspaceStore store,
     IOwnerContextAccessor ownerContext,
     ICharacterSourceDataResolver sourceResolver) : IOwnerBoundCharacterCreationSkillsService,
@@ -34,7 +34,12 @@ public sealed class OwnerBoundCharacterCreationSkillsService(
             // Attributes and Skills inputs. Nothing survives the synchronous call.
             var view = new OwnerBoundCreationWorkspaceStore(store, lease, expectedOwner,
                 request.WorkspaceId, reuseReadObservation: true);
-            return new CharacterCreationSkillsService(view, operationResolver).LoadCompletionInputs(request);
+            var result = new CharacterCreationSkillsService(view, operationResolver).LoadCompletionInputs(request);
+            if (lease.Stamp != expectedOwner)
+                return new(CharacterCreationFoundationOutcomes.Blocked, null,
+                    [CharacterCreationSkillsBlockers.WorkspaceUnavailable]);
+            return result.Value is { } inputs
+                ? result with { Value = AttachSavedChoiceAdmission(expectedOwner, inputs) } : result;
         }
     }
 

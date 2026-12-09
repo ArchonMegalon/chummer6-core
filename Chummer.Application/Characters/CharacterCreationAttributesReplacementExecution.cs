@@ -90,7 +90,7 @@ internal static class CharacterCreationAttributesReplacementExecution
     private static bool Validate(CharacterCreationSkillsCompletionInputs skills, string snapshot,
         CharacterCreationCompletionReviewRequest request)
     {
-        if (request.AttributesReplacement is not { Schema: CharacterCreationAttributesReplacementIntent.SchemaV1 } intent
+        if (request.ContactsReplacement is not null || request.AttributesReplacement is not { Schema: CharacterCreationAttributesReplacementIntent.SchemaV1 } intent
             || request.RuleSourceExecutionSchema is not (CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV3 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
             || request.OriginalCharacterExecutionSchema != CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1
             || request.CompleteAssessmentSchema != CharacterCreationCompleteAssessment.SchemaV4

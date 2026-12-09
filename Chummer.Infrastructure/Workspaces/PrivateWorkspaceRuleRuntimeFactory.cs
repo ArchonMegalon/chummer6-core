@@ -24,7 +24,10 @@ namespace Chummer.Infrastructure.Workspaces;
 public sealed class PrivateWorkspaceRuleRuntimeFactory
 {
     // This runtime's bounded admission policy, not a new wire-schema limit.
-    internal const int MaximumContinuationBytes = 512 * 1024;
+    // Completed typed loadouts retain immutable draft/receipt history and exact
+    // selected replay authority; their complete carriers can exceed 512 KiB.
+    // Keep that history intact within 1 MiB; replay codec budgets are unchanged.
+    internal const int MaximumContinuationBytes = 1024 * 1024;
     private readonly OwnedWorkspaceScratchDirectory.Root _scratchRoot;
     private readonly string _baseDirectory;
     private readonly string _currentDirectory;

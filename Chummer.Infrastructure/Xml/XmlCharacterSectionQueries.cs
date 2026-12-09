@@ -14,6 +14,7 @@ public sealed class XmlCharacterSectionQueries : ICharacterSectionQueries
     private readonly ICharacterMagicResonanceQueries _magicResonanceQueries;
     private readonly ICharacterSocialNarrativeQueries _socialNarrativeQueries;
     private readonly IBuildLabService _buildLabService;
+    private readonly ICharacterCurrentConditionMonitorQueries? _currentConditions;
 
     public XmlCharacterSectionQueries(
         ICharacterSectionService characterSectionService,
@@ -26,6 +27,7 @@ public sealed class XmlCharacterSectionQueries : ICharacterSectionQueries
             new XmlCharacterSocialNarrativeQueries(characterSectionService),
             buildLabService)
     {
+        _currentConditions = characterSectionService as ICharacterCurrentConditionMonitorQueries;
     }
 
     public XmlCharacterSectionQueries(
@@ -37,12 +39,22 @@ public sealed class XmlCharacterSectionQueries : ICharacterSectionQueries
         IBuildLabService? buildLabService = null)
     {
         _overviewQueries = overviewQueries;
+        _currentConditions = overviewQueries as ICharacterCurrentConditionMonitorQueries;
         _statsQueries = statsQueries;
         _inventoryQueries = inventoryQueries;
         _magicResonanceQueries = magicResonanceQueries;
         _socialNarrativeQueries = socialNarrativeQueries;
         _buildLabService = buildLabService ?? new DefaultBuildLabService();
     }
+
+    public object ParseSection(string sectionId, Chummer.Application.Workspaces.WorkspaceStoredDocument observation)
+        => string.Equals(sectionId?.Trim(), "conditionmonitor", StringComparison.OrdinalIgnoreCase)
+            ? _currentConditions?.ParseCurrentConditionMonitor(observation)
+                ?? throw new InvalidOperationException("The workspace-bound condition read authority is unavailable.")
+            : string.Equals(sectionId?.Trim(), "sheetderived", StringComparison.OrdinalIgnoreCase)
+            ? (_statsQueries as ICharacterSheetDerivedQueries)?.ParseSheetDerived(observation)
+                ?? CharacterSheetDerivedSection.Unavailable("The workspace-bound sheet read authority is unavailable.")
+            : ParseSection(sectionId!, new CharacterDocument(observation.Document.Content));
 
     public object ParseSection(string sectionId, CharacterDocument document)
     {
@@ -71,6 +83,8 @@ public sealed class XmlCharacterSectionQueries : ICharacterSectionQueries
             "attributes" => _statsQueries.ParseAttributes(document),
             "attributedetails" => _statsQueries.ParseAttributeDetails(document),
             "limitmodifiers" => _statsQueries.ParseLimitModifiers(document),
+            "sheetderived" => (_statsQueries as ICharacterSheetDerivedQueries)?.ParseSheetDerived(document)
+                ?? CharacterSheetDerivedSection.Unavailable("The source-bound sheet read authority is unavailable."),
 
             "inventory" => _inventoryQueries.ParseInventory(document),
             "gear" => _inventoryQueries.ParseGear(document),

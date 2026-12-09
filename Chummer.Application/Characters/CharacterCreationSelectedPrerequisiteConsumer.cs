@@ -96,8 +96,9 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
                 checked((int)skills.Attributes.CreationKarmaBudget.Used), qualities.KarmaRemaining,
                 qualities.SourceAnchorIds, snapshot, deltas, ref order);
             if (!CharacterCreationPriorityRacialQualities.TryApply(root, heritage, prerequisite.DraftDigest, deltas, ref order)
+                || !CharacterCreationMetatypeBaseBonusMaterializer.TryApply(heritage, root, deltas, ref order)
                 || !apply(root, deltas, ref order)
-                || !TryCheckFinalGraph(root, prerequisite, talentSources, skills.Attributes.Attributes, out var checks)) return null;
+                || !TryCheckFinalGraph(root, prerequisite, talentSources, skills.Attributes.Attributes, out var checks, qualities.Selections)) return null;
             var execution = new Execution(new(CharacterCreationSelectedPrerequisiteEvaluation.SchemaV1, snapshot, selectionsDigest,
                 CharacterCreationFinalizationDigest.Compute(originalAttributes),
                 CharacterCreationFinalizationDigest.Compute(skills.Attributes.Attributes),
@@ -120,7 +121,8 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
     internal static bool TryCheckFinalGraph(XElement root, CharacterCreationPrerequisiteDraft prerequisite,
         IReadOnlyList<CharacterCreationTalentQualitySource> talentSources,
         IReadOnlyList<CharacterCreationAttributeProjection> attributes,
-        out CharacterCreationSelectedPrerequisiteCheck[] checks)
+        out CharacterCreationSelectedPrerequisiteCheck[] checks,
+        IReadOnlyList<CharacterCreationQualitySelection>? purchased = null)
     {
         checks = [];
         try
@@ -157,6 +159,16 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
                     XElement.Parse(source.CanonicalSourceXml), root, [], flags);
                 result.Add(new(origin, source.SourceId, CharacterCreationFinalizationDigest.Compute(source)));
             }
+            foreach (var selection in purchased ?? [])
+            {
+                if (!CharacterCreationForbiddenQualities.CanProject(selection.SourceNodeXml, selection.OwnedPrerequisite)
+                    || !(CharacterCreationForbiddenQualities.IsSupported(selection.SourceNodeXml)
+                        ? CharacterCreationForbiddenQualities.AllowsGraph(selection.SourceNodeXml, root)
+                        : CharacterCreationOwnedQualityPrerequisites.IsSatisfiedByGraph(selection.SourceNodeXml, root))) return false;
+                if (selection.OwnedPrerequisite is not null || CharacterCreationForbiddenQualities.IsSupported(selection.SourceNodeXml))
+                    result.Add(new("purchased", selection.SourceId.ToString("D"), selection.SourceNodeDigest));
+            }
+            if (result.Count > CharacterCreationSelectedPrerequisiteEvaluation.MaximumChecks) return false;
             checks = result.ToArray();
             return true;
         }

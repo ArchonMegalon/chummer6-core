@@ -31,10 +31,12 @@ public static partial class CharacterCreationLoadoutRules
     { "armor", "armoroverride", "armorcapacity", "encumbrance" };
 
     public static string Compute<T>(T value) => CharacterCreationFinalizationDigest.Compute(value);
-    public static string ComputeSourceNodeDigest(string xml) => Compute(new
-    { Schema = "chummer.sr5.creation-loadout.source-node.v1", Xml = xml });
-    public static string ComputeSourceCategoryDigest(string xml) => Compute(new
-    { Schema = "chummer.sr5.creation-loadout.source-category.v1", Xml = xml });
+    public static string ComputeSourceNodeDigest(string xml)
+        => CharacterCreationFinalizationDigest.ComputeSourceXmlEnvelope(
+            "chummer.sr5.creation-loadout.source-node.v1", xml);
+    public static string ComputeSourceCategoryDigest(string xml)
+        => CharacterCreationFinalizationDigest.ComputeSourceXmlEnvelope(
+            "chummer.sr5.creation-loadout.source-category.v1", xml);
     public static string ComputeOptionDigest(CharacterCreationLoadoutCatalogOption value)
         => Compute(value with { OptionDigest = string.Empty });
     public static string ComputeLineDigest(CharacterCreationLoadoutLine value)
@@ -57,6 +59,9 @@ public static partial class CharacterCreationLoadoutRules
            && Equal(authority.AuthorityDigest, ComputeAuthorityDigest(authority));
 
     public static bool IsValidOption(CharacterCreationLoadoutCatalogOption? option)
+        => IsValidOption(option, null);
+
+    private static bool IsValidOption(CharacterCreationLoadoutCatalogOption? option, XmlReaderSettings? readerSettings)
     {
         if (option is null || option.Kind is not (CharacterCreationLoadoutKinds.Weapon or CharacterCreationLoadoutKinds.Armor)
             || option.SourceId == Guid.Empty || option.OptionId != $"{option.Kind}:{option.SourceId:D}"
@@ -70,7 +75,7 @@ public static partial class CharacterCreationLoadoutRules
             || !Digest(option.SourceNodeDigest) || !Digest(option.SourceCategoryDigest) || !Digest(option.OptionDigest)
             || !Equal(option.SourceNodeDigest, ComputeSourceNodeDigest(option.SourceNodeXml))
             || !Equal(option.SourceCategoryDigest, ComputeSourceCategoryDigest(option.SourceCategoryXml))
-            || !TryReadNode(option.SourceNodeXml, option.Kind, out XElement? source)
+            || !TryReadNode(option.SourceNodeXml, option.Kind, out XElement? source, readerSettings)
             || !Guid.TryParse(Scalar(source!, "id"), out Guid sourceId) || sourceId != option.SourceId
             || Scalar(source!, "name") != option.Name || Scalar(source!, "category") != option.Category
             || Scalar(source!, "source") != option.SourceBook || Scalar(source!, "page") != option.Page)
@@ -81,7 +86,7 @@ public static partial class CharacterCreationLoadoutRules
                 out string legality) || availability != option.Availability || legality != option.Legality))
             return false;
         return (!option.IsSelectable || option.PricingIsExact && option.AvailabilityIsExact
-                && IsSourceProjectable(option.Kind, option.SourceNodeXml, option.SourceCategoryXml))
+                && IsParsedSourceProjectable(option.Kind, source!, option.SourceCategoryXml, readerSettings))
                && Equal(option.OptionDigest, ComputeOptionDigest(option));
     }
 
@@ -108,6 +113,42 @@ public static partial class CharacterCreationLoadoutRules
         out decimal cost, out string[] blockers)
         => Project(selections, authority?.Options, authority?.MaximumBasketLines ?? 0,
             authority?.MaximumQuantityPerLine ?? 0, IsValidAuthority(authority), out lines, out cost, out blockers);
+
+    // Application can retain this pure calculation only after its private source
+    // issuer admits one evaluation. The factory owns and validates every byte of
+    // the nested DTO; neither a digest nor a caller-owned list issues this object.
+    internal sealed class ValidatedLoadoutEvaluation6218
+    {
+        private ValidatedLoadoutEvaluation6218(CharacterCreationLoadoutAuthority authority)
+            => Authority = authority;
+
+        internal CharacterCreationLoadoutAuthority Authority { get; }
+
+        internal static ValidatedLoadoutEvaluation6218? Create(CharacterCreationLoadoutAuthority value)
+        {
+            if (value is null || value.Options is null || value.SourceAnchorIds is null
+                || value.Blockers is null || value.Options.Any(option => option is null
+                    || option.Blockers is null || option.SourceAnchorIds is null)) return null;
+            var owned = value with
+            {
+                Options = Array.AsReadOnly(value.Options.Select(option => option with
+                {
+                    Blockers = Array.AsReadOnly(option.Blockers.ToArray()),
+                    SourceAnchorIds = Array.AsReadOnly(option.SourceAnchorIds.ToArray())
+                }).ToArray()),
+                SourceAnchorIds = Array.AsReadOnly(value.SourceAnchorIds.ToArray()),
+                Blockers = Array.AsReadOnly(value.Blockers.ToArray())
+            };
+            return IsValidAuthority(owned) ? new(owned) : null;
+        }
+
+        // All selection, quantity, availability, overflow and line-digest checks
+        // still execute. Only validation of the owned immutable catalog is reused.
+        internal bool TryProjectBasket(CharacterCreationLoadoutSelections? selections,
+            out CharacterCreationLoadoutLine[] lines, out decimal cost, out string[] blockers)
+            => Project(selections, Authority.Options, Authority.MaximumBasketLines,
+                Authority.MaximumQuantityPerLine, true, out lines, out cost, out blockers);
+    }
 
     public static bool TryCaptureSelectedAuthority(CharacterCreationLoadoutAuthority authority,
         CharacterCreationLoadoutSelections originalSelections, CharacterCreationLoadoutSelections proposedSelections,
@@ -219,8 +260,24 @@ public static partial class CharacterCreationLoadoutRules
     private static CharacterCreationLoadoutSelections CopySelections(CharacterCreationLoadoutSelections source)
         => new(source.Weapons.ToArray(), source.Armor.ToArray());
     private static bool ValidOptions(IReadOnlyList<CharacterCreationLoadoutCatalogOption> options, int maxAvailability)
-        => options.All(option => IsValidOption(option) && (!option.IsSelectable || option.Availability <= maxAvailability))
-           && options.Select(option => option.OptionId).Distinct(StringComparer.Ordinal).Count() == options.Count;
+    {
+        XmlReaderSettings? readerSettings = null;
+        int index = 0;
+        foreach (var option in options)
+        {
+            // Share only XML name interning scratch within this validation. Every
+            // row still gets a fresh bounded reader and all source/digest checks.
+            // Reset in bounded batches so arbitrary source names cannot accumulate
+            // across a large catalog. Nothing survives this synchronous call.
+            if (index++ % 64 == 0)
+                readerSettings = new XmlReaderSettings
+                { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                    MaxCharactersInDocument = MaximumSourceNodeLength, NameTable = new NameTable() };
+            if (!IsValidOption(option, readerSettings) || option.IsSelectable && option.Availability > maxAvailability)
+                return false;
+        }
+        return options.Select(option => option.OptionId).Distinct(StringComparer.Ordinal).Count() == options.Count;
+    }
     private static bool ValidBinding(string ruleset, string profile, int availability, int maxLines, int maxQuantity,
         IReadOnlyList<string>? anchors, params string[] digests)
         => ruleset == "sr5" && !string.IsNullOrWhiteSpace(profile) && availability >= 0
@@ -233,9 +290,15 @@ public static partial class CharacterCreationLoadoutRules
     /// <summary>Only plain, unloaded firearms and one plain armor are supported in v1.
     /// Every unknown source child, expression, intrinsic child or improvement is rejected.</summary>
     public static bool IsSourceProjectable(string kind, string xml, string categoryXml)
+        => TryReadNode(xml, kind, out XElement? source) && IsParsedSourceProjectable(kind, source, categoryXml);
+
+    // Only these two callers supply a fresh, locally owned TryReadNode result for this kind.
+    // Reuse its tree within IsValidOption; keep every grammar check and never retain or mutate it.
+    private static bool IsParsedSourceProjectable(string kind, XElement source, string categoryXml,
+        XmlReaderSettings? readerSettings = null)
     {
-        if (!TryReadNode(xml, kind, out XElement? source) || source!.HasAttributes
-            || !TryReadNode(categoryXml, "category", out XElement? category)
+        if (source.HasAttributes
+            || !TryReadNode(categoryXml, "category", out XElement? category, readerSettings)
             || category!.HasElements || category.Value != Scalar(source, "category")
             || category.Attributes().Any(attribute => attribute.Name.NamespaceName.Length != 0
                 || attribute.Name.LocalName is not ("type" or "blackmarket" or "gunneryspec" or "translate"))
@@ -297,13 +360,14 @@ public static partial class CharacterCreationLoadoutRules
         return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out availability) && availability >= 0;
     }
 
-    private static bool TryReadNode(string? xml, string kind, [NotNullWhen(true)] out XElement? source)
+    private static bool TryReadNode(string? xml, string kind, [NotNullWhen(true)] out XElement? source,
+        XmlReaderSettings? readerSettings = null)
     {
         source = null;
         if (xml is not { Length: > 0 and <= MaximumSourceNodeLength }) return false;
         try
         {
-            using var reader = XmlReader.Create(new StringReader(xml), new XmlReaderSettings
+            using var reader = XmlReader.Create(new StringReader(xml), readerSettings ?? new XmlReaderSettings
             { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaximumSourceNodeLength });
             var document = XDocument.Load(reader);
             source = document.Root;

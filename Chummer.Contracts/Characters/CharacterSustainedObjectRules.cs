@@ -23,7 +23,11 @@ public sealed record CharacterSustainedObjectBasis(
     int Force,
     int NetHits,
     bool SelfSustained,
-    bool SelfSustainedEditable);
+    bool SelfSustainedEditable)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int QuickeningKarma { get; init; }
+}
 
 public sealed record CharacterSustainedObjectState(
     CharacterSustainedObjectIdentity Identity,
@@ -31,7 +35,11 @@ public sealed record CharacterSustainedObjectState(
     int Force,
     int NetHits,
     bool SelfSustained,
-    bool SelfSustainedEditable);
+    bool SelfSustainedEditable)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int QuickeningKarma { get; init; }
+}
 
 public sealed record CharacterPsycheActiveState(
     bool CareerMode,
@@ -64,8 +72,10 @@ public static class CharacterSustainedObjectRules
                 || string.IsNullOrWhiteSpace(item.DisplayName)
                 || item.Force is < MinimumForce or > MaximumForce
                 || item.NetHits is < MinimumNetHits or > MaximumNetHits
+                || item.QuickeningKarma < 0 || item.QuickeningKarma > item.Force
+                || item.QuickeningKarma > 0 && (identity.LinkedObjectType != "Spell" || item.SelfSustained || item.NetHits < 1)
                 || item.SelfSustainedEditable
-                    != !string.Equals(identity.LinkedObjectType, "CritterPower", StringComparison.Ordinal))
+                    != (item.QuickeningKarma == 0 && !string.Equals(identity.LinkedObjectType, "CritterPower", StringComparison.Ordinal)))
             {
                 return false;
             }
@@ -83,7 +93,7 @@ public static class CharacterSustainedObjectRules
                 item.Force,
                 item.NetHits,
                 item.SelfSustained,
-                item.SelfSustainedEditable));
+                item.SelfSustainedEditable) { QuickeningKarma = item.QuickeningKarma });
         }
 
         states = projected;
@@ -97,7 +107,7 @@ public static class CharacterSustainedObjectRules
         bool selfSustained)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return force is >= MinimumForce and <= MaximumForce
+        return state.QuickeningKarma == 0 && force is >= MinimumForce and <= MaximumForce
             && netHits is >= MinimumNetHits and <= MaximumNetHits
             && (state.SelfSustainedEditable || selfSustained == state.SelfSustained);
     }

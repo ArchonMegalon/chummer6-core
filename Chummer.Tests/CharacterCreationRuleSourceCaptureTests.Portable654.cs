@@ -316,8 +316,12 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
         string Text() => Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32()));
         string root = OperatingSystem.IsWindows() ? @"C:\__chummer_rule_closure__" : "/__chummer_rule_closure__";
         string Address() { string value = Text(); return value.Length == 0 ? "" : Path.Combine(root, value.Replace('/', Path.DirectorySeparatorChar)); }
-        Assert.AreEqual(RetainedCharacterRuleSourceInputs.PortableFormat, Text());
+        string format = Text();
+        bool nativeFocus = format == "chummer-private-rule-inputs-v5";
+        bool versioned = nativeFocus || format == "chummer-private-rule-inputs-v4";
+        Assert.IsTrue(format == RetainedCharacterRuleSourceInputs.PortableFormat || versioned);
         char separator = (char)r.ReadByte();
+        string recipe = versioned ? Text() : RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244;
         string character = Text(), policy = Text(), profile = Text(), data = Address(), language = Address();
         var packs = new ContentOverlayPack[r.ReadInt32()];
         for (int i = 0; i < packs.Length; i++)
@@ -341,18 +345,21 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
             inventories.Add(new(key, exists, entries));
         }
         Assert.AreEqual(stream.Length, stream.Position);
-        return new(new(data, language, packs), character, policy, profile, selected, files, existence, inventories, separator);
+        return new(new(data, language, packs), character, policy, profile, selected, files, existence, inventories,
+            separator, recipe, nativeFocus);
     }
 
     internal sealed record DecodedSource654(ContentOverlayCatalog Catalog, string Character, string Policy, string Profile,
         RetainedCharacterRuleSourceInputs.Selection[] Selected, Dictionary<string, byte[]> Files,
-        Dictionary<string, bool> Existence, List<RetainedCharacterRuleSourceInputs.Inventory> Inventories, char Separator)
+        Dictionary<string, bool> Existence, List<RetainedCharacterRuleSourceInputs.Inventory> Inventories, char Separator,
+        string Recipe = RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244, bool NativeFocus = false)
     {
         internal RetainedCharacterRuleSourceInputs Build(bool portable)
             => new(Catalog, Character, Policy, Profile, Selected, Files, Existence,
                 Inventories.Select(item => item with { Entries = item.Entries.OrderBy(
                     path => path.Replace(Path.DirectorySeparatorChar, portable ? Separator : Path.DirectorySeparatorChar),
                     StringComparer.Ordinal).ToArray() }), portable,
-                portable ? Separator : Path.DirectorySeparatorChar);
+                portable ? Separator : Path.DirectorySeparatorChar, dependencyRecipe1244: Recipe,
+                nativeFocusGearCatalog1339: NativeFocus);
     }
 }

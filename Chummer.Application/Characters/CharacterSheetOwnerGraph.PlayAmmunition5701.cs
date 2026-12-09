@@ -1,0 +1,133 @@
+using System.Xml.Linq;
+using Chummer.Application.Session;
+using Chummer.Contracts.Characters;
+using Chummer.Contracts.Session;
+
+namespace Chummer.Application.Characters;
+
+internal sealed partial class CharacterSheetOwnerGraph
+{
+    // Called only by the complete sheet calculation, or its private retained
+    // evaluation. Neither the context nor this owner graph is returned to Play.
+    internal bool MatchesAmmunitionContext5701(XElement calculation, ICharacterSourceDataContext candidate)
+        => ReferenceEquals(context, candidate) && MatchesAmmunitionGraph5701(calculation);
+
+    private bool MatchesAmmunitionGraph5701(XElement calculation)
+    {
+        if (!CharacterCreationFinalizationDigest.IsCanonical(AuthorityDigest) || !checks.All(check => check())) return false;
+        string originalDigest = CharacterCreationOwnedGearGraph1233.GraphDigest(root);
+        string calculationDigest = CharacterCreationOwnedGearGraph1233.GraphDigest(calculation);
+        if (originalDigest == calculationDigest) return true;
+        // The current-environment compiler uses the exact reconciled effects.
+        // No other field, owner, clip, source byte or selected value may change.
+        var compiled = new XElement(root);
+        compiled.Elements("improvements").Remove();
+        compiled.Add(new XElement("improvements", Effects.Select(row => new XElement(row))));
+        // Only the private copy is changed above; calculation has no intervening
+        // writer or source callback. Reuse its exact digest within this comparison,
+        // after every source check, without retaining authority for another read.
+        return CharacterCreationOwnedGearGraph1233.GraphDigest(compiled) == calculationDigest;
+    }
+
+    // Domain classification shares the actual consumers: Other's scalar
+    // channels, the sheet's defaulting predicate, and the existing typed skill
+    // purchase-cost kernel. A shot has no purchase interval; the physical
+    // routine additionally requires a learned skill, and never defaults.
+    // This does not price a purchase or discard any reconciled effect.
+    internal static bool HasPhysicalNonAttackConsumer5701(string type)
+        => OtherScalarChannels5701.ContainsKey(type) || IsDefaultingChannel5701(type)
+            || CharacterCreationSkillKarmaModifierRules.IsSupportedType(type)
+            || IsPhysicalPriorityChannel10965(type)
+            || CharacterCareerReputationProjector.IsReputationEffect(type);
+
+    internal bool ConsumesPhysicalNonAttack5701(XElement calculation, string type)
+        => (type == "FriendsInHighPlaces" || HasPhysicalNonAttackConsumer5701(type))
+            && MatchesAmmunitionGraph5701(calculation)
+            && (!IsPhysicalPriorityChannel10965(type) || ConsumesPhysicalPriority10965(type))
+            && (type != "FriendsInHighPlaces" || ConsumesPhysicalContactBudget11225(calculation))
+            && (!CharacterCareerReputationProjector.IsReputationEffect(type)
+                || ConsumesPhysicalReputation10799(calculation));
+
+    // This native flag changes the creation contact budget, never a cartridge.
+    // Execute that consumer against the same source-reconciled graph: classifying
+    // the flag alone must not waive missing or overspent contact authority.
+    private bool ConsumesPhysicalContactBudget11225(XElement calculation)
+    {
+        var evaluated = CharacterCreationContactsAuthorityEvaluator.Evaluate(
+            new Chummer.Contracts.Workspaces.WorkspaceDocument(
+                calculation.ToString(SaveOptions.DisableFormatting), "sr5"));
+        return !evaluated.CharacterCreated && evaluated.AuthorityBlockers.Count == 0
+            && evaluated.ContactBudget is { IsExact: true, Overspend: 0, Blockers.Count: 0 }
+            && evaluated.HighPlacesBudget is { IsExact: true, Overspend: 0, Blockers.Count: 0 }
+            && MatchesAmmunitionGraph5701(calculation);
+    }
+
+    // Classification alone is only a diagnostic preflight. Actual custody must
+    // join every row to this sheet's executed native grant and owner consumers.
+    private static bool IsPhysicalPriorityChannel10965(string type)
+        => type is "SkillBase" or "SkillGroupBase" or "SpecialTab" or "SpecialSkills";
+
+    private bool ConsumesPhysicalPriority10965(string type)
+    {
+        var rows = Effects.Where(row => Text(row, "improvementttype") == type).ToArray();
+        if (rows.Length == 0) return false;
+        if (type is "SkillBase" or "SkillGroupBase")
+            // These exact rows populated the skill/group bases used by the
+            // completed sheet calculation. Never apply their ratings again.
+            return rows.All(row => IsPrioritySkillGrant3563(row)
+                && Dec(row, "val") == (type == "SkillBase"
+                    ? PrioritySkillBase3563(Text(row, "improvedname"))
+                    : PriorityGroupBase3563(Text(row, "improvedname"))));
+        // The ordinary magician's native talent has already executed the tab
+        // flag and magical skill-unlock compilers. Neither allocates a cartridge
+        // nor changes this physical attack. Other unlocks remain unsupported.
+        return Flag(root, "magenabled", false) && Flag(root, "magician", false)
+            && rows.All(row => Text(row, "improvedname") == "Magician" && Active(row)
+                && Text(row, "condition", "").Length == 0
+                && Guid.TryParse(Text(row, "sourcename"), out var owner)
+                && nativePriorityQualityOwners9569.Contains(owner));
+    }
+
+    // A reputation flag such as Erased does not modify a cartridge or attack.
+    // Keep its owner/effect and execute the existing reputation consumer on the
+    // same graph instead of rejecting it or adding it to an action ignore list.
+    private bool ConsumesPhysicalReputation10799(XElement calculation)
+    {
+        if (!bool.TryParse(calculation.Element("created")?.Value, out bool created)
+            || !context.TryResolveCareerReputationSettings(out var settings, out var rules)
+            || settings is null || string.IsNullOrEmpty(rules)
+            || !CharacterCareerReputationProjector.TryEvaluateGraph(calculation, settings,
+                created ? CharacterCareerReputationProjector.CharacterReputationPhase.Career
+                    : CharacterCareerReputationProjector.CharacterReputationPhase.Creation,
+                out var evaluated, out _) || evaluated is null) return false;
+        var rows = calculation.Element("improvements")?.Elements("improvement").ToArray() ?? [];
+        for (int index = 0; index < rows.Length; index++)
+        {
+            string type = rows[index].Element("improvementttype")?.Value ?? "";
+            if (CharacterCareerReputationProjector.IsReputationEffect(type)
+                && !evaluated.Improvements.Any(row => row.ImprovementIndex == index && row.ImprovementType == type)) return false;
+        }
+        return context.TryResolveCareerReputationSettings(out var after, out var afterRules)
+            && settings == after && rules == afterRules && MatchesAmmunitionGraph5701(calculation);
+    }
+
+    internal IReadOnlyList<CharacterWeaponFireState> ProjectAmmunition5701(XElement calculation,
+        List<SessionPlayDiagnostic> diagnostics, out SessionPlayAmmunition? ammunition)
+    {
+        ammunition = null;
+        if (!MatchesAmmunitionGraph5701(calculation) || DefenseUnavailableReason is not null
+            || CharacterPhysicalRoutineEffectBoundary3828.UnsupportedReason(calculation, this) is not null) return [];
+        var result = SessionPlayWeaponAuthority.ResolveForSheet5701(calculation, context, this, diagnostics, out var projected);
+        if (!MatchesAmmunitionGraph5701(calculation)) return [];
+        ammunition = projected;
+        return result;
+    }
+
+    internal bool IsCapacityFreeAmmunition5701(XElement node)
+        => node.Name == "gear" && node.Parent?.Name == "gears" && node.Parent.Parent?.Name == "character"
+            && owners.Any(owner => owner.Kind == "Gear"
+                && CharacterCreationOwnedGearGraph1233.GraphDigest(owner.Saved) == CharacterCreationOwnedGearGraph1233.GraphDigest(node))
+            && checks.All(check => check())
+            && CharacterCreationOriginalInventory3475.IsCapacityFreeOrdinaryAmmunition5701(node, context)
+            && checks.All(check => check());
+}

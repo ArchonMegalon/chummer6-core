@@ -32,15 +32,43 @@ public static class CharacterCreationContactsAuthorityEvaluator
             SourceAnchors = CharacterCreationContactSourceAnchors.All
         });
 
-    private static readonly string s_RuntimeDigest =
-        CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(new
+    // This revision describes Evaluate/EvaluateInputs and the contact edit resolver,
+    // not the package containing them. Bump it for semantic changes even when the
+    // wire schema and declared rules remain unchanged. Assembly branding, version,
+    // MVID and location are deliberately not rules authority.
+    private const string SemanticsRevision = "chummer.core.sr5-creation-contacts/v1";
+
+    // The identical v1 evaluator shipped on Android with this persisted runtime
+    // identity. Preserve that identity ONLY for this exact semantic descriptor:
+    // evaluator + resolver + schema + semantic revision + actual RulesDigest.
+    // This is a local compatibility encoding, never an accepted caller digest or
+    // an alias for the old hosted runtime. Historical hosted reviews must be read
+    // again from current owner/source inputs and explicitly confirmed anew.
+    private const string ProvenV1SemanticDigest =
+        "sha256:16d46c717e9d7909b8c7abadd9bc4fe83a9eab8c18e96aec9564f78f54c67ccf";
+    private const string PersistedAndroidV1RuntimeDigest =
+        "sha256:2d2604dc09a813e42ce45993af1c79d78faade22ede8e32c7af933f54537997b";
+
+    private static readonly string s_RuntimeDigest = ComputeRuntimeDigest(
+        CharacterCreationContactsSchemas.RuntimeV1, SemanticsRevision, s_RulesDigest);
+
+    // Only the evaluator's own constants feed the authoritative runtime above.
+    // Keeping this pure also lets regressions exercise future revisions without
+    // replacing any source, policy, owner or review-binding comparison.
+    private static string ComputeRuntimeDigest(string schema, string revision, string rulesDigest)
+    {
+        string semanticDigest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(new
         {
-            CharacterCreationContactsSchemas.RuntimeV1,
-            Service = typeof(CharacterCreationContactsService).FullName,
-            Semantics = typeof(CharacterContactEditSemanticsResolver).FullName,
-            Assembly = typeof(CharacterCreationContactsService).Assembly.GetName().Name,
-            Version = typeof(CharacterCreationContactsService).Assembly.GetName().Version?.ToString() ?? string.Empty
+            Schema = schema,
+            Evaluator = typeof(CharacterCreationContactsAuthorityEvaluator).FullName,
+            ContactSemantics = typeof(CharacterContactEditSemanticsResolver).FullName,
+            SemanticsRevision = revision,
+            RulesDigest = rulesDigest
         });
+        return string.Equals(semanticDigest, ProvenV1SemanticDigest, StringComparison.Ordinal)
+            ? PersistedAndroidV1RuntimeDigest
+            : semanticDigest;
+    }
 
     internal static string RulesDigest => s_RulesDigest;
     internal static string RuntimeDigest => s_RuntimeDigest;

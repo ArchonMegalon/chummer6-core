@@ -38,10 +38,9 @@ internal static class CharacterCreationPolicyConsumptionProjection
     internal static bool MatchesSource(CharacterCreationEffectivePolicyContext policy, CharacterCreationMysticAdeptPowerPointPolicy? source)
         => policy.SettingObservations is null || source is not null
             && source.SettingsProfileId == policy.SettingsProfileId
-            && CharacterCreationMysticAdeptPowerPointRules.IsValidPolicy(source)
-            && CharacterCreationSettingsObservation.TryCapture(source.CanonicalSourceXml, policy.ProfileInputsDigest,
-                policy.SettingObservations.Schema, out var expected)
-            && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(policy.SettingObservations, expected);
+            && CharacterCreationCompletionDraftTransaction.MatchesSettingsPolicy(source)
+            && CharacterCreationCompletionDraftTransaction.MatchesSettingsObservation(
+                source.CanonicalSourceXml, policy.ProfileInputsDigest, policy.SettingObservations);
 
     internal static bool HasValidObservation(CharacterCreationEffectivePolicyContext policy)
     {

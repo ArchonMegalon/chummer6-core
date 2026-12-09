@@ -18,6 +18,7 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
         if (draft is null || receipts.Count > MaximumEntries || revision <= 0) return false;
         var keys = new HashSet<string>(StringComparer.Ordinal);
         CharacterCreationLoadoutReceipt? previous = null;
+        bool manualHistory = true;
         foreach (var receipt in receipts)
         {
             if (receipt is null || receipt.Schema != CharacterCreationLoadoutReceipt.SchemaV1
@@ -29,15 +30,17 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
                 || !keys.Add(receipt.IdempotencyKeyDigest)
                 || receipt.PreviousReceiptDigest != (previous?.ReceiptDigest ?? CharacterCreationLoadoutDraftRules.RootReceiptDigest)
                 || previous is not null && receipt.PreviousContentRevision < previous.ContentRevision
-                || !ValidDraft(id, receipt.PreviousContentRevision, receipt.Draft, previous?.Draft)
+                || receipt.Draft?.Correction is not null && !manualHistory
+                || !ValidDraft(id, receipt.PreviousContentRevision, receipt.Draft, previous?.Draft, previous?.ReceiptDigest)
                 || receipt.ReceiptDigest != CharacterCreationLoadoutDraftRules.ReceiptDigest(receipt)) return false;
+            manualHistory &= receipt.Draft.CompositePurchase is null;
             previous = receipt;
         }
         return Same(draft, receipts[^1].Draft);
     }
 
     private static bool ValidDraft(CharacterWorkspaceId id, long revision, CharacterCreationLoadoutDraft? draft,
-        CharacterCreationLoadoutDraft? previous)
+        CharacterCreationLoadoutDraft? previous, string? previousReceiptDigest)
     {
         if (draft is null || draft.Schema != CharacterCreationLoadoutDraft.SchemaV1 || draft.WorkspaceId != id
             || draft.BaseContentRevision != revision || draft.DraftRevision != (previous?.DraftRevision ?? 0) + 1
@@ -48,13 +51,18 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
             || !CharacterCreationLoadoutRules.IsValidSelectedAuthority(draft.Authority)
             || !Same(draft.Authority.OriginalSelections, previous?.Selections ?? CharacterCreationLoadoutSelections.Empty)
             || !Same(draft.Authority.ProposedSelections, draft.Selections)
-            || draft.CompositePurchase is null && !Preserves(previous?.Selections ?? CharacterCreationLoadoutSelections.Empty, draft.Selections)
+            || draft.Correction is not null && (draft.CompositePurchase is not null
+                || !MatchesCorrection(draft.Correction, previous, previousReceiptDigest)
+                || !PreservesOriginalSource(previous!, draft.Authority))
+            || draft.CompositePurchase is null && draft.Correction is null
+                && !Preserves(previous?.Selections ?? CharacterCreationLoadoutSelections.Empty, draft.Selections)
             || !CharacterCreationLoadoutRules.TryProjectSelectedBasket(draft.Selections, draft.Authority,
                 out var lines, out decimal cost, out _)
             || !Same(draft.Lines, lines) || draft.PurchaseCost != cost
             || !Same(draft.Instances, CreateInstances(id, revision, lines, previous?.Instances))
             || draft.DraftDigest != CharacterCreationLoadoutDraftRules.DraftDigest(draft)) return false;
-        return draft.CompositePurchase is not null || previous is null || previous.Lines.All(line => lines.Any(current => Same(line, current)));
+        return draft.CompositePurchase is not null || draft.Correction is not null || previous is null
+            || previous.Lines.All(line => lines.Any(current => Same(line, current)));
     }
 
     internal static IReadOnlyList<CharacterCreationLoadoutInstance> CreateInstances(CharacterWorkspaceId id, long revision,
@@ -65,6 +73,31 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
                     && retained != Guid.Empty ? retained
                     : new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant(
                         $"creation-manual-loadout:{id.Value}:{revision}:{line.OptionId}:{index}")))[..16])).ToArray())).ToArray();
+
+    // Inputs have already been read from the owning workspace. Verify the whole
+    // persisted chain before exposing a correction, never just a caller's digest.
+    internal static CharacterCreationLoadoutCorrectionBinding? CorrectionFor(CharacterCreationLoadoutCompletionInputs inputs)
+    {
+        if (inputs.PendingDraft is not { CompositePurchase: null } draft
+            || inputs.Receipts is not { Count: > 0 } receipts
+            || receipts.Any(row => row.Draft.CompositePurchase is not null)
+            || !IsValidLedger(inputs.Binding.WorkspaceId, inputs.Binding.ContentRevision, draft, receipts)) return null;
+        return new(draft.DraftDigest, receipts[^1].ReceiptDigest, draft.Instances);
+    }
+
+    private static bool MatchesCorrection(CharacterCreationLoadoutCorrectionBinding correction,
+        CharacterCreationLoadoutDraft? previous, string? previousReceiptDigest)
+        => previous is { CompositePurchase: null }
+            && correction.DraftDigest == previous.DraftDigest && correction.ReceiptDigest == previousReceiptDigest
+            && Same(correction.Instances, previous.Instances);
+
+    private static bool PreservesOriginalSource(CharacterCreationLoadoutDraft previous,
+        CharacterCreationSelectedLoadoutAuthority authority)
+        => (previous.Authority.AuthorityDigest == authority.AuthorityDigest
+                || MatchesSelectedSourceContext(previous.Authority, authority))
+            && CharacterCreationLoadoutRules.TryProjectSelectedBasket(previous.Selections, authority,
+                out var originalLines, out var originalCost, out _)
+            && originalCost == previous.PurchaseCost && Same(originalLines, previous.Lines);
 
     internal static bool Preserves(CharacterCreationLoadoutSelections original, CharacterCreationLoadoutSelections proposed)
         => original.Weapons.All(proposed.Weapons.Contains) && original.Armor.All(proposed.Armor.Contains);

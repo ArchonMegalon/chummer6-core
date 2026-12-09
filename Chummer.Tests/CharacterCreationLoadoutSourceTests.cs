@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
@@ -314,6 +315,61 @@ public sealed class CharacterCreationLoadoutSourceTests
         }
         finally { Directory.Delete(root, recursive: true); }
     }
+
+    [TestMethod]
+    public void Current_stock_armor_accepts_both_empty_scalar_spellings_without_rewriting_the_owner()
+    {
+        XElement compiled = CompiledArmorForCurrentShape();
+        XElement saved = new(compiled);
+        Assert.IsFalse(compiled.Element("maxrating")!.IsEmpty);
+        foreach (XElement field in saved.Elements().Where(field => !field.HasElements && field.Value.Length == 0))
+            field.RemoveNodes();
+        Assert.IsTrue(saved.Element("maxrating")!.IsEmpty);
+        string before = saved.ToString(SaveOptions.DisableFormatting);
+
+        ValidateCurrentArmorShape(saved, compiled);
+
+        Assert.AreEqual(before, saved.ToString(SaveOptions.DisableFormatting));
+    }
+
+    [TestMethod]
+    [DataRow("duplicate")]
+    [DataRow("attribute")]
+    [DataRow("nested")]
+    [DataRow("value")]
+    public void Current_stock_armor_empty_scalar_equivalence_keeps_shape_and_effect_refusals(string change)
+    {
+        XElement compiled = CompiledArmorForCurrentShape();
+        XElement saved = new(compiled);
+        XElement field = saved.Element("maxrating")!;
+        field.RemoveNodes();
+        switch (change)
+        {
+            case "duplicate": saved.Add(new XElement(field)); break;
+            case "attribute": field.Add(new XAttribute("unexpected", "true")); break;
+            case "nested": field.Add(new XElement("unexpected")); break;
+            case "value": field.Value = "1"; break;
+        }
+        string before = saved.ToString(SaveOptions.DisableFormatting);
+
+        var exception = Assert.ThrowsExactly<TargetInvocationException>(() => ValidateCurrentArmorShape(saved, compiled));
+
+        Assert.IsInstanceOfType<InvalidDataException>(exception.InnerException);
+        Assert.AreEqual(before, saved.ToString(SaveOptions.DisableFormatting));
+    }
+
+    private static XElement CompiledArmorForCurrentShape()
+    {
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectBasket(new([], [new(ArmorId)]), Authority(),
+            out var lines, out _, out var blockers), string.Join(',', blockers));
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryBuildGraph(lines,
+            CharacterCreationLoadoutRules.Compute("current-armor-empty-scalar"), out _, out var armor));
+        return armor.Single();
+    }
+
+    private static void ValidateCurrentArmorShape(XElement saved, XElement compiled)
+        => typeof(CharacterCurrentRuleEnvironmentConsumers).GetMethod("ValidateCurrentLoadoutShape1949",
+            BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [saved, compiled, false, false]);
 
     private static CharacterCreationLoadoutAuthority Authority(string? sourceStolen = null)
     {

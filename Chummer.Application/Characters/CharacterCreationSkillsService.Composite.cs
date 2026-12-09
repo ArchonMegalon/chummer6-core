@@ -6,6 +6,27 @@ namespace Chummer.Application.Characters;
 
 public sealed partial class CharacterCreationSkillsService
 {
+    /// <summary>Validate the ordinary or composite projection using its Core authority.</summary>
+    public static bool IsValidEditorStateProjection(CharacterCreationSkillsState state) =>
+        state.CompositeInputs is null
+            ? CharacterCreationSkillsDraftIntegrity.IsValidStateProjection(state)
+            : IsValidCompositeSkillsState(state);
+
+    /// <summary>
+    /// A composite preview displays paid ranks as well as points. Match the exact
+    /// point command by replaying Core's evaluator, never by treating those
+    /// displayed ranks as point allocations. This grants no save authority.
+    /// </summary>
+    public static bool MatchesCompositePointSelection(CharacterCreationSkillsState state,
+        CharacterCreationSkillsPreview preview,
+        IReadOnlyList<CharacterCreationSkillAllocation> allocations,
+        IReadOnlyList<CharacterCreationSkillGroupAllocation> groups)
+    {
+        if (state.CompositeInputs is null || !IsValidCompositeSkillsState(state)) return false;
+        var evaluated = EvaluatePreparedState(state, new(state.Binding, allocations, groups), [], state.PendingDraft);
+        return evaluated.Result.Value is { } expected && SameComposite(preview, expected);
+    }
+
     private CharacterCreationFoundationResult<CharacterCreationSkillsState> LoadCompositeSkills(WorkspaceStoredDocument workspace)
     {
         var loaded = LoadCompletionInputs(new(workspace.Id));
@@ -36,7 +57,8 @@ public sealed partial class CharacterCreationSkillsService
             inputs.Attributes.Attributes.Single(row => row.AttributeId == "LOG").UnaugmentedCurrent,
             canSave ? [] : [CharacterCreationSkillsBlockers.PersistenceAuthorityRequired], canSave, string.Empty)
         {
-            CompositeInputs = inputs, SelectedActiveSkillPoints = inputs.SelectedActiveSkillPoints,
+            CompositeInputs = inputs, AdmittedChoiceOrigins = inputs.AdmittedChoiceOrigins,
+            SelectedActiveSkillPoints = inputs.SelectedActiveSkillPoints,
             SelectedSkillGroupPoints = inputs.SelectedSkillGroupPoints, MovementCapability = inputs.MovementCapability
         };
         return state with { SnapshotDigest = CharacterCreationSkillsDigest.Compute(state) };
@@ -71,16 +93,22 @@ public sealed partial class CharacterCreationSkillsService
             choices.SkillAllocations, choices.GroupAllocations, originalBlockers);
         if (originalBlockers.Count != 0)
             blockers.Add(CharacterCreationSkillsBlockers.DraftInvalid);
-        if (SameComposite(point.Skills, original.Skills) && SameComposite(point.Groups, original.Groups))
+        var origins = AdvanceChoiceOrigins(state.AdmittedChoiceOrigins, request.Allocations, request.GroupAllocations);
+        if (SameComposite(point.Skills, original.Skills) && SameComposite(point.Groups, original.Groups)
+            && SameComposite(origins, state.AdmittedChoiceOrigins))
             blockers.Add(CharacterCreationSkillsBlockers.DraftDuplicate);
         if (persistedDraft?.DraftRevision == long.MaxValue)
             blockers.Add(CharacterCreationSkillsBlockers.DraftConflict);
-        var draft = blockers.Count == 0 ? BuildDraft(state, point, persistedDraft) : null;
+        var draft = blockers.Count == 0 ? BuildDraft(state, point, persistedDraft, request) : null;
         var normalized = Normalize(blockers);
         var preview = new CharacterCreationSkillsPreview(CharacterCreationSkillsSchemas.PreviewV1,
             state.Binding, paid.Skills, paid.SkillGroups, state.KnowledgePointContributions,
             paid.ActiveSkillPointBudget, paid.SkillGroupPointBudget, paid.KnowledgeSkillPointBudget,
-            point.KnowledgeOverflow, normalized, true, draft is not null && normalized.Length == 0, string.Empty);
+            point.KnowledgeOverflow, normalized, true, draft is not null && normalized.Length == 0, string.Empty)
+        {
+            ChoiceOriginsDigest = draft?.ChoiceOrigins is { } captured
+                ? CharacterCreationSkillsDigest.Compute(captured) : null
+        };
         preview = preview with { PreviewDigest = CharacterCreationSkillsDigest.Compute(preview) };
         return (new(normalized.Length == 0 ? CharacterCreationFoundationOutcomes.Success
             : CharacterCreationFoundationOutcomes.Blocked, preview, normalized), draft);

@@ -8,6 +8,31 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationSkillsServiceTests
 {
     [TestMethod]
+    public void Concentrated_active_advice_buys_a_complete_skill_before_another_rating()
+    {
+        WithReadySkillsContext((store, service, id, _, _, resolver) =>
+        {
+            var skills = Load(service, id);
+            var attributes = new CharacterCreationAttributesService(store, resolver).Load(new(id)).Value!;
+            var candidates = ActiveIds.Skip(2)
+                .Select(sourceId => new CharacterCreationSkillCompletionTarget(CharacterCreationSkillKinds.Active, sourceId))
+                .ToArray();
+            var request = SkillCompletionRequest(attributes, skills, candidates) with { Targets = [], NativeLanguageSourceId = LanguageId };
+            var start = CharacterCreationSkillCompletionPlanner.Plan(attributes, skills, attributes.PendingDraft!.Allocations, request).Value!;
+            int cap = skills.Authority.MaxActiveSkillRatingCreate;
+            request = request with { FillRemainingPoints = true, ConcentrateActiveSkills = true,
+                ActivePointsToReserve = (int)start.Preview.ActiveSkillPointBudget.Remaining - cap };
+            var plan = CharacterCreationSkillCompletionPlanner.Plan(attributes, skills, attributes.PendingDraft.Allocations, request).Value!;
+            var bought = plan.Allocations.Where(row => row.Kind == CharacterCreationSkillKinds.Active && row.Rating > 0
+                && !start.Allocations.Contains(row)).ToArray();
+            Assert.AreEqual(1, bought.Length);
+            Assert.AreEqual(candidates[0].SourceId, bought[0].SourceSkillId);
+            Assert.AreEqual(cap, bought[0].Rating);
+            Assert.AreEqual(request.ActivePointsToReserve, (int)plan.Preview.ActiveSkillPointBudget.Remaining);
+        });
+    }
+
+    [TestMethod]
     public void Skill_completion_balanced_fill_meets_floors_and_fills_independent_pools_without_breaking_groups()
     {
         WithReadySkillsContext((store, service, id, _, _, resolver) =>

@@ -11,18 +11,32 @@ namespace Chummer.Application.Characters;
 /// not a Karma quote, a talent choice or a partial workspace write. The finalizer
 /// must still compose attributes, purchases, finances and lifecycle atomically.
 /// </summary>
-internal static class CharacterCreationLifeModuleMetatypeWritePlanner
+internal static partial class CharacterCreationLifeModuleMetatypeWritePlanner
 {
     internal static CharacterCreationLifeModuleMetatypeWritePlanResult Build(
         WorkspaceStoredDocument workspace, CharacterCreationFoundationDraftLedger draft,
         CharacterCreationFoundationSequenceWritePlan effects, CharacterCreationLegalOption expectedMetatype,
         ICharacterSourceDataContext context)
+        => BuildCore1958(workspace, draft, effects, expectedMetatype, context, requireFinished: true);
+
+    internal static CharacterCreationLifeModuleMetatypeWritePlanResult ObserveCurrent1958(
+        WorkspaceStoredDocument workspace, CharacterCreationFoundationDraftLedger draft,
+        CharacterCreationFoundationSequenceWritePlan effects, CharacterCreationLegalOption expectedMetatype,
+        ICharacterSourceDataContext context)
+        => BuildCore1958(workspace, draft, effects, expectedMetatype, context, requireFinished: false);
+
+    private static CharacterCreationLifeModuleMetatypeWritePlanResult BuildCore1958(
+        WorkspaceStoredDocument workspace, CharacterCreationFoundationDraftLedger draft,
+        CharacterCreationFoundationSequenceWritePlan effects, CharacterCreationLegalOption expectedMetatype,
+        ICharacterSourceDataContext context, bool requireFinished)
     {
         try
         {
             if (workspace.Document.RulesetId != RulesetDefaults.Sr5
                 || workspace.Id != draft.WorkspaceId || draft.CharacterEffectsApplied
-                || !draft.ModuleSelectionFinished || draft.DraftDigest != CharacterCreationFoundationDraftLedgerIntegrity.ComputeDigest(draft)
+                || requireFinished && !draft.ModuleSelectionFinished
+                || effects.Semantics != (requireFinished ? "life-module-full-effect-graph/v1" : "life-module-current-effect-observation/v1")
+                || draft.DraftDigest != CharacterCreationFoundationDraftLedgerIntegrity.ComputeDigest(draft)
                 || draft.BaseRawCharacterXmlDigest != CharacterCreationFoundationDraftLedgerIntegrity.ComputeRawCharacterXmlDigest(workspace.Document.Content)
                 || effects.WorkspaceId != workspace.Id || effects.DraftDigest != draft.DraftDigest
                 || effects.DraftRevision != draft.DraftRevision || effects.RawCharacterXmlDigest != draft.BaseRawCharacterXmlDigest
@@ -31,11 +45,12 @@ internal static class CharacterCreationLifeModuleMetatypeWritePlanner
                 || !context.TryResolveCreationMetatypeCatalog(out var catalog) || !catalog.IsAuthoritative
                 || catalog.Blockers.Count != 0 || !catalog.SourceContext.IsAuthoritative || catalog.SourceContext.Blockers.Count != 0
                 || !CharacterCreationFoundationDraftLedgerIntegrity.IsCanonicalDigest(catalog.SourceContext.AuthorityDigest)
-                || catalog.Options.SingleOrDefault(option => option.Label == draft.RequestedMetatype)
+                || CharacterCreationMetatypeSelectionRules.Resolve(catalog, draft.RequestedMetatype, draft.MetatypeIdentity)
                     is not { IsEnabled: true, Blockers.Count: 0, GrantedQualities.Count: <= 32 } metatype
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
                     CharacterCreationFoundationService.MapMetatypeOption(metatype), expectedMetatype)
-                || !context.TryResolveCreationLifeModuleMetatypeSources(metatype.OptionId, out var sources)
+                || metatype.ParentMetatypeLabel != draft.ParentMetatypeLabel
+                || !context.TryResolveCreationLifeModuleMetatypeSources(metatype.MetatypeIdentity ?? new(metatype.OptionId), out var sources)
                 || sources.Count != metatype.GrantedQualities.Count
                 || sources.Any(source => !CharacterCreationTalentQualitySourceRules.IsValidSource(source))
                 || sources.Select(source => source.SourceId).Distinct(StringComparer.Ordinal).Count() != sources.Count)
@@ -61,7 +76,41 @@ internal static class CharacterCreationLifeModuleMetatypeWritePlanner
             var improvements = new List<XElement>();
             var gear = new List<(XElement Saved, CharacterCreationTalentGearSource Source)>();
             var flags = new HashSet<string>(StringComparer.Ordinal);
-            if (metatype.BaseBonuses is { } bonuses)
+            CharacterCreationCentaurBiologyPlan10691? centaur = null;
+            bool isCentaur = metatype.OptionId == CharacterCreationCentaurNaturalWeapon10680.MetatypeId;
+            if (isCentaur)
+            {
+                if (!TryCentaur10691(context, seed, metatype, sources, out centaur, out var biology))
+                    return Failed(CharacterCreationFoundationBlockers.FinalizationEffectUnsupported);
+                qualities.AddRange(biology!.Element("qualities")!.Elements());
+                improvements.AddRange(biology.Element("improvements")!.Elements());
+                flags.UnionWith(["magenabled", "critter"]);
+            }
+            XElement[] critterPowers = [];
+            if (CharacterCreationLifeModulePixie9115.IsPixie(metatype))
+            {
+                if (!CharacterCreationLifeModulePixie9115.TryCompilePowers(metatype, seed, out critterPowers, out var links))
+                    return Failed(CharacterCreationFoundationBlockers.FinalizationEffectUnsupported);
+                flags.UnionWith(["magenabled", "critter"]);
+                improvements.AddRange(CharacterCreationLifeModulePixie9115.InnateEffects(metatype));
+                improvements.AddRange(links);
+            }
+            bool isSasquatch = metatype.OptionId == CharacterCreationSasquatch10724.MetatypeId;
+            XElement? sasquatch = null;
+            if (isSasquatch)
+            {
+                if (!CharacterCreationSasquatch10724.TryBuild(context, seed, out var plan10724) || plan10724 is null
+                    || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(metatype with { IsEnabled = false,
+                        Blockers = [CharacterCreationMetatypeCatalogBlockers.SpecialSemanticsUnsupported] }, plan10724.Species.Metatype)
+                    || sources is not [var uneducated] || uneducated.SourceId != plan10724.QualitySource.SourceId.ToString("D")
+                    || !XNode.DeepEquals(XElement.Parse(uneducated.CanonicalSourceXml), XElement.Parse(plan10724.QualitySource.SourceXml))
+                    || !CharacterCreationSasquatch10724.TryConsume(context, seed, plan10724, out sasquatch))
+                    return Failed(CharacterCreationFoundationBlockers.FinalizationEffectUnsupported);
+                qualities.AddRange(sasquatch!.Element("qualities")!.Elements());
+                improvements.AddRange(sasquatch.Element("improvements")!.Elements());
+                flags.UnionWith(["magenabled", "critter"]);
+            }
+            if (!isCentaur && !isSasquatch && metatype.BaseBonuses is { } bonuses)
             {
                 if (bonuses.Armor < 0 || bonuses.Reach < 0 || bonuses.LifestyleCostPercent < 0)
                     return Failed(CharacterCreationFoundationBlockers.FinalizationEffectUnsupported);
@@ -71,9 +120,16 @@ internal static class CharacterCreationLifeModuleMetatypeWritePlanner
                     ("LifestyleCost", bonuses.LifestyleCostPercent, string.Empty)
                 })
                     if (value != 0) improvements.Add(CharacterCreationAwakenedLegacyProjector.Improvement(
-                        type, string.Empty, metatype.OptionId, "Metatype", value, unique));
+                        type, string.Empty, metatype.MetatypeIdentity?.ParentMetatypeOptionId ?? metatype.OptionId, "Metatype", value, unique));
             }
-            for (int index = 0; index < sources.Count; index++)
+            if (!isCentaur && !isSasquatch && (metatype.MetatypeIdentity is not null || CharacterCreationLifeModulePixie9115.IsPixie(metatype)))
+            {
+                if (!CharacterCreationLifeModuleRacialGrants8590.TryProject(metatype, sources, seed,
+                    out var racialQualities, out var racialEffects))
+                    return Failed(CharacterCreationFoundationBlockers.FinalizationEffectUnsupported);
+                qualities.AddRange(racialQualities); improvements.AddRange(racialEffects);
+            }
+            else if (!isCentaur && !isSasquatch) for (int index = 0; index < sources.Count; index++)
             {
                 var source = sources[index];
                 var declaration = metatype.GrantedQualities[index];
@@ -83,14 +139,20 @@ internal static class CharacterCreationLifeModuleMetatypeWritePlanner
                     return Failed(CharacterCreationFoundationBlockers.FinalizationEffectLedgerConflict);
                 string id = CharacterCreationFinalizationProjector.StableGuid($"life-module-racial:{seed}:{source.SourceId}").ToString("D");
                 string extra = CharacterCreationAwakenedLegacyProjector.CompileBonus(definition.Element("bonus"),
-                    string.Empty, [], source, id, flags, improvements, gear);
+                    string.Empty, [], source, id, flags, improvements, gear,
+                    retainUnresolvedDefensePenalty: metatype.MetatypeIdentity?.MetavariantOptionId is not null);
                 if (!CharacterCreationLegacySourceProjector.TryBuildGrantedQualityInstance(source, id, extra, "Metatype", out var saved))
                     return Failed(CharacterCreationFoundationBlockers.FinalizationEffectUnsupported);
                 qualities.Add(saved);
             }
             var other = new XElement("character", new XElement("qualities", existing.Concat(planned)));
             foreach (var source in sources)
-                CharacterCreationAwakenedLegacyProjector.CheckRestrictions(XElement.Parse(source.CanonicalSourceXml), other, qualities, flags);
+                if (isCentaur || isSasquatch)
+                    CharacterCreationBiologicalMetatype10724.CheckRestrictions(metatype, source, other, qualities, flags);
+                else if (metatype.MetatypeIdentity is not null || CharacterCreationLifeModulePixie9115.IsPixie(metatype))
+                    CharacterCreationLifeModuleRacialGrants8590.CheckRestrictions(metatype, source, other, qualities, flags);
+                else
+                    CharacterCreationAwakenedLegacyProjector.CheckRestrictions(XElement.Parse(source.CanonicalSourceXml), other, qualities, flags);
             // Reverse restrictions matter too: a module quality cannot silently
             // forbid a racial grant simply because the module plan was made first.
             if (!context.TryResolveCreationFoundationEffectSources(out var effectSources) || effectSources is null
@@ -111,15 +173,25 @@ internal static class CharacterCreationLifeModuleMetatypeWritePlanner
 
             if (!context.TryResolveCreationMetatypeCatalog(out var finalCatalog)
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(catalog, finalCatalog)
-                || !context.TryResolveCreationLifeModuleMetatypeSources(metatype.OptionId, out var finalSources)
+                || !context.TryResolveCreationLifeModuleMetatypeSources(metatype.MetatypeIdentity ?? new(metatype.OptionId), out var finalSources)
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(sources, finalSources))
                 return Failed(CharacterCreationFoundationBlockers.SourceDigestConflict);
-            var plan = new CharacterCreationLifeModuleMetatypeWritePlan("life-module-racial-contribution/v1",
+            var plan = new CharacterCreationLifeModuleMetatypeWritePlan(requireFinished ? "life-module-racial-contribution/v1"
+                : "life-module-current-racial-observation/v1",
                 draft.DraftDigest, effects.PlanDigest, metatype, catalog.SourceContext, sources,
                 qualities.Select(item => item.ToString(SaveOptions.DisableFormatting)).ToArray(),
                 improvements.Select(item => item.ToString(SaveOptions.DisableFormatting)).ToArray(),
                 gear.Select(item => item.Saved.ToString(SaveOptions.DisableFormatting)).ToArray(),
-                flags.Order(StringComparer.Ordinal).ToArray(), string.Empty);
+                flags.Order(StringComparer.Ordinal).ToArray(), string.Empty)
+            {
+                CentaurWeaponXml10691 = centaur is null ? null : [centaur.NaturalWeapon.WeaponXml],
+                CentaurPowerXml10691 = centaur?.NaturalWeapon.PowerXml,
+                CritterPowerXml9115 = critterPowers.Length == 0 ? null
+                : critterPowers.Select(item => item.ToString(SaveOptions.DisableFormatting)).ToArray(),
+
+                SasquatchWeaponXml10724 = sasquatch?.Element("weapons")!.Elements().Select(e => e.ToString(SaveOptions.DisableFormatting)).ToArray(),
+                SasquatchPowerXml10724 = sasquatch?.Element("critterpowers")!.Elements().Select(e => e.ToString(SaveOptions.DisableFormatting)).ToArray()
+            };
             return new(plan with { PlanDigest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(plan) }, []);
         }
         catch (Exception error) when (error is XmlException or ArgumentException or InvalidOperationException

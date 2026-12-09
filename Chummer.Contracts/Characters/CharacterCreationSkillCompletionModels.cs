@@ -73,6 +73,11 @@ public sealed record CharacterCreationSkillCompletionRequest(
     /// unchanged. False preserves existing behavior and serialized identity.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool FillRemainingPoints { get; init; }
+
+    /// <summary>For automatic spending, buy complete active skills in preference order,
+    /// then unlock eligible trained-only skills. Any residual active points stay available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ConcentrateActiveSkills { get; init; }
 }
 
 /// <summary>

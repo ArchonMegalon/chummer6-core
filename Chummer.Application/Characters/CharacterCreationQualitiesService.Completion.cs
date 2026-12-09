@@ -123,7 +123,8 @@ public sealed partial class CharacterCreationQualitiesService
             { SavedQualitiesState = state.PendingDraft is null ? null : state };
         if (knowledgeModifiers)
         {
-            var authority = KnowledgeCompletionAuthority(inputs.Authority);
+            var authority = CharacterCreationPurchasedQualityPrerequisites.Extend(
+                KnowledgeCompletionAuthority(inputs.Authority), inputs.PrerequisiteDraft, inputs.Binding);
             inputs = inputs with { Authority = authority, Binding = inputs.Binding with { AuthorityDigest = authority.AuthorityDigest } };
         }
         inputs = inputs with { SnapshotDigest = CharacterCreationQualitiesRules.ComputeCompletionInputsDigest(inputs) };
@@ -195,7 +196,7 @@ public sealed partial class CharacterCreationQualitiesService
             return Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
                 CharacterCreationAttributesBlockers.AuthorityUnavailable);
         cancellationToken.ThrowIfCancellationRequested();
-        var attributesResult = session.Preview(attributeAllocations);
+        var attributesResult = session.PreviewCompletion(attributeAllocations);
         if (attributesResult.Value is not { } attributes
             || attributes.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate))
             return new(CharacterCreationFoundationOutcomes.Blocked, null, attributesResult.Blockers);
@@ -255,7 +256,8 @@ public sealed partial class CharacterCreationQualitiesService
             // Validate the unchanged saved authority/history first, then the exact
             // deterministic extension of its disabled catalog. Never rewrite a draft.
             if (!CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
-                    inputs.Authority, KnowledgeCompletionAuthority(saved.Authority))) return false;
+                    inputs.Authority, CharacterCreationPurchasedQualityPrerequisites.Extend(
+                        KnowledgeCompletionAuthority(saved.Authority), inputs.PrerequisiteDraft, inputs.Binding))) return false;
             var historical = inputs with { Authority = saved.Authority,
                 Binding = inputs.Binding with { AuthorityDigest = saved.Authority.AuthorityDigest } };
             historical = historical with { SnapshotDigest = CharacterCreationQualitiesRules.ComputeCompletionInputsDigest(historical) };

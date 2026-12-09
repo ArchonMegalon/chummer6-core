@@ -38,7 +38,17 @@ public sealed record CharacterCreationCompletionPlanRequest(
     bool PermitNegativeQualityAdditions = false)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationVehicleCompletionRequest? Vehicles { get; init; }
+
+
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationCampaignBinding? CampaignAuthority { get; init; }
+
+    /// <summary>Explicit finalization-only round allocation. Null preserves historical
+    /// bytes. This neither purchases rounds nor relaxes original equipment locks.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationInitialAmmunitionLoad3847>? InitialAmmunitionLoads3847 { get; init; }
 
     /// <summary>The caller's coverage requirement, retained by every candidate
     /// and review. None preserves legacy behavior; it does not imply coverage.</summary>
@@ -99,6 +109,19 @@ public sealed record CharacterCreationCompletionPlanRequest(
     // Explicit profile execution selection, never a private capability.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ProfileSettingsExecutionSchema { get; init; }
+
+    // Explicit result selections; null retains historical plan bytes.
+    // Neither Complete nor a different result selection implies these versions.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EssenceResultSchema { get; init; }
+
+    // Independent fresh opt-in; null retains historical review bytes.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? AugmentationEvaluationSchema { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? EquipmentReviewSchema { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LifecycleResultSchema { get; init; }
 }
 
 /// <summary>

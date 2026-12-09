@@ -13,6 +13,21 @@ namespace Chummer.Application.Workspaces;
 /// </summary>
 internal static class WorkspaceContinuationReceiptConsistency
 {
+    // Initial completion grants can be reconstructed only when the retained
+    // graph accounts for every revision after Core's bootstrap. Absence of a
+    // Skills draft/ledger by itself is not evidence that no player choice was
+    // made: removed or unavailable history must not create automatic origins.
+    // The caller still validates bootstrap, each domain and current sources;
+    // this coverage check alone grants neither provenance nor mutation rights.
+    internal static bool HasCompleteInitialCreationRevisionCoverage(WorkspaceStoredDocument workspace)
+    {
+        var revisions = new Dictionary<long, string>();
+        return workspace.ContentRevision > 1 && workspace.ContentRevision == workspace.SavedRevision
+            && AddState(workspace.Document.AuxiliaryState, revisions)
+            && revisions.Count == workspace.ContentRevision - 1
+            && revisions.Keys.All(revision => revision > 1 && revision <= workspace.ContentRevision);
+    }
+
     internal static bool IsValid(WorkspaceContinuationSnapshot candidate)
     {
         var revisions = new Dictionary<long, string>();

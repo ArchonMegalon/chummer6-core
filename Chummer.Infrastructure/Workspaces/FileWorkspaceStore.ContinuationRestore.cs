@@ -86,7 +86,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceContinuationRestoreCa
                     // expired or canceled permit through the runner replacement.
                     // A rejected attempt may conservatively rotate only the slot.
                     admission.ValidateFinalFence();
-                });
+                }, continuationAdmission: admission);
 
             // The rename is already a known commit. Reopen trouble must not be
             // reported as permission to repeat the write. Keep the local receipt.

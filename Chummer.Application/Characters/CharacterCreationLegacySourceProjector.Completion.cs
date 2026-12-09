@@ -59,7 +59,35 @@ public static partial class CharacterCreationLegacySourceProjector
             || container.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))) return false;
         foreach (var effect in container.Elements())
         {
-            if (racial || effect.HasAttributes || effect.Name.Namespace != XNamespace.None) return false;
+            if (effect.HasAttributes || effect.Name.Namespace != XNamespace.None) return false;
+            if (racial)
+            {
+                // Racial grants compile ONLY the exact shared literal resistance
+                // grammar (AwakenedLegacyProjector case cluster): no children,
+                // non-negative invariant integer value. Everything else fails
+                // closed exactly as before, so no future Lifestyle-changing
+                // racial grant can slip through this independence proof.
+                switch (effect.Name.LocalName)
+                {
+                    case "pathogencontactresist":
+                    case "pathogeningestionresist":
+                    case "pathogeninhalationresist":
+                    case "pathogeninjectionresist":
+                    case "toxincontactresist":
+                    case "toxiningestionresist":
+                    case "toxininhalationresist":
+                    case "toxininjectionresist":
+                        if (effect.HasElements
+                            || !int.TryParse(effect.Value, System.Globalization.NumberStyles.None,
+                                System.Globalization.CultureInfo.InvariantCulture, out int racialResistance)
+                            || racialResistance < 0)
+                            return false;
+                        break;
+                    default:
+                        return false;
+                }
+                continue;
+            }
             switch (effect.Name.LocalName)
             {
                 case "enableattribute":
@@ -110,7 +138,7 @@ public static partial class CharacterCreationLegacySourceProjector
     /// </summary>
     internal static bool TryProjectCompletionQualityEffects(
         IReadOnlyList<CharacterCreationQualitySelection> sourceAdmittedSelections,
-        out IReadOnlyList<SourceQualityEffect> effects)
+        out IReadOnlyList<SourceQualityEffect> effects, bool lifestyleSourceMode = false)
     {
         effects = [];
         if (sourceAdmittedSelections is null)
@@ -120,9 +148,9 @@ public static partial class CharacterCreationLegacySourceProjector
         foreach (CharacterCreationQualitySelection selection in sourceAdmittedSelections)
         {
             if (selection is null
-                || selection.SourceExecutionSchema is not (null or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
+                || selection.SourceExecutionSchema is not (null or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 or CharacterCreationKarmaQualityPrompts.SourceSchema)
                 || !TryReadSelectedQualityDefinition(selection, selection.ResolvedArmCount,
-                    out _, out QualityDefinition definition))
+                    out _, out QualityDefinition definition, lifestyleSourceMode))
                 return false;
 
             // Match ordinary graph order and multiplicity, including first-level
@@ -159,11 +187,15 @@ public static partial class CharacterCreationLegacySourceProjector
         CharacterCreationQualitySelection selection,
         int? armCount,
         out XElement source,
-        out QualityDefinition definition)
+        out QualityDefinition definition, bool lifestyleSourceMode = false)
     {
         source = null!;
         definition = null!;
+        if (selection?.SourceExecutionSchema == CharacterCreationKarmaQualityPrompts.SourceSchema)
+            return CharacterCreationKarmaQualityPrompts.TryPrepare(selection, out var plain, out _, requireAnswer: false)
+                && TryReadSelectedQualityDefinition(plain, armCount, out source, out definition, lifestyleSourceMode);
         if (selection is null
+            || !CharacterCreationForbiddenQualities.CanProject(selection.SourceNodeXml, selection.OwnedPrerequisite)
             || selection.SourceExecutionSchema is not (null or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
             || selection.SourceNodeXml is not
                 { Length: > 0 and <= CharacterCreationQualitiesRules.MaximumSourceNodeLength }
@@ -175,9 +207,10 @@ public static partial class CharacterCreationLegacySourceProjector
         XElement? parsedSource = ParseBoundedSource(
             selection.SourceNodeXml,
             "quality",
-            s_QualitySourceChildren);
+            s_QualitySourceChildren, allowOwnedRequirements: selection.OwnedPrerequisite is not null
+                || CharacterCreationForbiddenQualities.IsSupported(selection.SourceNodeXml));
         if (parsedSource is null
-            || !TryReadQualityDefinition(parsedSource, out QualityDefinition parsedDefinition, armCount, selection.SourceExecutionSchema)
+            || !TryReadQualityDefinition(parsedSource, out QualityDefinition parsedDefinition, armCount, selection.SourceExecutionSchema, lifestyleSourceMode)
             || parsedDefinition.SourceId != selection.SourceId
             || !string.Equals(parsedDefinition.Name, selection.Name, StringComparison.Ordinal)
             || parsedDefinition.Type != selection.Type

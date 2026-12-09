@@ -26,8 +26,19 @@ public sealed record CharacterCreationLifeModuleMetatypeWritePlan(string Semanti
     IReadOnlyList<CharacterCreationTalentQualitySource> Sources, IReadOnlyList<string> QualityXml,
     IReadOnlyList<string> ImprovementXml, IReadOnlyList<string> GearXml, IReadOnlyList<string> Flags, string PlanDigest)
 {
-    [JsonIgnore]
-    public CharacterCreationLifeModuleMetatypeWriteSummary Summary => new(Metatype.OptionId, Metatype.Label,
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? CentaurWeaponXml10691 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? CentaurPowerXml10691 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SasquatchWeaponXml10724 { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SasquatchPowerXml10724 { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? CritterPowerXml9115 { get; init; }
+
+    [JsonIgnore] public CharacterCreationLifeModuleMetatypeWriteSummary Summary => new(Metatype.OptionId, Metatype.Label,
         Metatype.KarmaCost, QualityXml.Count, ImprovementXml.Count, GearXml.Count, PlanDigest);
 }
 

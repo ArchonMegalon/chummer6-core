@@ -104,6 +104,21 @@ public static class CharacterCreationCompletionPreservationRules
                 selected.TotalKarmaInvestment, selected.Contacts, selected.Lifestyles)
                 { Loadout = selected.Loadout ?? originalSelections.Loadout };
         }
+        // Retained augmentation prices depend on these creation choices. Replaying
+        // their unchanged attributes must not reopen another locked stage, even
+        // when the caller offers ordinary Finish change permissions.
+        if (skills.Attributes.IsAugmentationContextLocked
+            && (!CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    originalAttributes.OrderBy(row => row.AttributeId, StringComparer.Ordinal),
+                    proposedAttributes.OrderBy(row => row.AttributeId, StringComparer.Ordinal))
+                || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(skills.Allocations, proposed.SkillAllocations)
+                || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(skills.GroupAllocations, proposed.GroupAllocations)
+                || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    skills.CompositeBaseline?.Selections.SkillKarmaPurchases ?? [], proposed.SkillKarmaPurchases ?? [])
+                || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(originalSelections.Magic, proposed.MagicSelections)
+                || !originalSelections.QualityOptionIds.Order(StringComparer.Ordinal)
+                    .SequenceEqual(proposed.QualityOptionIds.Order(StringComparer.Ordinal), StringComparer.Ordinal)))
+            return [CharacterCreationDraftEditBlockers.AugmentationContextLocked];
         // Only the synchronous owner-bound workflow or transaction-admitted replay
         // can reach this exception. Public Check and ordinary Finish retain old rules.
         bool replacing = attributesReplacement != false
@@ -176,7 +191,7 @@ public static class CharacterCreationCompletionPreservationRules
                 && Retains(originalSelections.Loadout.Armor, proposed.Loadout.Armor, value => value.OptionId,
                     (before, after) => before == after));
         preserved &= stage == CharacterCreationCompositeEditStage.Resources || proposed.TotalKarmaInvestment >= originalSelections.KarmaInvestment;
-        preserved &= Retains(stage == CharacterCreationCompositeEditStage.Contacts ? proposed.Contacts : originalSelections.Contacts, proposed.Contacts, value => value.ContactId,
+        preserved &= Retains((stage == CharacterCreationCompositeEditStage.Contacts || CharacterCreationContactsReplacementExecution.AuthorizesPreservation(skills, proposed)) ? proposed.Contacts : originalSelections.Contacts, proposed.Contacts, value => value.ContactId,
             (before, after) => CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(before, after));
         preserved &= Retains(stage == CharacterCreationCompositeEditStage.Lifestyles ? proposed.Lifestyles : originalSelections.Lifestyles, proposed.Lifestyles, value => value.LifestyleId,
             (before, after) => CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(before, after));

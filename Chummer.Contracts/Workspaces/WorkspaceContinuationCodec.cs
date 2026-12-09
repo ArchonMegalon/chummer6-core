@@ -1,6 +1,8 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
+using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 
@@ -105,7 +107,8 @@ public static class WorkspaceContinuationCodec
 
             // Re-encoding proves there were no ignored, defaulted, normalized,
             // shadowed, or dropped fields at any depth. Object order/whitespace
-            // and equivalent JSON string escaping are not data changes.
+            // and equivalent JSON string escaping are not data changes, except
+            // for the typed dictionary order retained by Play receipt digests.
             byte[] encoded = Encode(decoded, maximumBytes);
             if (!encoded.AsSpan().SequenceEqual(CanonicalBytes(root, maximumBytes)))
                 return false;
@@ -172,27 +175,44 @@ public static class WorkspaceContinuationCodec
     {
         using BoundedBuffer buffer = new(maximumBytes);
         using (Utf8JsonWriter writer = new(buffer, new JsonWriterOptions { MaxDepth = MaximumJsonDepth }))
-            WriteCanonical(element, writer);
+            WriteCanonical(element, writer, GetEncodingOptions(maximumBytes).GetTypeInfo(typeof(TransferEnvelope)));
         return buffer.ToArray();
     }
 
-    private static void WriteCanonical(JsonElement element, Utf8JsonWriter writer)
+    private static void WriteCanonical(JsonElement element, Utf8JsonWriter writer,
+        JsonTypeInfo? contract, bool preserveMemberOrder = false)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
             writer.WriteStartObject();
-            foreach (JsonProperty property in element.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+            IEnumerable<JsonProperty> properties = element.EnumerateObject();
+            if (!preserveMemberOrder)
+                properties = properties.OrderBy(property => property.Name, StringComparer.Ordinal);
+            foreach (JsonProperty property in properties)
             {
                 writer.WritePropertyName(property.Name);
-                WriteCanonical(property.Value, writer);
+                Type? memberType = contract?.Kind == JsonTypeInfoKind.Object
+                    ? contract.Properties.FirstOrDefault(member => !member.IsExtensionData
+                        && member.Name == property.Name)?.PropertyType
+                    : contract?.Kind == JsonTypeInfoKind.Dictionary ? contract.ElementType : null;
+                // Play receipts hash typed serialization of this dictionary in
+                // insertion order. Follow declared contracts, never JSON shape:
+                // extension data/JsonElement members with the same name still
+                // need ordinary canonical sorting, even inside a copied sheet.
+                WriteCanonical(property.Value, writer,
+                    memberType is null ? null : contract!.Options.GetTypeInfo(memberType),
+                    contract?.Type == typeof(CharacterSheetDerivedSection)
+                        && property.Name == nameof(CharacterSheetDerivedSection.OtherPoolsAndModifiers));
             }
             writer.WriteEndObject();
         }
         else if (element.ValueKind == JsonValueKind.Array)
         {
             writer.WriteStartArray();
+            JsonTypeInfo? itemContract = contract?.Kind == JsonTypeInfoKind.Enumerable
+                && contract.ElementType is { } itemType ? contract.Options.GetTypeInfo(itemType) : null;
             foreach (JsonElement item in element.EnumerateArray())
-                WriteCanonical(item, writer);
+                WriteCanonical(item, writer, itemContract);
             writer.WriteEndArray();
         }
         else

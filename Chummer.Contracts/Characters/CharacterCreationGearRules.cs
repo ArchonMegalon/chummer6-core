@@ -13,6 +13,66 @@ public static class CharacterCreationGearRules
     public static string ReceiptLedgerRootDigest { get; } = ComputeUtf8(
         "chummer.sr5.creation-gear-receipt-ledger.root.v1");
 
+    public static string ComputeCatalogRulesDigest(int maximumAvailability, bool includesStockComponents)
+    {
+        var rules = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            [nameof(CharacterCreationGearSchemas.RulesV1)] = CharacterCreationGearSchemas.RulesV1,
+            ["MaximumAvailability"] = maximumAvailability,
+            ["MaximumBasketLines"] = 4096,
+            ["MaximumQuantityPerLine"] = 1_000_000,
+            ["FixedNumericCostOnly"] = true,
+            ["FixedNumericAvailabilityOnly"] = true,
+            ["RatingZeroOnly"] = true,
+            ["NoModifiersOrFollowUpPrompts"] = true,
+            ["FullLegacySourceNodeCaptured"] = true,
+            ["SourceNodeDigestBoundToLine"] = true
+        };
+        if (includesStockComponents)
+            rules["IncludedGearSchema"] = "chummer.sr5.creation-included-gear.v1";
+        return Compute(rules);
+    }
+
+    // A saved basket may predate support for source-defined included equipment.
+    // Recognize only the exact earlier catalog for these same live source bytes.
+    // The caller separately reprices every saved line and verifies its funding and ledger.
+    public static bool MatchesRetainedCatalog(CharacterCreationGearDraft draft, CharacterCreationGearAuthority current)
+    {
+        if (!DigestsEqual(draft.SourceDigest, current.SourceDigest) ||
+            !DigestsEqual(draft.RuntimeDigest, current.RuntimeDigest))
+            return false;
+        if (DigestsEqual(draft.RulesDigest, current.RulesDigest))
+            return DigestsEqual(draft.AuthorityDigest, current.AuthorityDigest);
+
+        string legacyRules = ComputeCatalogRulesDigest(current.MaximumAvailability, includesStockComponents: false);
+        if (!current.IsAuthoritative || !DigestsEqual(draft.RulesDigest, legacyRules) ||
+            !DigestsEqual(current.RulesDigest, ComputeCatalogRulesDigest(current.MaximumAvailability, includesStockComponents: true)))
+            return false;
+
+        var legacyOptions = current.Options.Select(option =>
+        {
+            if (option.IncludedSources is null)
+                return option;
+            // The previous catalog treated a stock package as an indivisible,
+            // unsupported row. Focus options used their separate source validation.
+            var blockers = option.FocusSource is null
+                ? option.Blockers.Append(CharacterCreationGearBlockers.UnsupportedSemantics)
+                    .Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray()
+                : option.Blockers;
+            var legacy = option with
+            {
+                IncludedSources = null,
+                SourceAnchorIds = [$"gear.xml#gear:{option.SourceId:D}"],
+                IsSelectable = blockers.Count == 0,
+                Blockers = blockers,
+                OptionDigest = string.Empty
+            };
+            return legacy with { OptionDigest = ComputeOptionDigest(legacy) };
+        }).ToArray();
+        var historical = current with { Options = legacyOptions, RulesDigest = legacyRules, AuthorityDigest = string.Empty };
+        return DigestsEqual(draft.AuthorityDigest, ComputeAuthorityDigest(historical));
+    }
+
     public static string ComputeSourceNodeDigest(string sourceNodeXml) => ComputeDirect(writer =>
     {
         writer.WriteStartObject();
@@ -94,7 +154,7 @@ public static class CharacterCreationGearRules
         out CharacterCreationGearBudget budget,
         out string[] blockers)
         => TryProjectBasketCore(requested, authority?.Options, authority?.MaximumBasketLines ?? 0,
-            authority?.MaximumQuantityPerLine ?? 0, totalStartingNuyen, IsValidAuthority(authority),
+            authority?.MaximumQuantityPerLine ?? 0, authority?.MaximumAvailability ?? 0, totalStartingNuyen, IsValidAuthority(authority),
             out lines, out budget, out blockers);
 
     // Shared pricing kernel. The ordinary and selected-history entry points
@@ -104,6 +164,7 @@ public static class CharacterCreationGearRules
         IReadOnlyList<CharacterCreationGearCatalogOption>? options,
         int maximumBasketLines,
         int maximumQuantityPerLine,
+        int maximumAvailability,
         decimal totalStartingNuyen,
         bool authorityValid,
         out CharacterCreationGearLine[] lines,
@@ -155,6 +216,13 @@ public static class CharacterCreationGearRules
                         : option.Blockers);
                     continue;
                 }
+                if (selection.Focus is not null || option.Category == "Foci")
+                {
+                    if (!CharacterCreationFocusSelectionRules.TryProject(selection, option, options!, maximumAvailability, maximumQuantityPerLine, out var focusLine))
+                        findings.Add(selection.Focus?.Stack is not null ? CharacterCreationFocusSelectionRules.StackUnsupported : CharacterCreationFocusSelectionRules.Invalid);
+                    else projected.Add(focusLine!);
+                    continue;
+                }
                 decimal lineCost;
                 try
                 {
@@ -181,16 +249,19 @@ public static class CharacterCreationGearRules
                     option.SourceAnchorIds,
                     option.SourceNodeXml,
                     option.SourceNodeDigest,
-                    string.Empty);
+                    string.Empty) { IncludedSources = option.IncludedSources?.ToArray() };
                 projected.Add(candidate with { LineDigest = ComputeLineDigest(candidate) });
             }
         }
 
+        decimal retainedCost = 0m;
+        if (!CharacterCreationFocusSelectionRules.TryValidateBasket(projected, out retainedCost))
+            findings.Add(CharacterCreationFocusSelectionRules.OwnedInvalid);
         decimal basketCost = 0m;
         try
         {
             basketCost = projected.Aggregate(
-                0m,
+                retainedCost,
                 (sum, item) => checked(sum + item.TotalCost));
         }
         catch (OverflowException)
@@ -284,7 +355,7 @@ public static class CharacterCreationGearRules
         CharacterCreationSelectedGearAuthority? witness, decimal totalStartingNuyen,
         out CharacterCreationGearLine[] lines, out CharacterCreationGearBudget budget, out string[] blockers)
         => TryProjectBasketCore(requested, witness?.Options, witness?.MaximumBasketLines ?? 0,
-            witness?.MaximumQuantityPerLine ?? 0, totalStartingNuyen, IsValidSelectedAuthority(witness),
+            witness?.MaximumQuantityPerLine ?? 0, witness?.MaximumAvailability ?? 0, totalStartingNuyen, IsValidSelectedAuthority(witness),
             out lines, out budget, out blockers);
 
     private static bool ValidSelectedIds(IReadOnlyList<string>? ids, int maximum)
@@ -326,6 +397,10 @@ public static class CharacterCreationGearRules
         && option.SourceId != Guid.Empty
         && !string.IsNullOrWhiteSpace(option.Name)
         && !string.IsNullOrWhiteSpace(option.Category)
+        && (option.FocusSource is null
+            ? !option.IsSelectable || option.Category != "Foci"
+            : CharacterCreationFocusSelectionRules.TryReadSource(option.SourceNodeXml, out var focusSource)
+                && focusSource == option.FocusSource)
         && option.PackageCost >= 0m
         && option.PackageQuantity > 0
         && option.Availability >= 0
@@ -437,6 +512,16 @@ public static class CharacterCreationGearRules
         writer.WriteBoolean("AvailabilityIsExact", value.AvailabilityIsExact);
         WriteStrings(writer, "Blockers", value.Blockers);
         writer.WriteString("Category", value.Category);
+        if (value.FocusSource is not null)
+        {
+            writer.WritePropertyName("FocusSource");
+            WriteCanonical(JsonSerializer.SerializeToElement(value.FocusSource), writer);
+        }
+        if (value.IncludedSources is not null)
+        {
+            writer.WritePropertyName("IncludedSources");
+            WriteCanonical(JsonSerializer.SerializeToElement(value.IncludedSources), writer);
+        }
         writer.WriteBoolean("IsSelectable", value.IsSelectable);
         writer.WriteString("Legality", value.Legality);
         writer.WriteString("Name", value.Name);

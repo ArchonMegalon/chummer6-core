@@ -77,6 +77,10 @@ public sealed record CharacterCreationCompletionDraftReview(
     public const string SchemaV1 = "chummer.character-creation-completion-draft-review.v1";
     public string? OwnerScopeDigest { get; init; }
     public string? OwnerStampDigest { get; init; }
+
+    // The local imported workspace and its retained rules at the time of review.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? RetainedWorkspaceDigest { get; init; }
 }
 
 public static class CharacterCreationCompletionDraftReviewRules

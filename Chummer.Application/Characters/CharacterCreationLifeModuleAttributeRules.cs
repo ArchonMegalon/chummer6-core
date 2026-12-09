@@ -33,8 +33,13 @@ internal static class CharacterCreationLifeModuleAttributeRules
                 || effects.RawCharacterXmlDigest != CharacterCreationFoundationDraftLedgerIntegrity.ComputeRawCharacterXmlDigest(characterXml)
                 || racial.Metatype is not { IsEnabled: true, Blockers.Count: 0, Attributes.Count: 13 }
                 || racial.Metatype.Attributes.Select(item => item.AttributeId).Distinct(StringComparer.Ordinal).Count() != 13
+                // Retain source RES 1/6/0 (Centaur) while dormant. Activating RES
+                // still requires a valid augmented range; never repair source values.
                 || racial.Metatype.Attributes.Any(item => item.Minimum < 0 || item.Maximum < item.Minimum
-                    || item.AugmentedMaximum < item.Maximum)
+                    || item.AugmentedMaximum < 0
+                    || (item.AugmentedMaximum < item.Maximum
+                        && !(item.AttributeId == "RES" && item.AugmentedMaximum == 0
+                            && talent?.Talent.EnabledAttribute != "RES")))
                 || Attributes.Any(id => !racial.Metatype.Attributes.Any(item => item.AttributeId == id)))
                 return Failed(CharacterCreationAttributesBlockers.AuthorityUnavailable);
             if (talent is not null && (talent.PlanDigest != CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(talent with { PlanDigest = string.Empty })
@@ -43,7 +48,11 @@ internal static class CharacterCreationLifeModuleAttributeRules
                 || talent.Catalog.RawProfileInputsDigest != policy.RawProfileInputsDigest
                 || talent.Talent.EnabledAttribute is not (null or "MAG" or "RES")))
                 return Failed(CharacterCreationAttributesBlockers.AuthorityUnavailable);
-            string[] attributes = talent?.Talent.EnabledAttribute is { } enabled ? [.. Attributes, enabled] : Attributes;
+            bool innateMagic = CharacterCreationBiologicalMetatype10724.HasInnateMagic(racial);
+            if (racial.Flags.Count != 0 && !innateMagic || innateMagic && talent?.Talent.EnabledAttribute == "RES")
+                return Failed(CharacterCreationAttributesBlockers.AuthorityUnavailable);
+            string? activeAttribute = innateMagic ? "MAG" : talent?.Talent.EnabledAttribute;
+            string[] attributes = activeAttribute is { } enabled ? [.. Attributes, enabled] : Attributes;
             if (purchases is { Count: > 10 } || purchases?.Any(item => item is null || item.KarmaLevels < 0
                     || !attributes.Contains(item.AttributeId, StringComparer.Ordinal)) == true
                 || (purchases is not null && purchases.Select(item => item.AttributeId).Distinct(StringComparer.Ordinal).Count() != purchases.Count))
@@ -67,7 +76,7 @@ internal static class CharacterCreationLifeModuleAttributeRules
                 string type = improvement.Element("improvementttype")?.Value ?? string.Empty;
                 if (type != "Attributelevel")
                 {
-                    if (type == "Attribute" && talent?.Talent.EnabledAttribute is { } active
+                    if (type == "Attribute" && activeAttribute is { } active
                         && improvement.Element("improvedname")?.Value == active
                         && improvement.Element("unique")?.Value == "enableattribute"
                         && improvement.Element("val")?.Value == "0" && improvement.Element("rating")?.Value == "0"
@@ -135,16 +144,16 @@ internal static class CharacterCreationLifeModuleAttributeRules
 
     // Explicitly bounded to the source compilers used above. A newly supported
     // attribute/cost modifier must be implemented here, not silently ignored.
-    private static bool IsAttributeIndependent(string type) => type is
+    private static bool IsAttributeIndependent(string type) => CharacterCreationSkillKarmaModifierRules.IsSupportedType(type) || type is
         "SkillLevel" or "SkillGroupLevel" or "FreeKnowledgeSkills" or "FreePositiveQualities" or "FreeNegativeQualities"
         or "QualityLevel" or "SpecificQuality" or "Notoriety" or "TrustFund" or "DamageResistance"
         or "NuyenMaxBP" or "SkillCategory"
         or "BlockSkillCategoryDefault" or "SkillGroupCategoryDisable" or "SkillCategoryKarmaCostMultiplier"
         or "SkillCategorySpecializationKarmaCostMultiplier" or "SkillGroupCategoryKarmaCostMultiplier"
-        or "SkillCategoryPointCostMultiplier" or "Armor" or "Reach" or "LifestyleCost" or "Gear" or "Skill"
+        or "SkillCategoryPointCostMultiplier" or "Armor" or "SpellResistance" or "Reach" or "LifestyleCost" or "Gear" or "Skill"
         or "PathogenContactResist" or "PathogenIngestionResist" or "PathogenInhalationResist" or "PathogenInjectionResist"
         or "ToxinContactResist" or "ToxinIngestionResist" or "ToxinInhalationResist" or "ToxinInjectionResist"
-        or "SpecialTab" or "SpecialSkills" or "BlockSpellDescriptor" or "LimitSpellCategory" or "LimitSpiritCategory";
+        or "AddLimb" or "CritterPower" or "Text" or "SpecialTab" or "SpecialSkills" or "BlockSpellDescriptor" or "LimitSpellCategory" or "LimitSpiritCategory";
 
     private static CharacterCreationLifeModuleAttributeQuoteResult Failed(string blocker) => new(null, [blocker]);
 }

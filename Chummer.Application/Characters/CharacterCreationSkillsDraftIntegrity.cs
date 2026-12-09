@@ -10,6 +10,7 @@ public static class CharacterCreationSkillsDraftIntegrity
         if (state is null
             || !string.Equals(state.Schema, CharacterCreationSkillsSchemas.SnapshotV1, StringComparison.Ordinal)
             || !IsValidAuthority(state.Authority)
+            || !CharacterCreationSkillsService.IsValidAdmittedChoiceOrigins(state)
             || !CharacterCreationSkillsAccessRules.MatchesPrerequisite(state.Authority, state.PrerequisiteDraft)
             || !CharacterCreationSkillsDigest.EqualsFixedTime(
                 state.Binding.SkillsAuthorityDigest,
@@ -248,6 +249,7 @@ public static class CharacterCreationSkillsDraftIntegrity
            && draft.KnowledgePointUsed >= 0
            && draft.KnowledgePointUsed <= draft.KnowledgePointTotal
            && draft.KnowledgePointOverflowToActive >= 0
+           && CharacterCreationSkillsService.IsValidChoiceOrigins(draft.ChoiceOrigins)
            && draft.Allocations is not null
            && draft.GroupAllocations is not null
            && draft.Skills is not null
@@ -318,7 +320,8 @@ public static class CharacterCreationSkillsDraftIntegrity
         if (receipts is null)
             return true;
         if (receipts.Count == 0
-            || receipts.Any(receipt => receipt is null || !IsValidReceiptAttributesSnapshot(receipt, workspaceId))
+            || receipts.Any(receipt => receipt is null || !IsValidReceiptAttributesSnapshot(receipt, workspaceId)
+                || !CharacterCreationSkillsService.IsValidChoiceCommand(receipt))
             || receipts[0].DraftRevision != 1
             || receipts.Any(receipt => !CharacterCreationSkillsDigest.IsValidReceipt(
                 receipt,

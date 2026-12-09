@@ -63,6 +63,9 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
             || !IsCanonicalDigest(ledger.SourceDigest)
             || !FixedTimeEquals(ledger.BaseRawCharacterXmlDigest, rawCharacterXmlDigest)
             || !FixedTimeEquals(ledger.SourceDigest, sourceDigest)
+            || !CharacterCreationMetatypeSelectionRules.IsValid(ledger.MetatypeIdentity)
+            || (ledger.MetatypeIdentity?.MetavariantOptionId is null
+                ? ledger.ParentMetatypeLabel is not null : !IsNormalizedNonEmpty(ledger.ParentMetatypeLabel))
             || !IsNormalizedNonEmpty(ledger.RequestedMetatype)
             || ledger.Selection is null
             || !IsNormalizedNonEmpty(ledger.Selection.ModuleId)
@@ -150,16 +153,24 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
         // digest or cache mutable caller objects.
         using JsonDocument leftDocument = JsonSerializer.SerializeToDocument(left);
         using JsonDocument rightDocument = JsonSerializer.SerializeToDocument(right);
+        return CapturedCanonicallyEquals(leftDocument.RootElement, rightDocument.RootElement);
+    }
+
+    // Both callers capture each current value once before entering this helper.
+    // Keep validation and canonical/hash semantics identical for prepared string
+    // encodings and the ordinary serializer; no captured document escapes.
+    internal static bool CapturedCanonicallyEquals(JsonElement left, JsonElement right)
+    {
         if (FixedTimeEquals(
-                ComputeElementSha256(leftDocument.RootElement, canonical: false),
-                ComputeElementSha256(rightDocument.RootElement, canonical: false)))
+                ComputeElementSha256(left, canonical: false),
+                ComputeElementSha256(right, canonical: false)))
             return true;
 
         // Different property order can still be canonically equal. Reuse the
         // captured documents: never serialize a mutable value a second time.
         return FixedTimeEquals(
-            ComputeElementSha256(leftDocument.RootElement, canonical: true),
-            ComputeElementSha256(rightDocument.RootElement, canonical: true));
+            ComputeElementSha256(left, canonical: true),
+            ComputeElementSha256(right, canonical: true));
     }
 
     private static bool IsStructurallyValid(LifeModuleRequirementProjectionDto? requirement)
@@ -220,7 +231,7 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
         using (Utf8JsonWriter writer = new(output))
         {
             if (canonical)
-                WriteCanonical(element, writer);
+                WriteCanonical(element, writer, new CanonicalObjectShapes());
             else
                 // Validate strings/property names even for identical malformed
                 // values produced by raw custom converters. No unvalidated raw
@@ -278,19 +289,20 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
         }
     }
 
-    private static void WriteCanonical(JsonElement element, Utf8JsonWriter writer)
+    private static void WriteCanonical(
+        JsonElement element, Utf8JsonWriter writer, CanonicalObjectShapes shapes)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 writer.WriteStartObject();
-                WriteCanonicalProperties(element, writer);
+                WriteCanonicalProperties(element, writer, shapes);
                 writer.WriteEndObject();
                 break;
             case JsonValueKind.Array:
                 writer.WriteStartArray();
                 foreach (JsonElement item in element.EnumerateArray())
-                    WriteCanonical(item, writer);
+                    WriteCanonical(item, writer, shapes);
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
@@ -319,7 +331,8 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
             writer.Flush();
     }
 
-    private static void WriteCanonicalProperties(JsonElement element, Utf8JsonWriter writer)
+    private static void WriteCanonicalProperties(
+        JsonElement element, Utf8JsonWriter writer, CanonicalObjectShapes shapes)
     {
         int count = 0;
         foreach (JsonProperty _ in element.EnumerateObject()) count++;
@@ -329,28 +342,35 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 writer.WritePropertyName(property.Name);
-                WriteCanonical(property.Value, writer);
+                WriteCanonical(property.Value, writer, shapes);
             }
             return;
         }
 
-        // Catalog graphs contain many small objects. Rent sorting scratch space
-        // and decode each key once rather than allocating LINQ sorting arrays
-        // and decoding each key again for output. Nothing survives this call.
+        // A source snapshot repeats the same catalog row shapes thousands of
+        // times. Match their complete ordered names without decoding strings,
+        // then reuse only the names and sorting order within this invocation.
+        // Every value still comes from this freshly serialized JSON document.
+        CanonicalObjectShape? shape = shapes.Find(element, count);
         CanonicalProperty[] properties = ArrayPool<CanonicalProperty>.Shared.Rent(count);
         try
         {
             int index = 0;
             foreach (JsonProperty property in element.EnumerateObject())
             {
-                properties[index] = new(property, property.Name, index);
+                properties[index] = new(property, shape?.Names[index] ?? property.Name, index);
                 index++;
             }
-            Array.Sort(properties, 0, count, CanonicalPropertyComparer.Instance);
+            if (shape is null)
+            {
+                Array.Sort(properties, 0, count, CanonicalPropertyComparer.Instance);
+                shapes.Remember(properties, count);
+            }
             for (int i = 0; i < count; i++)
             {
-                writer.WritePropertyName(properties[i].Name);
-                WriteCanonical(properties[i].Property.Value, writer);
+                CanonicalProperty property = properties[shape is null ? i : shape.Order[i]];
+                writer.WritePropertyName(property.Name);
+                WriteCanonical(property.Property.Value, writer, shapes);
             }
         }
         finally
@@ -362,6 +382,44 @@ internal static class CharacterCreationFoundationDraftLedgerIntegrity
     }
 
     private readonly record struct CanonicalProperty(JsonProperty Property, string Name, int Ordinal);
+
+    private sealed record CanonicalObjectShape(string[] Names, int[] Order);
+
+    private sealed class CanonicalObjectShapes
+    {
+        // Bound scratch for arbitrary dictionaries/custom converters. No caller
+        // values, JsonElements or decoded names survive a digest invocation.
+        private readonly List<CanonicalObjectShape> _shapes = [];
+
+        public CanonicalObjectShape? Find(JsonElement element, int count)
+        {
+            foreach (CanonicalObjectShape shape in _shapes)
+            {
+                if (shape.Names.Length != count) continue;
+                int index = 0;
+                foreach (JsonProperty property in element.EnumerateObject())
+                {
+                    if (!property.NameEquals(shape.Names[index])) break;
+                    index++;
+                }
+                if (index == count) return shape;
+            }
+            return null;
+        }
+
+        public void Remember(CanonicalProperty[] sorted, int count)
+        {
+            if (_shapes.Count >= 64 || count > 64) return;
+            var names = new string[count];
+            var order = new int[count];
+            for (int i = 0; i < count; i++)
+            {
+                names[sorted[i].Ordinal] = sorted[i].Name;
+                order[i] = sorted[i].Ordinal;
+            }
+            _shapes.Add(new(names, order));
+        }
+    }
 
     private sealed class CanonicalPropertyComparer : IComparer<CanonicalProperty>
     {

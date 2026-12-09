@@ -11,7 +11,7 @@ namespace Chummer.Contracts.Characters;
 public static class CharacterCreationLifestylesRules
 {
     private const int MaximumSelections = 4096;
-    internal const int MaximumTextLength = 32_767;
+    public const int MaximumTextLength = 32_767;
     private const int MaximumIncrements = 10_000;
     private const int MaximumRoommates = 100;
     private const int MaximumAspectIncrease = 100;
@@ -67,6 +67,7 @@ public static class CharacterCreationLifestylesRules
     {
         if (authority is null
             || !authority.IsAuthoritative
+            || !CharacterCreationLifestyleMechanicsRules.IsValid(authority)
             || !string.Equals(
                 authority.Schema,
                 CharacterCreationLifestylesSchemas.AuthorityV1,
@@ -78,6 +79,8 @@ public static class CharacterCreationLifestylesRules
             || authority.TrustFundLevel is < 0 or > 4
             || authority.MetatypeCostPercent < 0m
             || !IsValidPurchasedQualityCostShape(authority.PurchasedQualityCosts)
+            || !IsValidWareCostShape(authority.WareCosts)
+            || !IsValidRetainedQualityCostShape(authority.RetainedQualityCosts)
             || !CharacterCreationLifestyleLocationRules.IsValidCatalog(authority.LocationCatalog)
             || !CharacterCreationLifestyleLocationRules.IsValidCategories(authority.Categories)
             || authority.Categories is not null && authority.QualityOptions.Any(option =>
@@ -110,8 +113,37 @@ public static class CharacterCreationLifestylesRules
             ComputeAuthorityDigest(authority));
     }
 
-    // Source admission/recompilation belongs to the application boundary. This
-    // contract check binds every occurrence to its owner and rejects bad shapes.
+    // Source admission/recompilation belongs to the application boundary.
+    public static bool IsValidWareCostShape(CharacterLifestyleWareCosts? costs)
+    {
+        if (costs is null) return true;
+        if (!CharacterCreationFinalizationDigest.IsCanonical(costs.SourceGraphDigest)
+            || costs.Occurrences is not { Count: > 0 and <= 65_536 }) return false;
+        var identities = new HashSet<(Guid, int)>();
+        return costs.Occurrences.All(effect => effect is not null
+            && effect.OwnerId != Guid.Empty && effect.SourceId != Guid.Empty
+            && effect.Kind is ("Cyberware" or "Bioware")
+            && CharacterCreationFinalizationDigest.IsCanonical(effect.SourceNodeDigest)
+            && effect.Position >= 0 && effect.Percentage >= -100m
+            && identities.Add((effect.OwnerId, effect.Position)));
+    }
+
+    public static bool IsValidRetainedQualityCostShape(CharacterLifestyleRetainedQualityCosts? costs)
+    {
+        if (costs is null) return true;
+        if (!CharacterCreationFinalizationDigest.IsCanonical(costs.SourceGraphDigest)
+            || costs.Occurrences is not { Count: > 0 and <= 65_536 }) return false;
+        var identities = new HashSet<(Guid, int)>();
+        return costs.Occurrences.All(effect => effect is not null
+            && effect.OwnerId != Guid.Empty && effect.SourceId != Guid.Empty
+            && CharacterCreationFinalizationDigest.IsCanonical(effect.SourceNodeDigest)
+            && effect.Position >= 0 && effect.Percentage >= -100m
+            && effect.EffectType is (CharacterCreationLifestyleCostEffectType.LifestyleCost
+                or CharacterCreationLifestyleCostEffectType.BasicLifestyleCost)
+            && identities.Add((effect.OwnerId, effect.Position)));
+    }
+
+    // Bind every quality occurrence to its selected source owner.
     public static bool IsValidPurchasedQualityCostShape(CharacterCreationLifestylePurchasedQualityCosts? costs)
     {
         if (costs is null) return true;
@@ -203,11 +235,11 @@ public static class CharacterCreationLifestylesRules
                 || selection.InstanceId == Guid.Empty
                 || !identities.Add(selection.InstanceId)
                 || string.IsNullOrWhiteSpace(selection.OptionId)
-                || !IsValidText(selection.Extra)
                 || !qualityCatalog.TryGetValue(
                     selection.OptionId,
                     out CharacterCreationLifestyleQualityCatalogOption? option)
-                || !IsValidQualityOption(option))
+                || !IsValidQualityOption(option)
+                || !IsValidSelectionExtra(selection, option, authority.Mechanics is not null))
             {
                 findings.Add(CharacterCreationLifestylesBlockers.InvalidOption);
                 continue;
@@ -236,6 +268,11 @@ public static class CharacterCreationLifestylesRules
                 findings.Add(CharacterCreationLifestylesBlockers.UnsupportedSemantics);
                 continue;
             }
+            if (selection.TextSelection is not null && (authority.Mechanics is null || option.Mechanics?.Prompt is null))
+            {
+                findings.Add(CharacterCreationLifestyleMechanicsRules.TextSelectionInvalid);
+                continue;
+            }
             if (option.SelectionSemantics is { } semantics
                 && (semantics.RequiresText && string.IsNullOrWhiteSpace(selection.Extra)
                     || !semantics.AllowMultiple && configuration.Qualities.Count(item => item.OptionId == selection.OptionId) > 1))
@@ -254,12 +291,35 @@ public static class CharacterCreationLifestylesRules
             selected.Add(new SelectedQuality(selection, option, canBeFreeByLifestyle));
         }
 
-        int[] actualAspectMaximums =
-        [
-            SafeAspectMaximum(baseOption.MaximumArea, selected.Sum(item => item.Option.AreaMaximumModifier), findings),
-            SafeAspectMaximum(baseOption.MaximumComforts, selected.Sum(item => item.Option.ComfortsMaximumModifier), findings),
-            SafeAspectMaximum(baseOption.MaximumSecurity, selected.Sum(item => item.Option.SecurityMaximumModifier), findings)
-        ];
+        if (authority.Mechanics is not null)
+            findings.AddRange(CharacterCreationLifestyleMechanicsRules.ValidateSelection(configuration, baseOption, authority));
+
+        int[] actualAspectMaximums = [0, 0, 0];
+        if (authority.Mechanics is null)
+        {
+            actualAspectMaximums =
+            [
+                SafeAspectMaximum(baseOption.MaximumArea, selected.Sum(item => item.Option.AreaMaximumModifier), findings),
+                SafeAspectMaximum(baseOption.MaximumComforts, selected.Sum(item => item.Option.ComfortsMaximumModifier), findings),
+                SafeAspectMaximum(baseOption.MaximumSecurity, selected.Sum(item => item.Option.SecurityMaximumModifier), findings)
+            ];
+        }
+        CharacterCreationLifestyleAspectProjection? aspects = null;
+        if (authority.Mechanics is not null)
+        {
+            try
+            {
+                int area = checked(baseOption.BaseArea + selected.Where(item => !item.Selection.IsBuiltIn).Sum(item => item.Option.Area));
+                int comforts = checked(baseOption.BaseComforts + selected.Where(item => !item.Selection.IsBuiltIn).Sum(item => item.Option.Comforts));
+                int security = checked(baseOption.BaseSecurity + selected.Where(item => !item.Selection.IsBuiltIn).Sum(item => item.Option.Security));
+                actualAspectMaximums[0] = Math.Max(checked(baseOption.MaximumArea + selected.Where(item => !item.Selection.IsBuiltIn).Sum(item => item.Option.AreaMaximumModifier) - area), 0);
+                actualAspectMaximums[1] = Math.Max(checked(baseOption.MaximumComforts + selected.Where(item => !item.Selection.IsBuiltIn).Sum(item => item.Option.ComfortsMaximumModifier) - comforts), 0);
+                actualAspectMaximums[2] = Math.Max(checked(baseOption.MaximumSecurity + selected.Where(item => !item.Selection.IsBuiltIn).Sum(item => item.Option.SecurityMaximumModifier) - security), 0);
+                aspects = new(checked(area + configuration.Area), checked(comforts + configuration.Comforts),
+                    checked(security + configuration.Security), actualAspectMaximums[0], actualAspectMaximums[1], actualAspectMaximums[2]);
+            }
+            catch (OverflowException) { findings.Add(CharacterCreationLifestylesBlockers.AuthorityUnavailable); }
+        }
         if (configuration.Area > actualAspectMaximums[0]
             || configuration.Comforts > actualAspectMaximums[1]
             || configuration.Security > actualAspectMaximums[2]
@@ -294,6 +354,8 @@ public static class CharacterCreationLifestylesRules
             selected,
             authority.MetatypeCostPercent,
             authority.PurchasedQualityCosts,
+            authority.WareCosts,
+            authority.RetainedQualityCosts,
             findings);
         decimal totalCost;
         try
@@ -319,6 +381,10 @@ public static class CharacterCreationLifestylesRules
         string[] anchors = baseOption.SourceAnchorIds
             .Concat(selected.SelectMany(item => item.Option.SourceAnchorIds))
             .Concat(authority.PurchasedQualityCosts?.Occurrences.SelectMany(effect => effect.SourceAnchorIds) ?? [])
+            .Concat(authority.WareCosts?.Occurrences.Select(effect =>
+                (effect.Kind == "Bioware" ? "bioware.xml#" : "cyberware.xml#") + effect.SourceId.ToString("D")) ?? [])
+            .Concat(authority.RetainedQualityCosts?.Occurrences.Select(effect =>
+                "qualities.xml#quality:" + effect.SourceId.ToString("D")) ?? [])
             .Concat(CharacterCreationLifestyleSourceAnchors.All)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(item => item, StringComparer.Ordinal)
@@ -331,7 +397,7 @@ public static class CharacterCreationLifestylesRules
             baseOption.Page,
             economics,
             anchors,
-            string.Empty) { Location = location };
+            string.Empty) { Location = location, Aspects = aspects };
         projection = candidate with { LifestyleDigest = ComputeProjectionDigest(candidate) };
         blockers = normalized;
         return normalized.Length == 0;
@@ -370,6 +436,8 @@ public static class CharacterCreationLifestylesRules
         IReadOnlyList<SelectedQuality> selected,
         decimal metatypeCostPercent,
         CharacterCreationLifestylePurchasedQualityCosts? purchasedQualityCosts,
+        CharacterLifestyleWareCosts? wareCosts,
+        CharacterLifestyleRetainedQualityCosts? retainedQualityCosts,
         List<string> blockers)
     {
         try
@@ -409,15 +477,22 @@ public static class CharacterCreationLifestylesRules
             }
 
             // Legacy GetTotalMonthlyCost: roommate split, racial sum, then the
-            // product of ordinary quality occurrences, then Standard-only Basic
+            // product of ordinary quality/ware occurrences, then Standard-only Basic
             // occurrences, before Outings/Services. Keep the native type order.
             result = checked(result * (1m + metatypeCostPercent / 100m));
             result = checked(result * ProductMultiplier(
-                purchasedQualityCosts?.Occurrences
+                (purchasedQualityCosts?.Occurrences
+                    .Where(effect => effect.EffectType == CharacterCreationLifestyleCostEffectType.LifestyleCost)
+                    .Select(effect => effect.Percentage) ?? [])
+                .Concat(wareCosts?.Occurrences.Select(effect => effect.Percentage) ?? [])
+                .Concat(retainedQualityCosts?.Occurrences
                     .Where(effect => effect.EffectType == CharacterCreationLifestyleCostEffectType.LifestyleCost
                         || configuration.StyleId == CharacterCreationLifestyleStyleIds.Standard)
-                    .OrderBy(effect => effect.EffectType)
-                    .Select(effect => effect.Percentage) ?? [], blockers));
+                    .Select(effect => effect.Percentage) ?? [])
+                .Concat(purchasedQualityCosts?.Occurrences
+                    .Where(effect => effect.EffectType == CharacterCreationLifestyleCostEffectType.BasicLifestyleCost
+                        && configuration.StyleId == CharacterCreationLifestyleStyleIds.Standard)
+                    .Select(effect => effect.Percentage) ?? []), blockers));
 
             SelectedQuality[] outingsAndServices = selected.Where(item =>
                 !item.Selection.IsBuiltIn
@@ -624,10 +699,20 @@ public static class CharacterCreationLifestylesRules
         && IsValidText(configuration.Borough)
         && configuration.Qualities is { Count: <= MaximumSelections };
 
-    private static bool IsValidText(string? value) =>
+    private static bool IsValidSelectionExtra(CharacterCreationLifestyleQualitySelection selection,
+        CharacterCreationLifestyleQualityCatalogOption option, bool mechanics)
+        // V7 prompts bind exact source labels and retain custom text byte-for-byte.
+        // ValidateSelection still checks the source choice ID/label or AllowCustom.
+        => mechanics && option.Mechanics?.Prompt is not null
+            && selection.TextSelection is { Kind: "catalogue" or "custom" }
+            ? !string.IsNullOrWhiteSpace(selection.Extra)
+                && IsValidText(selection.Extra, preserveWhitespace: true)
+            : IsValidText(selection.Extra);
+
+    private static bool IsValidText(string? value, bool preserveWhitespace = false) =>
         value is not null
         && value.Length <= MaximumTextLength
-        && string.Equals(value, value.Trim(), StringComparison.Ordinal)
+        && (preserveWhitespace || string.Equals(value, value.Trim(), StringComparison.Ordinal))
         && value.All(character => !char.IsControl(character)
             || character is '\r' or '\n' or '\t');
 

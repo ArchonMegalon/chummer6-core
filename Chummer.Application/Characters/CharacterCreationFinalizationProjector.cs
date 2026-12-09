@@ -121,7 +121,8 @@ public static class CharacterCreationFinalizationProjector
             failures.Add(CharacterCreationFinalizationBlockers.GlobalKarmaExceeded);
         karmaRemaining = remaining;
         startingNuyen = resources.FinalizationContribution.StartingNuyen;
-        nuyenRemaining = gear!.Budget.RemainingNuyen - (loadout?.PurchaseCost ?? 0m);
+        nuyenRemaining = gear!.Budget.RemainingNuyen - (loadout?.PurchaseCost ?? 0m)
+            - (contactsInputOnly ? 0m : auxiliary.CharacterCreationAugmentationDraft?.PurchaseCost ?? 0m);
         if (nuyenRemaining < 0)
             failures.Add(CharacterCreationResourcesBlockers.InsufficientNuyen);
         CharacterCreationBootstrapBinding? bootstrap = auxiliary.CharacterCreationBootstrapBinding;
@@ -143,7 +144,7 @@ public static class CharacterCreationFinalizationProjector
 
         try
         {
-            XDocument document = XDocument.Parse(workspace.Document.Content, LoadOptions.None);
+            XDocument document = XDocument.Parse(workspace.Document.Content, LoadOptions.PreserveWhitespace);
             XElement root = document.Root
                 ?? throw new InvalidDataException("Character root is missing.");
             if (root.Name != "character"
@@ -186,6 +187,7 @@ public static class CharacterCreationFinalizationProjector
                 ReadDirect(root, "metatype"), heritage.MetatypeName, heritage.KarmaCost, 0,
                 heritage.SourceAnchorIds, heritage.MetatypeName);
 
+            SetDirect(root, "metatypeguid", heritage.MetatypeSourceId);
             SetDirect(root, "metatype", heritage.MetatypeName);
             SetDirect(root, "metavariant", heritage.MetavariantName ?? string.Empty);
             SetDirect(root, "metatypebp", heritage.KarmaCost.ToString(CultureInfo.InvariantCulture));
@@ -213,6 +215,13 @@ public static class CharacterCreationFinalizationProjector
             SetDirect(root, "sumtoten", prerequisite.SumToTenTarget.GetValueOrDefault()
                 .ToString(CultureInfo.InvariantCulture));
 
+            if (!CharacterCreationMetatypeBaseBonusMaterializer.TryApply(heritage, root, projected, ref order,
+                    (element, name) => GetOrCreateDirectContainer(element, name)))
+            {
+                blockers = [CharacterCreationFinalizationBlockers.AwakenedEffectsNotProjectable];
+                return false;
+            }
+            CharacterCreationHeritageGraph832.ApplyMovement(root, heritage);
             ReplaceDirect(root, BuildAttributes(attributes!, projected, ref order));
             ReplaceDirect(root, BuildSkills(skills!, projected, ref order));
             SetDirect(root, "magenabled", "False");
@@ -234,6 +243,8 @@ public static class CharacterCreationFinalizationProjector
                 blockers = [CharacterCreationFinalizationBlockers.AwakenedEffectsNotProjectable];
                 return false;
             }
+            if (gear.Lines.Any(line => line.Focus is not null))
+                throw new InvalidDataException("Typed focus selections require the whole completion graph compiler.");
             ReplaceDirect(root, BuildGearGraph(gear, projected, ref order));
             if (loadout is not null)
             {
@@ -267,6 +278,20 @@ public static class CharacterCreationFinalizationProjector
                 blockers = [];
                 return true;
             }
+            if (!CharacterCreationAugmentationRules.TryApply(workspace, document.ToString(SaveOptions.DisableFormatting), out string augmentedXml))
+            {
+                blockers = [CharacterCreationFinalizationBlockers.DraftAuthorityInvalid];
+                return false;
+            }
+            document = XDocument.Parse(augmentedXml);
+            root = document.Root!;
+            foreach (var line in auxiliary.CharacterCreationAugmentationDraft?.Lines ?? [])
+                AddDelta(projected, ref order, $"augmentation:{line.InstanceId:D}", "augmentation", line.InstanceId.ToString("D"),
+                    null, $"{line.Name} / {line.Quote.GradeName} / rating {line.Selection.Rating}; Essence {line.Quote.PreviousEssence} to {line.Quote.NewEssence}",
+                    0, line.Quote.ChargedCost, [line.Selection.SourceId.ToString("D")], line.Name);
+            foreach (var effect in auxiliary.CharacterCreationAugmentationDraft?.SpecialAttributeEffects ?? [])
+                AddDelta(projected, ref order, $"augmentation-effect:{effect.ImprovedName}", "attribute", effect.ImprovedName,
+                    null, $"Create minimum {effect.Minimum}, maximum {effect.Maximum}", 0, 0, [], effect.ImprovedName);
             if (auxiliary.CharacterCreationContactsDraft is { } contactsDraft)
             {
                 if (!CharacterCreationContactsDraftRules.IsValidShape(workspace.Id, workspace.ContentRevision, contactsDraft)
@@ -742,7 +767,7 @@ public static class CharacterCreationFinalizationProjector
             root.Add(replacement);
     }
 
-    private static XElement GetOrCreateDirectContainer(XElement root, string name)
+    internal static XElement GetOrCreateDirectContainer(XElement root, string name)
     {
         XElement[] nodes = root.Elements(name).Take(2).ToArray();
         if (nodes.Length > 1)

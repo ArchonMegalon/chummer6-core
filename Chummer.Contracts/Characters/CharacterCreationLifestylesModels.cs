@@ -202,6 +202,8 @@ public sealed record CharacterCreationLifestyleQualityCatalogOption(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationLifestyleQualitySelectionSemantics? SelectionSemantics { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLifestyleQualityMechanics? Mechanics { get; init; }
 }
 
 // The native effect type fixes its scope: ordinary costs cover every supported
@@ -230,7 +232,29 @@ public sealed record CharacterCreationLifestyleQualityCostOccurrence(
 
 public sealed record CharacterCreationLifestylePurchasedQualityCosts(
     IReadOnlyList<CharacterCreationQualitySelection> Sources,
-    IReadOnlyList<CharacterCreationLifestyleQualityCostOccurrence> Occurrences);
+    IReadOnlyList<CharacterCreationLifestyleQualityCostOccurrence> Occurrences)
+{
+    // Null retains historical JSON and digests. Only explicit V7 source authority sets a mode.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterLifestyleSourceMode? SourceMode { get; init; }
+}
+
+public enum CharacterLifestyleSourceMode { Creation, Career }
+
+/// <summary>One source-compiled ordinary ware cost occurrence; never a cached sheet total.</summary>
+public sealed record CharacterLifestyleWareCostOccurrence(
+    Guid OwnerId, Guid SourceId, string Kind, string SourceNodeDigest, int Position, decimal Percentage);
+
+public sealed record CharacterLifestyleWareCosts(
+    string SourceGraphDigest, IReadOnlyList<CharacterLifestyleWareCostOccurrence> Occurrences);
+
+/// <summary>Read-only retained quality effects, authenticated and reconciled with saved owners.</summary>
+public sealed record CharacterLifestyleRetainedQualityCostOccurrence(
+    Guid OwnerId, Guid SourceId, string SourceNodeDigest, int Position, decimal Percentage,
+    CharacterCreationLifestyleCostEffectType EffectType);
+
+public sealed record CharacterLifestyleRetainedQualityCosts(
+    string SourceGraphDigest, IReadOnlyList<CharacterLifestyleRetainedQualityCostOccurrence> Occurrences);
 
 public enum CharacterCreationFreeGridsActivationReason
 {
@@ -272,6 +296,13 @@ public sealed record CharacterCreationLifestylesAuthority(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationLifestylePurchasedQualityCosts? PurchasedQualityCosts { get; init; }
 
+    // Only retained current source admission supplies these effects. Null preserves legacy bytes.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterLifestyleWareCosts? WareCosts { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterLifestyleRetainedQualityCosts? RetainedQualityCosts { get; init; }
+
     // Historical authorities must retain their absent-field bytes and enclosing digests.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationFreeGridsActivation? FreeGridsActivation { get; init; }
@@ -281,6 +312,8 @@ public sealed record CharacterCreationLifestylesAuthority(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterCreationLifestyleCategory>? Categories { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLifestyleMechanicsContext? Mechanics { get; init; }
 
     public static CharacterCreationLifestylesAuthority Unavailable { get; } = new(
         CharacterCreationLifestylesSchemas.AuthorityV1,
@@ -306,7 +339,11 @@ public sealed record CharacterCreationLifestyleQualitySelection(
     string Extra,
     bool UseLifestylePoints,
     bool IsFree,
-    bool IsBuiltIn);
+    bool IsBuiltIn)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLifestyleTextSelection? TextSelection { get; init; }
+}
 
 public sealed record CharacterCreationLifestyleConfiguration(
     Guid LifestyleId,
@@ -373,6 +410,8 @@ public sealed record CharacterCreationLifestyleProjection(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationLifestyleLocationSelection? Location { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLifestyleAspectProjection? Aspects { get; init; }
 }
 
 public sealed record CharacterCreationLifestyleBudget(

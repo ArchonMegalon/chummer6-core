@@ -68,7 +68,7 @@ public sealed partial class CharacterCreationSkillsService
             return Blocked<CompletionPreviewSession>(CharacterCreationFoundationOutcomes.Blocked,
                 CharacterCreationAttributesBlockers.AuthorityUnavailable);
         cancellationToken.ThrowIfCancellationRequested();
-        var attributesResult = attributesSession.Preview(attributeAllocations);
+        var attributesResult = attributesSession.PreviewCompletion(attributeAllocations);
         if (attributesResult.Value is not { } attributes
             || attributes.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate))
             return new(CharacterCreationFoundationOutcomes.Blocked, null, attributesResult.Blockers);
@@ -85,6 +85,7 @@ public sealed partial class CharacterCreationSkillsService
             || inputs.Binding is null || inputs.Attributes?.Binding is null
             || inputs.PrerequisiteDraft?.Assignments is null
             || inputs.Allocations is null || inputs.GroupAllocations is null
+            || !IsValidChoiceOrigins(inputs.AdmittedChoiceOrigins)
             || inputs.KnowledgePointContributions is null
             || !CharacterCreationSkillsDigest.EqualsFixedTime(inputs.SnapshotDigest,
                 CharacterCreationSkillsDigest.Compute(inputs with { SnapshotDigest = string.Empty }))
@@ -113,6 +114,8 @@ public sealed partial class CharacterCreationSkillsService
 
         if (inputs.CompositeBaseline is { } composite)
             return inputs.SavedSkillsState is null
+                && (inputs.AdmittedChoiceOrigins is null || inputs.AdmittedChoiceOrigins.All(row =>
+                    row.Origin == CharacterCreationSkillChoiceOriginKinds.Explicit))
                 && CharacterCreationFinalizationDigest.IsCanonical(composite.BaselineDigest)
                 && composite.ContentRevision > 0 && composite.ContentRevision <= inputs.Binding.ContentRevision
                 && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
@@ -127,6 +130,8 @@ public sealed partial class CharacterCreationSkillsService
         if (inputs.SavedSkillsState is { } saved)
             return saved.PendingDraft is { } draft && CreateDraftSession(saved) is not null
                 && saved.Binding == inputs.Binding
+                && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    saved.AdmittedChoiceOrigins, inputs.AdmittedChoiceOrigins)
                 && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(saved.Authority, inputs.Authority)
                 && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(saved.PrerequisiteDraft, inputs.PrerequisiteDraft)
                 && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(saved.AttributesDraft, inputs.Attributes.PendingDraft)
@@ -139,7 +144,8 @@ public sealed partial class CharacterCreationSkillsService
             skill.SourceSkillId, skill.Kind, skill.Rating, skill.SpecializationOptionId, skill.IsNativeLanguage)).ToArray();
         var initialGroups = grants.InitialGroups(inputs.Authority).Select(group =>
             new CharacterCreationSkillGroupAllocation(group.GroupId, group.Rating)).ToArray();
-        return CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(initialSkills, inputs.Allocations)
+        return IsInitialChoiceOriginSubset(inputs.AdmittedChoiceOrigins, inputs.PrerequisiteDraft, inputs.Authority)
+            && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(initialSkills, inputs.Allocations)
             && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(initialGroups, inputs.GroupAllocations);
     }
 
@@ -195,7 +201,7 @@ public sealed partial class CharacterCreationSkillsService
                 CharacterCreationAttributeSkillsPreviewSchemas.SnapshotConflict);
 
         cancellationToken.ThrowIfCancellationRequested();
-        var attributesResult = attributesSession.Preview(attributeAllocations);
+        var attributesResult = attributesSession.PreviewCompletion(attributeAllocations);
         if (attributesResult.Value is not { } attributes
             || attributes.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate))
             return new(CharacterCreationFoundationOutcomes.Blocked, null, attributesResult.Blockers);
@@ -227,12 +233,20 @@ public sealed partial class CharacterCreationSkillsService
             IReadOnlyList<CharacterCreationSkillKarmaEffect>? karmaEffects = null, bool captureExecution = false,
             CompleteSkillTrace? completeTrace = null)
         {
+            completeTrace?.BeginRegroupingPurchases3207();
+            // Funded groups can have no explicit members in the sparse point preview.
             bool projectGroups = policy.AllowSkillRegrouping.HasValue
-                && (policy.CompensateSkillGroupKarmaDifference || baseline.Skills.Any(row => row.GroupRating > 0));
+                && (policy.CompensateSkillGroupKarmaDifference
+                    || baseline.SkillGroups.Any(group => group.Rating > 0)
+                    || baseline.Skills.Any(row => row.GroupRating > 0));
             if (purchases.Count == 0 && !projectGroups && karmaEffects is not { Count: > 0 })
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 completeTrace?.FinishPurchases(policy, purchases, baseline);
+                completeTrace?.FinishSkillCosts972(policy, purchases, baseline,
+                    new Dictionary<string, int>(StringComparer.Ordinal));
                 completeTrace?.FinishCompensationPolicy1015(policy, purchases, baseline, projectGroups);
+                completeTrace?.FinishRegrouping3207(policy, purchases, baseline, projectGroups);
                 return new(CharacterCreationFoundationOutcomes.Success, baseline, []);
             }
             var blockers = new List<string>();
@@ -427,6 +441,7 @@ public sealed partial class CharacterCreationSkillsService
                 completeTrace?.FinishPurchases(policy, purchases, result);
                 completeTrace?.FinishSkillCosts972(policy, purchases, result, skillCosts972!);
                 completeTrace?.FinishCompensationPolicy1015(policy, purchases, result, projectGroups);
+                completeTrace?.FinishRegrouping3207(policy, purchases, result, projectGroups);
                 return new(CharacterCreationFoundationOutcomes.Success, result, []);
             }
             catch (OverflowException)

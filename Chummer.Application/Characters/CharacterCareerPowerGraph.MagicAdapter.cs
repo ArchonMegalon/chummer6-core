@@ -7,11 +7,13 @@ namespace Chummer.Application.Characters;
 internal static partial class CharacterCareerPowerGraph
 {
     private static int Magic(XElement root, ICharacterSourceDataContext context, XElement settings,
-        XElement metatype, XElement effects, List<string> evidence)
+        XElement metatype, XElement effects, List<string> evidence, CharacterFinalizedLifeModuleOwnership? modules)
     {
-        var evaluated = CharacterCareerMagicEvaluator.Evaluate(root, settings, metatype);
+        var evaluated = CharacterCareerMagicEvaluator.EvaluateWithOwnership9142(root, settings, metatype, context, modules);
         Need(evaluated.IsSupported, "power_" + string.Join(";", evaluated.Blockers));
         Need(evaluated.EffectivePowerMagic > 0, "power_magic_allocation_invalid");
+        if (evaluated.EssenceSourceDigest is { } essenceDigest)
+            evidence.Add(essenceDigest);
         // InitiationDisabled denies new initiation only; it does not revoke owned PP.
         return evaluated.EffectivePowerMagic;
     }

@@ -23,6 +23,7 @@ internal sealed record CharacterCreationMagicResonanceProjectionContext(
     IReadOnlyList<string> Blockers)
 {
     public CharacterCreationMysticAdeptPowerPointPolicy? MysticAdeptPowerPointPolicy { get; init; }
+    public Func<string, string?>? ResolveAdeptSkillSource { get; init; }
 }
 
 /// <summary>
@@ -67,7 +68,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
             context.StreamsInputsDigest, context.EnabledSourcebooks, blockers);
         CharacterCreationMagicResonanceCatalogOption[] powerOptions = ProjectCatalog(
             powers, CharacterCreationMagicResonanceKinds.AdeptPower,
-            context.PowersInputsDigest, context.EnabledSourcebooks, blockers);
+            context.PowersInputsDigest, context.EnabledSourcebooks, blockers, context.ResolveAdeptSkillSource);
         CharacterCreationMagicResonanceCatalogOption[] spellOptions = ProjectCatalog(
             spells, CharacterCreationMagicResonanceKinds.Spell,
             context.SpellsInputsDigest, context.EnabledSourcebooks, blockers);
@@ -169,6 +170,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
         ICollection<string> blockers)
     {
         var result = new List<CharacterCreationMagicResonanceTalentOption>();
+        using var sourceWriter = new CatalogXmlWriter();
         foreach (CharacterCreationPriorityOptionProjection priority in authority.Options
                      .Where(item => string.Equals(
                          item.CategoryId, CharacterCreationPriorityCategoryIds.Talent, StringComparison.Ordinal))
@@ -217,8 +219,12 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
                     || (spells > 0 && !allowsSpells)
                     || (forms > 0 && !allowsForms))
                     local.Add(CharacterCreationMagicResonanceBlockers.TalentUnsupported);
+                // This parsed talent is private to this iteration and none of its
+                // readers mutate it. Bind references and the final payload to the
+                // same serialization instead of writing the whole tree three times.
+                string? canonicalTalentXml = raw is null ? null : sourceWriter.Serialize(raw);
                 CharacterCreationTalentQualitySource[] grantedQualities = ResolveTalentQualities(
-                    raw, qualities, gear, context, local);
+                    canonicalTalentXml, qualities, gear, context, local);
                 string[] normalized = Normalize(local);
                 var option = new CharacterCreationMagicResonanceTalentOption(
                     new(priority.SourceId, talent.SelectionId, talent.Value),
@@ -249,7 +255,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
                     IsEnabled: normalized.Length == 0);
                 if (raw is not null)
                 {
-                    string canonicalSourceXml = raw.ToString(SaveOptions.DisableFormatting);
+                    string canonicalSourceXml = canonicalTalentXml!;
                     option = option with
                     {
                         CanonicalSourceXml = canonicalSourceXml,
@@ -269,18 +275,18 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
     }
 
     private static CharacterCreationTalentQualitySource[] ResolveTalentQualities(
-        XElement? talent, IReadOnlyList<XElement> qualities, IReadOnlyList<XElement> gear,
+        string? talentXml, IReadOnlyList<XElement> qualities, IReadOnlyList<XElement> gear,
         CharacterCreationMagicResonanceProjectionContext context, ICollection<string> blockers)
     {
-        if (talent is null || !CharacterCreationTalentQualitySourceRules.TryReadReferences(
-                talent.ToString(SaveOptions.DisableFormatting), out var references))
+        if (talentXml is null || !CharacterCreationTalentQualitySourceRules.TryReadReferences(
+                talentXml, out var references))
         {
             blockers.Add(CharacterCreationTalentQualitySourceRules.Unresolved);
             return [];
         }
         var sources = ResolveQualityReferences(references, qualities, gear, context.QualitiesInputsDigest,
             context.GearInputsDigest, context.EnabledSourcebooks, blockers);
-        if (!CharacterCreationTalentQualitySourceRules.MatchesTalent(talent.ToString(SaveOptions.DisableFormatting), sources))
+        if (!CharacterCreationTalentQualitySourceRules.MatchesTalent(talentXml, sources))
             blockers.Add(CharacterCreationTalentQualitySourceRules.Unresolved);
         return sources;
     }
@@ -374,6 +380,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
         bool separateMagic)
     {
         var result = new List<CharacterCreationMagicResonanceMetatypeCapability>();
+        using var sourceWriter = new CatalogXmlWriter();
         foreach (XElement row in rows)
         {
             if (!TryReadGuid(row, "id", out string id)
@@ -403,7 +410,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
                 category,
                 [anchor],
                 CharacterCreationMagicResonanceDigest.ComputeSourceNodeDigest(
-                    "metatype", effectiveDigest, id, row.ToString(SaveOptions.DisableFormatting)))
+                    "metatype", effectiveDigest, id, sourceWriter.Serialize(row)))
             {
                 SeparateMagicAttribute = separateRange
             });
@@ -423,20 +430,14 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
         string kind,
         string effectiveDigest,
         IReadOnlyList<string> enabledSourcebooks,
-        ICollection<string> blockers)
+        ICollection<string> blockers,
+        Func<string, string?>? resolveAdeptSkillSource = null)
     {
         var result = new List<CharacterCreationMagicResonanceCatalogOption>();
         using var sourceWriter = new CatalogXmlWriter();
-        foreach (XElement row in rows)
+        foreach (var (row, id, name, source, page, rawSourceXml, canonicalSourceXml) in
+                 ReadCatalogRows(rows, sourceWriter, blockers))
         {
-            if (!TryReadGuid(row, "id", out string id)
-                || !TryReadScalar(row, "name", out string name)
-                || !TryReadScalar(row, "source", out string source)
-                || !TryReadScalar(row, "page", out string page))
-            {
-                blockers.Add(CharacterCreationMagicResonanceBlockers.AuthorityUnavailable);
-                continue;
-            }
             var local = new List<string>();
             if (!enabledSourcebooks.Contains(source, StringComparer.OrdinalIgnoreCase))
                 local.Add(CharacterCreationMagicResonanceBlockers.OptionDisabled);
@@ -459,12 +460,14 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
             };
             decimal pointCost = 1m;
             int maximumLevels = 1;
+            IReadOnlyList<string> adeptSkillSourceXml = [];
             if (kind == CharacterCreationMagicResonanceKinds.AdeptPower)
             {
                 if (!TryReadNonNegativeDecimal(row, "points", out pointCost) || pointCost <= 0m)
                     local.Add(CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
                 if (!CharacterCreationAdeptPowerSourceRules.TryReadMaximumLevels(row, out maximumLevels, out _)
-                    || !CharacterCreationAdeptPowerSourceRules.IsUndiscountedPayloadSupported(row))
+                    || !CharacterCreationAdeptPowerSourceRules.TryBindNamedSkillSources(row,
+                        resolveAdeptSkillSource, out adeptSkillSourceXml))
                     local.Add(CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
             }
             else if ((kind is CharacterCreationMagicResonanceKinds.Spell
@@ -476,13 +479,6 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
 
             string anchor = $"{FileName(kind)}#{kind}:{id}";
             string[] normalized = Normalize(local);
-            // The node digest binds the original whitespace-preserving row;
-            // the payload binds the separately normalized XML. Retain both
-            // meanings without allocating a new XML writer and its buffers
-            // twice for every catalog entry. This writer belongs only to this
-            // synchronous projection, never to a shared cache or source row.
-            string rawSourceXml = sourceWriter.Serialize(row);
-            string canonicalSourceXml = sourceWriter.Serialize(XElement.Parse(rawSourceXml, LoadOptions.None));
             result.Add(new(
                 CharacterCreationMagicResonanceSchemas.CatalogOptionV1,
                 new(kind, id),
@@ -499,6 +495,7 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
             {
                 DrainExpression = ReadOptionalScalar(row, "drain", string.Empty),
                 CanonicalSourceXml = canonicalSourceXml,
+                AdeptSkillSourceXml = adeptSkillSourceXml.Count == 0 ? null : adeptSkillSourceXml,
                 CanonicalSourceXmlDigest = CharacterCreationMagicResonanceDigest
                     .ComputeUtf8(canonicalSourceXml)
             });
@@ -509,6 +506,62 @@ internal static class CharacterCreationMagicResonanceAuthorityProjector
         return result.OrderBy(item => item.Name, StringComparer.Ordinal)
             .ThenBy(item => item.Identity.SourceId, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    private readonly record struct CatalogSourceRow(XElement Row, string Id, string Name, string Source, string Page,
+        string RawXml, string CanonicalXml);
+
+    private static IEnumerable<CatalogSourceRow> ReadCatalogRows(
+        IReadOnlyList<XElement> rows, CatalogXmlWriter writer, ICollection<string> blockers)
+    {
+        // XElement.Parse allocates a parser and buffers for every catalog row.
+        // Parse bounded groups as XML fragments instead. Each fragment still
+        // comes from the exact standalone serialization of its current row;
+        // namespace/xml:space scopes end with that element. No source, value or
+        // authority survives this invocation, and input trees remain untouched.
+        var batch = new List<CatalogSourceRow>(32);
+        int characters = 0;
+        foreach (XElement row in rows)
+        {
+            if (!TryReadGuid(row, "id", out string id)
+                || !TryReadScalar(row, "name", out string name)
+                || !TryReadScalar(row, "source", out string source)
+                || !TryReadScalar(row, "page", out string page))
+            {
+                blockers.Add(CharacterCreationMagicResonanceBlockers.AuthorityUnavailable);
+                continue;
+            }
+            string raw = writer.Serialize(row);
+            if (batch.Count != 0 && (batch.Count == 32 || raw.Length > 64 * 1024 - characters))
+            {
+                foreach (var item in ReadCatalogBatch(batch, writer)) yield return item;
+                batch.Clear();
+                characters = 0;
+            }
+            batch.Add(new(row, id, name, source, page, raw, string.Empty));
+            characters += raw.Length;
+        }
+        if (batch.Count != 0)
+            foreach (var item in ReadCatalogBatch(batch, writer)) yield return item;
+    }
+
+    private static IEnumerable<CatalogSourceRow> ReadCatalogBatch(List<CatalogSourceRow> batch, CatalogXmlWriter writer)
+    {
+        // Bound concatenation to 64 Ki characters. A larger single row uses its
+        // original string directly, just as the former per-row parse did.
+        using var text = new StringReader(batch.Count == 1 ? batch[0].RawXml : string.Concat(batch.Select(item => item.RawXml)));
+        using var reader = XmlReader.Create(text, new XmlReaderSettings
+        {
+            ConformanceLevel = ConformanceLevel.Fragment,
+            IgnoreWhitespace = true,
+            // Serialized XElements cannot contain document type declarations.
+            DtdProcessing = DtdProcessing.Prohibit
+        });
+        foreach (var item in batch)
+        {
+            reader.MoveToContent();
+            yield return item with { CanonicalXml = writer.Serialize((XElement)XNode.ReadFrom(reader)) };
+        }
     }
 
     private sealed class CatalogXmlWriter : IDisposable

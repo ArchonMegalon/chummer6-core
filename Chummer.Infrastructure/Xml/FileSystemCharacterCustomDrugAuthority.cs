@@ -12,7 +12,8 @@ namespace Chummer.Infrastructure.Xml;
 /// atomic character mutation with the pinned Chummer5 free initial dose; later
 /// quantity purchases intentionally use a separate transaction lane.
 /// </summary>
-public sealed class FileSystemCharacterCustomDrugAuthority : ICharacterCustomDrugAuthority
+public sealed class FileSystemCharacterCustomDrugAuthority : ICharacterCustomDrugAuthority,
+    ICharacterCareerCustomDrugPurchaseComponentValidator
 {
     private const int MaximumIdempotencyKeyLength = 256;
     private const string DefaultNotesColor = "Chocolate";
@@ -425,6 +426,30 @@ public sealed class FileSystemCharacterCustomDrugAuthority : ICharacterCustomDru
             new XElement("page", string.Empty),
             new XElement("notes", string.Empty),
             new XElement("notesColor", DefaultNotesColor));
+    }
+
+    /// <summary>Admit an existing component through the same writer used for recipe creation.</summary>
+    public bool MatchesSavedComponent(string componentXml, CharacterCustomDrugComponentSource source, int level, Guid instanceId)
+    {
+        if (string.IsNullOrEmpty(componentXml) || componentXml.Length > 1_048_576 || instanceId == Guid.Empty)
+            return false;
+        try
+        {
+            XElement saved = XElement.Parse(componentXml, LoadOptions.None);
+            XElement expected = CreateSavedComponent(source, level, instanceId);
+            if (XNode.DeepEquals(saved, expected))
+                return true;
+            // Chummer5 DrugComponent.Save writes the complete ordered effects but
+            // omits each effect's catalog level. Accept that exact Windows shape
+            // without changing the imported component or relaxing any other field.
+            foreach (XElement effect in expected.Element("effects")!.Elements("effect"))
+                effect.Element("level")!.Remove();
+            return XNode.DeepEquals(saved, expected);
+        }
+        catch (Exception exception) when (exception is System.Xml.XmlException or ArgumentException or InvalidOperationException)
+        {
+            return false;
+        }
     }
 
     private static XElement CreateSavedComponent(

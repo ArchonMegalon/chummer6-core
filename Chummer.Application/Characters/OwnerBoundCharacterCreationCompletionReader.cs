@@ -11,12 +11,15 @@ namespace Chummer.Application.Characters;
 /// operation scope and one actual workspace observation. It never creates drafts
 /// or writes a runner; the detached bundle must still pass the combined review.
 /// </summary>
-public sealed class OwnerBoundCharacterCreationCompletionReader(
+public sealed partial class OwnerBoundCharacterCreationCompletionReader(
     IWorkspaceStore store,
     IOwnerContextAccessor ownerContext,
     ICharacterSourceDataResolver sourceResolver,
     ICharacterFileQueries characterQueries) : IOwnerBoundCharacterCreationCompletionReader
 {
+    private static readonly System.Diagnostics.ActivitySource CompositeInputActivities =
+        new(CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName);
+
     public CharacterCreationFoundationResult<CharacterCreationRuleSourcePreparation> LoadCompletionInputsWithRuleSourceExecution(
         OwnerContextStamp expectedOwner, CharacterCreationSkillsLoadRequest request, bool includeLoadout = false,
         CancellationToken cancellationToken = default)
@@ -61,6 +64,7 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
         using (lease)
         {
             CharacterCreationRuleSourceCapture? capture = null;
+            WorkspaceStoredDocument? original = null;
             CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> loaded;
             using (var scope = (sourceResolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope())
             {
@@ -70,13 +74,26 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
                     includeEffectivePolicy: true, includeConsumerPolicy: true, knowledgeModifiers: true,
                     policyConsumption: true, includeOriginalCharacter: true, includeRuleSourceExecution: true,
                     captured: value => capture = value, ruleSourceExecutionSchema: ruleSourceExecutionSchema, includeSourcebooks: sourcebooks);
+                // This view reuses the complete observation from the same owner
+                // lease and load. A portable snapshot omits its local provenance.
+                if (loaded.Value is not null) original = view.Get(request.WorkspaceId).Value;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (lease.Stamp != expectedOwner || loaded.Value is null || capture is null)
+            if (lease.Stamp != expectedOwner || loaded.Value is null || capture is null || original is null)
                 return new(CharacterCreationFoundationOutcomes.Blocked, null,
                     loaded.Blockers.Count > 0 ? loaded.Blockers : [CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
+            loaded = loaded with { Value = loaded.Value with
+            {
+                Skills = new OwnerBoundCharacterCreationSkillsService(store, ownerContext, sourceResolver)
+                    .AttachSavedChoiceAdmission(expectedOwner, loaded.Value.Skills, token =>
+                    {
+                        var fresh = LoadRuleSourceExecution(expectedOwner, request, includeLoadout,
+                            token, ruleSourceExecutionSchema, sourcebooks);
+                        return new(fresh.Outcome, fresh.Value?.Inputs.Skills, fresh.Blockers);
+                    })
+            } };
             return new(CharacterCreationFoundationOutcomes.Success,
-                new(loaded.Value, new(capture, characterQueries)), []);
+                new(loaded.Value, new(capture, characterQueries, expectedOwner.Owner.Value, original)), []);
         }
     }
 
@@ -124,13 +141,30 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
     public CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> LoadCompletionInputsWithLoadout(
         OwnerContextStamp expectedOwner, CharacterCreationSkillsLoadRequest request,
         CancellationToken cancellationToken = default)
-        => Load(expectedOwner, request, true, cancellationToken);
+    {
+        var result = Load(expectedOwner, request, true, cancellationToken);
+        if (result.Value is null && result.Blockers.Contains(CharacterCreationSkillsBlockers.WorkspaceUnavailable)
+            && store is IRetainedCreationStarterStore retained)
+            return retained.ReadStarterInputs(ownerContext, expectedOwner, request, cancellationToken) ?? result;
+        return result;
+    }
+
+    public CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> LoadCompletionDisplayInputs(
+        OwnerContextStamp expectedOwner, CharacterCreationSkillsLoadRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var result = Load(expectedOwner, request, true, cancellationToken, selectDisplayInputs: true);
+        if (result.Value is null && result.Blockers.Contains(CharacterCreationSkillsBlockers.WorkspaceUnavailable)
+            && store is IRetainedCreationStarterStore retained)
+            return retained.ReadStarterInputs(ownerContext, expectedOwner, request, cancellationToken) ?? result;
+        return result;
+    }
 
     private CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> Load(
         OwnerContextStamp expectedOwner, CharacterCreationSkillsLoadRequest request,
         bool includeLoadout, CancellationToken cancellationToken, bool includeEffectivePolicy = false,
         bool includeConsumerPolicy = false, bool knowledgeModifiers = false, bool policyConsumption = false,
-        bool includeOriginalCharacter = false)
+        bool includeOriginalCharacter = false, bool selectDisplayInputs = false)
     {
         using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         ArgumentNullException.ThrowIfNull(request);
@@ -146,10 +180,49 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             ICharacterSourceDataResolver resolver = scope ?? sourceResolver;
             var view = new OwnerBoundCreationWorkspaceStore(store, lease, expectedOwner,
                 request.WorkspaceId, reuseReadObservation: true);
-            var result = LoadFromObservation(view, resolver, characterQueries, request,
-                cancellationToken, includeLoadout, includeEffectivePolicy, includeConsumerPolicy, knowledgeModifiers: knowledgeModifiers,
-                policyConsumption: policyConsumption, includeOriginalCharacter: includeOriginalCharacter);
+            bool savedComposite = false;
+            if (selectDisplayInputs)
+            {
+                // The normal manual reader already needs this complete Get. Reuse
+                // its validated, owner-confined observation within this load only.
+                // Presence selects a reader; it never authorizes display by itself.
+                var observed = view.Get(request.WorkspaceId);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (lease.Stamp != expectedOwner)
+                    return Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict],
+                        CharacterCreationFoundationOutcomes.Conflict);
+                if (!observed.Success || observed.Value is null)
+                    return Reject([CharacterCreationSkillsBlockers.WorkspaceUnavailable]);
+                savedComposite = observed.Value.Document.AuxiliaryState.CharacterCreationCompletionDrafts is { Count: > 0 };
+            }
+            var result = LoadFromObservation(view, resolver, characterQueries,
+                savedComposite ? request with { IncludeKarmaPurchasePolicy = true } : request,
+                cancellationToken, includeLoadout,
+                includeEffectivePolicy: savedComposite || includeEffectivePolicy,
+                includeConsumerPolicy: savedComposite || includeConsumerPolicy,
+                knowledgeModifiers: savedComposite || knowledgeModifiers,
+                policyConsumption: savedComposite || policyConsumption,
+                includeOriginalCharacter: savedComposite || includeOriginalCharacter,
+                includeRuleSourceExecution: savedComposite,
+                ruleSourceExecutionSchema: CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4,
+                includeSourcebooks: savedComposite);
+            if (savedComposite && result.Value is { CompositeBaseline: null })
+                result = Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
             cancellationToken.ThrowIfCancellationRequested();
+            if (lease.Stamp == expectedOwner && result.Value is { } admitted)
+                result = result with { Value = admitted with
+                {
+                    Skills = new OwnerBoundCharacterCreationSkillsService(store, ownerContext, sourceResolver)
+                        .AttachSavedChoiceAdmission(expectedOwner, admitted.Skills, token =>
+                        {
+                            // Reacquire the owner and source scope using the same
+                            // continuation/settings mode, never the disposed view.
+                            var fresh = Load(expectedOwner, request, includeLoadout, token,
+                                includeEffectivePolicy, includeConsumerPolicy, knowledgeModifiers,
+                                policyConsumption, includeOriginalCharacter, selectDisplayInputs);
+                            return new(fresh.Outcome, fresh.Value?.Skills, fresh.Blockers);
+                        })
+                } };
             return lease.Stamp == expectedOwner ? result
                 : Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict],
                     CharacterCreationFoundationOutcomes.Conflict);
@@ -170,6 +243,9 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             || !CharacterCreationCompletionReviewRules.HasValidMaximumAttributesDefaultExecution(proposal)
             || !CharacterCreationCompletionReviewRules.HasValidOriginalCharacterExecution(proposal))
             return Reject([CharacterCreationCompleteAssessment.Invalid]);
+        // A reviewed no-purchase vehicle decision still binds the vehicle source capture.
+        // Cash, review and transaction reloads must reproduce that exact observation.
+        request = request with { IncludeVehicleCompletion = proposal.Selections.Vehicles is not null };
         return LoadFromObservation(view, resolver, characterQueries, request, cancellationToken,
             includeLoadout: proposal.Selections.Loadout is not null,
             includeEffectivePolicy: proposal.EffectivePolicyDigest is not null || proposal.PolicyRequirement != CharacterCreationPolicyRequirement.None,
@@ -197,7 +273,8 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
         CharacterCreationRuleSourceCapture? retainedCapture = null, string? expectedCaptureDigest = null,
         Action<CharacterCreationRuleSourceCapture>? captured = null,
         string ruleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1,
-        bool includeSourcebooks = false, CharacterCreationSourcebookSelectionAuthority? expectedSourcebooks = null)
+        bool includeSourcebooks = false, CharacterCreationSourcebookSelectionAuthority? expectedSourcebooks = null,
+        CharacterCreationContactsService.CompletionPreviewReuse? contactsPreviewReuse = null)
     {
         if (includeRuleSourceExecution && ruleSourceExecutionSchema is not
             (CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV3 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4))
@@ -214,7 +291,7 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             view = new WorkspaceContinuationReadView(observation.Value);
         }
         // Admit before capture as well as catalogue/prerequisite/quality reads.
-        // Sourcebook capture may replace this with its accounting-enabled resolver.
+        // A new source capture replaces this with its accounting-enabled resolver.
         var versionedResolver = resolver.ForCreationSourceExecution(includeRuleSourceExecution ? ruleSourceExecutionSchema : null);
         if (versionedResolver is null) return Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
         resolver = versionedResolver;
@@ -233,7 +310,8 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             if (!includeRuleSourceExecution || !includeOriginalCharacter || sourcebookCharacterXml is null
                 || ruleSourceExecutionSchema is not (CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV3 or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
                 || retainedCapture is null && (resolver is not ICharacterCreationRuleSourceCapture producer
-                    || !producer.TryCaptureSourcebookRuleSources(sourcebookCharacterXml, out retainedCapture))
+                    || !TryCaptureCompletionSourcebooks(producer, sourcebookCharacterXml,
+                        ruleSourceExecutionSchema, request.IncludeVehicleCompletion, expectedCaptureDigest, out retainedCapture))
                 || retainedCapture?.SourcebookSelection is not { } sourcebooks || !sourcebooks.IsValid()
                 || !retainedCapture.MatchesOriginalCharacter(sourcebookCharacterXml)
                 || expectedSourcebooks is not null && sourcebooks != expectedSourcebooks
@@ -250,25 +328,56 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
         }
         else if (retainedCapture?.SourcebookSelection is not null || expectedSourcebooks is not null)
             return Reject([CharacterCreationSourcebookSelectionAuthority.Invalid]);
+        else if (includeRuleSourceExecution && retainedCapture is null)
+        {
+            // Build the original authority from the same retained interpretation that
+            // Resolve will execute. Live manual lifestyle parsing can admit stock scalar
+            // expressions that historical source execution intentionally does not admit.
+            // Capturing only after the domain reads would bind those two interpretations
+            // to one source digest while producing different quality/policy digests.
+            if (!includeOriginalCharacter || sourcebookCharacterXml is null
+                || resolver is not ICharacterCreationRuleSourceCapture producer
+                || !producer.TryCaptureRuleSources(sourcebookCharacterXml, out retainedCapture)
+                || retainedCapture is null || !retainedCapture.MatchesOriginalCharacter(sourcebookCharacterXml)
+                || expectedCaptureDigest is not null && retainedCapture.IntegrityDigest != expectedCaptureDigest)
+                return Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
+            var sourceResolution = retainedCapture.CreateExecutionResolution(ruleSourceExecutionSchema);
+            if (sourceResolution is null) return Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
+            resolver = sourceResolution.Resolver;
+        }
 
         using var versionedScope = (resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
         resolver = versionedScope ?? resolver;
-        var skills = new CharacterCreationSkillsService(view, resolver).LoadCompletionInputs(request);
+        // Fixed diagnostic boundaries for the Contacts composite continuation only.
+        // Each loader still performs its own complete source/history admission.
+        CharacterCreationFoundationResult<CharacterCreationSkillsCompletionInputs> skills;
+        using (contactsPreviewReuse is null ? null : CompositeInputActivities.StartActivity("contacts-input-skills"))
+            skills = new CharacterCreationSkillsService(view, resolver).LoadCompletionInputs(request);
         if (skills.Value is null) return Reject(skills.Blockers);
         cancellationToken.ThrowIfCancellationRequested();
-        var magic = new CharacterCreationMagicResonanceService(view, resolver)
-            .LoadCompletionInputs(new(request.WorkspaceId));
+        CharacterCreationFoundationResult<CharacterCreationMagicResonanceCompletionInputs> magic;
+        using (contactsPreviewReuse is null ? null : CompositeInputActivities.StartActivity("contacts-input-magic"))
+            magic = new CharacterCreationMagicResonanceService(view, resolver)
+                .LoadCompletionInputs(new(request.WorkspaceId));
         if (magic.Value is null) return Reject(magic.Blockers);
         cancellationToken.ThrowIfCancellationRequested();
-        var lifestyles = new CharacterCreationLifestylesService(view, resolver, characterQueries)
-            .LoadCompletionInputs(new(request.WorkspaceId), knowledgeModifiers);
+        CharacterCreationLifestyleResult<CharacterCreationLifestylesCompletionInputs> lifestyles;
+        using (contactsPreviewReuse is null ? null : CompositeInputActivities.StartActivity("contacts-input-lifestyles"))
+            lifestyles = new CharacterCreationLifestylesService(view, resolver, characterQueries)
+                .LoadCompletionInputs(new(request.WorkspaceId), knowledgeModifiers, contactsPreviewReuse);
         if (lifestyles.Value is null) return Reject(lifestyles.Blockers);
         cancellationToken.ThrowIfCancellationRequested();
-        var contacts = new CharacterCreationContactsService(view, resolver, characterQueries)
-            .LoadCompletionInputs(new(request.WorkspaceId), knowledgeModifiers);
+        CharacterCreationContactResult<CharacterCreationContactsCompletionInputs> contacts;
+        using (contactsPreviewReuse is null ? null : CompositeInputActivities.StartActivity("contacts-input-contacts"))
+            contacts = new CharacterCreationContactsService(view, resolver, characterQueries)
+                .LoadCompletionInputs(new(request.WorkspaceId), knowledgeModifiers, contactsPreviewReuse);
         if (contacts.Value is null) return Reject(contacts.Blockers);
         cancellationToken.ThrowIfCancellationRequested();
 
+        // Includes optional loadout/policy reads, final input digest and detachment.
+        // Disposal of versionedScope follows this span and remains in the parent.
+        using var composeTiming = contactsPreviewReuse is null ? null
+            : CompositeInputActivities.StartActivity("contacts-input-compose");
         CharacterCreationLoadoutCompletionInputs? loadout = null;
         // A saved typed purchase cannot disappear through the older entry point.
         if (!includeLoadout)
@@ -401,13 +510,58 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             return Reject([CharacterCreationCompletionReviewSchemas.SnapshotConflict], CharacterCreationFoundationOutcomes.Conflict);
         }
         return new(CharacterCreationFoundationOutcomes.Success,
-            JsonSerializer.Deserialize<CharacterCreationCompletionReviewInputs>(JsonSerializer.SerializeToUtf8Bytes(inputs))!, []);
+            WorkspaceDocumentAuxiliaryStateJsonConverter.DetachCreationCompletion(inputs), []);
+    }
+
+    internal static bool TryCaptureCompletionSourcebooks(ICharacterCreationRuleSourceCapture producer,
+        string characterXml, string schema, bool includeVehicles, string? expectedCaptureDigest,
+        out CharacterCreationRuleSourceCapture? capture)
+    {
+        // Historical requests select their exact original capture. A retained
+        // resolver already has an interpretation and must never be rebound.
+        bool captured = includeVehicles
+            ? producer.TryCaptureVehicleCompletionRuleSources(characterXml, out capture)
+            : producer.TryCaptureSourcebookRuleSources(characterXml, out capture);
+        if (!captured || capture is null) return false;
+        if (!includeVehicles || schema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            || capture.CompatibilityProfile is not null
+            || expectedCaptureDigest is not null && capture.IntegrityDigest == expectedCaptureDigest)
+            return true;
+        if (producer is not ICharacterRetainedSettingsExportSource { IsLiveSource: true } completeSource)
+            return true;
+
+        // New V4 requests use the same compatible source selection as roaming
+        // export. The profile and dependency recipe are real input bindings,
+        // not interchangeable digest headers. Capture them from the admitted
+        // source scope, then build all completion inputs from that exact replay.
+        // Only the export producer's specific unsupported-filter diagnostic
+        // permits the successor profile; no failed capture falls back to stock.
+        capture = null;
+        var completeResolver = completeSource.ForCompleteSourceExport();
+        using var completeScope = (completeResolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
+        if ((completeScope ?? completeResolver) is not ICharacterCreationRuleSourceCapture completeProducer) return false;
+        string profile = Chummer5aLegacyImportCompatibility.ProfileV2;
+        if (!completeProducer.TryCaptureChummer5aRuleSources(characterXml, profile,
+                out var compatible, out var diagnostics))
+        {
+            var blockers = diagnostics.Select(row => row.MessageKey).Where(key => !string.IsNullOrWhiteSpace(key))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            if (blockers is not ["chummer5a-import.unsupported-xpathfilter"]) return false;
+            profile = Chummer5aLegacyImportCompatibility.ProfileV3;
+            if (!completeProducer.TryCaptureChummer5aRuleSources(characterXml, profile, out compatible, out _)) return false;
+        }
+        if (compatible is null || compatible.CompatibilityProfile != profile || !compatible.MatchesOriginalCharacter(characterXml)
+            || compatible.CreateReplayResolver().ForCreationSourceExecution(schema)
+                is not ICharacterCreationRuleSourceCapture retained) return false;
+        return retained.TryCaptureVehicleCompletionRuleSources(characterXml, out capture)
+            && capture is not null && capture.CompatibilityProfile == compatible.CompatibilityProfile;
     }
 
     // Explicit queries and an already owner-bound observation are mandatory.
     // A source resolver is never used to discover an ambient query service.
     internal static CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> LoadForCompositeEdit(
-        WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver, ICharacterFileQueries? queries)
+        WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver, ICharacterFileQueries? queries,
+        CharacterCreationContactsService.CompletionPreviewReuse? contactsPreviewReuse = null)
     {
         using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         if (queries is null || !CharacterCreationCompositeBaselineReader.TryRead(workspace, out var composite)
@@ -424,7 +578,8 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             includeEffectivePolicy: historical.EffectivePolicy is not null,
             includeConsumerPolicy: historical.EffectivePolicy?.Consumers is not null,
             knowledgeModifiers: historical.EffectivePolicy?.Consumers?.Schema == CharacterCreationCompletionConsumerPolicy.SchemaV5,
-            policyConsumption: historical.EffectivePolicy?.SettingObservations is not null);
+            policyConsumption: historical.EffectivePolicy?.SettingObservations is not null,
+            contactsPreviewReuse: contactsPreviewReuse);
     }
 
     // Caller already owns the exact lease and validated history/recovery scope.
@@ -433,8 +588,36 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
     internal static CharacterCreationFoundationResult<CharacterCreationCompletionReview> ObserveComposite(
         WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver,
         ICharacterFileQueries queries, CancellationToken cancellationToken)
+        => ObserveCompositeWithInputs(workspace, resolver, queries, cancellationToken, out _);
+
+    internal static CharacterCreationFoundationResult<CharacterCreationCompletionReview> ObserveComposite(
+        WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver,
+        ICharacterFileQueries queries, CancellationToken cancellationToken,
+        OwnerContextStamp expectedOwner, IOwnerContextLease admittedOwner)
     {
+        if (admittedOwner is null || admittedOwner.Stamp != expectedOwner)
+            return new(CharacterCreationFoundationOutcomes.Blocked, null,
+                [CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
+        return ObserveCompositeWithInputs(workspace, resolver, queries, cancellationToken, out _,
+            expectedOwner.Owner.Value);
+    }
+
+    internal static CharacterCreationFoundationResult<CharacterCreationCompletionReview> ObserveCompositeWithInputs(
+        WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver,
+        ICharacterFileQueries queries, CancellationToken cancellationToken, out CharacterCreationCompletionReviewInputs? observedInputs, string? admittedOwnerId = null)
+        => ObserveCompositeWithSources(workspace, resolver, queries, cancellationToken,
+            out observedInputs, out _, admittedOwnerId);
+
+    internal static CharacterCreationFoundationResult<CharacterCreationCompletionReview> ObserveCompositeWithSources(
+        WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver,
+        ICharacterFileQueries queries, CancellationToken cancellationToken,
+        out CharacterCreationCompletionReviewInputs? observedInputs,
+        out CharacterCreationRuleSourceExecutionContext? observedSources, string? admittedOwnerId = null)
+    {
+        observedInputs = null;
+        observedSources = null;
         using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
+        CharacterCreationCompletionDraftTransaction.RestoreValidatedCompositeHistory(workspace);
         cancellationToken.ThrowIfCancellationRequested();
         if (!CharacterCreationCompositeBaselineReader.TryRead(workspace, out var composite)
             || composite is null)
@@ -468,13 +651,32 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
             RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
             SourcebookSelection = inputs.SourcebookSelection
         };
-        return CharacterCreationCompletionReviewService.ObserveComposite(inputs, request,
-            cancellationToken, capture is null ? null : new CharacterCreationRuleSourceExecutionContext(capture, queries));
+        observedInputs = inputs;
+        var execution = capture is null ? null
+            : new CharacterCreationRuleSourceExecutionContext(capture, queries, admittedOwnerId, workspace);
+        if (request.Selections.Vehicles is { } vehicles)
+        {
+            // Choices are historical; observation identities are not. Reobserve
+            // the same choices using this exact current capture and bound owner.
+            // The old receipt/request remains untouched, and normal evaluation
+            // still checks prices, source availability, permission and limits.
+            if (admittedOwnerId is null || vehicles.OwnerId != admittedOwnerId
+                || execution?.ObserveCompletionVehicles(inputs, request, admittedOwnerId, cancellationToken) is not { } fresh)
+                return new(CharacterCreationFoundationOutcomes.Blocked, null,
+                    [CharacterCreationVehicleCompletionBlockers.Authority]);
+            request = request with { Selections = request.Selections with
+                { Vehicles = vehicles with { ObservationDigest = fresh.ObservationDigest } } };
+        }
+        var result = CharacterCreationCompletionReviewService.ObserveComposite(inputs, request,
+            cancellationToken, execution);
+        if (result.Blockers.Count == 0 && result.Value is { Blockers.Count: 0 }) observedSources = execution;
+        return result;
     }
 
     internal static CharacterCreationFoundationResult<CharacterCreationCompletionReview> ReviewCompositeEdit(
         WorkspaceStoredDocument workspace, CharacterCreationCompletionReviewInputs inputs,
-        CharacterCreationCompletionSelections choices, CharacterCreationCompositeEditStage stage)
+        CharacterCreationCompletionSelections choices, CharacterCreationCompositeEditStage stage,
+        CharacterCreationContactsService.CompletionPreviewReuse? contactsPreviewReuse = null)
     {
         if (inputs.Skills.CompositeBaseline?.Selections is not { } original)
             return new(CharacterCreationFoundationOutcomes.Blocked, null, [CharacterCreationCompositeBaselineReader.Invalid]);
@@ -502,7 +704,7 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
         {
             InputsSnapshotDigest = inputs.SnapshotDigest, Selections = choices,
             EffectivePolicyDigest = inputs.EffectivePolicy?.PolicyDigest
-        }, stage);
+        }, stage, contactsPreviewReuse);
     }
 
     private static bool TryResolvePolicy(ICharacterSourceDataContext context, bool consumption,
@@ -521,9 +723,29 @@ public sealed class OwnerBoundCharacterCreationCompletionReader(
 
 // Pure rule readiness is separate from editor/save readiness. No semantic,
 // source, history or revision blocker is waived, and CanEdit is never granted.
-internal static class CharacterCreationCompletionReadiness
+public static class CharacterCreationCompletionReadiness
 {
+    public static bool CanPreviewAttributes(CharacterCreationAttributesState state)
+        => RulesReady(state.CanEdit, state.Blockers, CharacterCreationAttributesBlockers.PersistenceAuthorityRequired);
+
     internal static bool RulesReady(bool canEdit, IReadOnlyList<string>? blockers, string persistenceBlocker)
         => blockers is not null && (canEdit ? blockers.Count == 0
             : blockers.Count == 1 && blockers[0] == persistenceBlocker);
+}
+
+
+internal interface IRetainedCreationStarterStore
+{
+    CharacterCreationFoundationResult<CharacterCreationCompletionDraftReview> ReviewStarterDraft(
+        IOwnerContextAccessor owners, IOwnerContextLease lease, OwnerContextStamp expectedOwner,
+        Chummer.Contracts.Workspaces.CharacterWorkspaceId workspaceId, CharacterCreationCompletionReviewRequest proposal,
+        CancellationToken cancellationToken);
+
+    CharacterCreationFoundationResult<CharacterCreationCompletionDraftReceipt> ApplyStarterDraft(
+        IOwnerContextAccessor owners, IOwnerContextLease lease, OwnerContextStamp expectedOwner,
+        CharacterCreationCompletionDraftApplyRequest request, CancellationToken cancellationToken);
+
+    CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs>? ReadStarterInputs(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, CharacterCreationSkillsLoadRequest request,
+        CancellationToken cancellationToken);
 }

@@ -165,10 +165,16 @@ public sealed class CharacterCreationManualLoadoutServiceTests
         using (var cancellation = new CancellationTokenSource())
         {
             writes.AfterFlush = cancellation.Cancel;
-            bool canceled = false;
-            try { completion.Apply(owner, apply, cancellation.Token); }
-            catch (OperationCanceledException) { canceled = true; }
-            Assert.IsTrue(canceled);
+            var returned = completion.Apply(owner, apply, cancellation.Token);
+            string applyDiagnostic = $"Apply returned Outcome={returned.Outcome}; Blockers=[{string.Join(",", returned.Blockers)}]; "
+                + $"HasReceipt={returned.Value is not null}.";
+            Assert.IsTrue(cancellation.IsCancellationRequested,
+                $"Completion did not reach the AfterFlush cancellation hook (saveArmor={saveArmor}). {applyDiagnostic}");
+            // Completion reconciles canceled writes against the durable receipt before returning.
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, returned.Outcome, applyDiagnostic);
+            Assert.IsNull(returned.Value, applyDiagnostic);
+            CollectionAssert.AreEqual(new[] { CharacterCreationFinalizationBlockers.AtomicPersistenceRejected },
+                returned.Blockers.ToArray(), applyDiagnostic);
             Assert.AreEqual(manualWrites, writes.Replacements);
             AssertUnchanged(context, filesBeforeCompletion);
         }
@@ -426,6 +432,174 @@ public sealed class CharacterCreationManualLoadoutServiceTests
         AssertUnchanged(context, before);
     }
 
+    [TestMethod]
+    public void Draft_correction_cancel_confirm_cold_reopen_replaces_cost_once_and_keeps_receipt_history()
+    {
+        using var context = CharacterCreationCompletionReviewServiceTests.CreateSavedContext();
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var writes = new CommitProbe();
+        var store = new FileWorkspaceStore(context.Directory, writes);
+        var service = new OwnerBoundCharacterCreationLoadoutService(store, owners, context.Resolver);
+        var initial = service.Prepare(owner, context.WorkspaceId).Value!;
+        var weapon = Option(initial.Inputs, CharacterCreationLoadoutKinds.Weapon);
+        var armor = Option(initial.Inputs, CharacterCreationLoadoutKinds.Armor);
+        var replacementArmor = initial.Inputs.Authority.Options.Where(row => row.Kind == CharacterCreationLoadoutKinds.Armor
+            && row.IsSelectable && row.OptionId != armor.OptionId && row.UnitCost > 0m).OrderBy(row => row.UnitCost).First();
+        var originalCommand = Preview(service, owner, initial, new([new(weapon.OptionId, 2)], [new(armor.OptionId)]), "correct-original");
+        var original = service.Confirm(owner, originalCommand).Value!;
+        Assert.AreEqual(1, writes.Replacements);
+        var saved = store.Get(context.WorkspaceId).Value!;
+        var state = service.Prepare(owner, context.WorkspaceId).Value!;
+        Assert.IsNotNull(state.Correction);
+        var choices = new CharacterCreationLoadoutSelections([new(weapon.OptionId)], [new(replacementArmor.OptionId)]);
+        var request = new CharacterCreationLoadoutPreviewRequest(state.Inputs.Binding, state.Inputs.SnapshotDigest, choices)
+        { Correction = state.Correction };
+        var files = Snapshot(context);
+        Assert.IsNull(service.Preview(owner, request with { Correction = null }).Value,
+            "The general completion/purchase path must still preserve saved selections.");
+        var preview = service.Preview(owner, request);
+        AssertSuccess(preview);
+        decimal correctedCost = weapon.UnitCost + replacementArmor.UnitCost;
+        Assert.AreEqual(initial.Budget.KnownPurchaseCost + correctedCost, preview.Value!.TotalPurchaseCost);
+        Assert.AreEqual(initial.Budget.RemainingNuyen - correctedCost, preview.Value.RemainingNuyen);
+        var command = new CharacterCreationLoadoutConfirmRequest(preview.Value.Request, preview.Value.PreviewDigest, "correct-confirm", true);
+        Assert.IsNull(service.Confirm(owner, command with { ExplicitlyConfirmed = false }).Value);
+        AssertUnchanged(context, files); // Preview/cancel never write or refund.
+        using (var canceled = new CancellationTokenSource())
+        {
+            writes.AfterFlush = canceled.Cancel;
+            Assert.ThrowsExactly<OperationCanceledException>(() => service.Confirm(owner, command, canceled.Token));
+        }
+        Assert.AreEqual(1, writes.Replacements);
+        AssertUnchanged(context, files);
+        // An acknowledgement lost after rename is resolved from the same receipt.
+        writes.AfterReplace = () => throw new IOException("synthetic-lost-correction-acknowledgement");
+        var corrected = service.Confirm(owner, command);
+        AssertSuccess(corrected);
+        Assert.AreEqual(2, writes.Replacements);
+        Assert.AreEqual(original.ReceiptDigest, corrected.Value!.PreviousReceiptDigest);
+        Assert.AreEqual(original.Draft.DraftDigest, corrected.Value.Draft.Correction!.DraftDigest);
+        Assert.AreEqual(original.Draft.Instances.Single(row => row.OptionId == weapon.OptionId).InstanceIds[0],
+            corrected.Value.Draft.Instances.Single(row => row.OptionId == weapon.OptionId).InstanceIds.Single());
+        Assert.IsFalse(corrected.Value.Draft.Instances.Any(row => row.OptionId == armor.OptionId));
+        Assert.IsNull(service.Confirm(owner, command with { IdempotencyKey = "stale-correction" }).Value);
+        Assert.AreEqual(corrected.Value.ReceiptDigest, service.Confirm(owner, command).Value!.ReceiptDigest);
+        Assert.AreEqual(2, writes.Replacements);
+        store = new FileWorkspaceStore(context.Directory, writes);
+        service = new OwnerBoundCharacterCreationLoadoutService(store, owners, context.Resolver);
+        state = service.Prepare(owner, context.WorkspaceId).Value!;
+        Assert.AreEqual(preview.Value.RemainingNuyen, state.Budget.RemainingNuyen);
+        Assert.AreEqual(saved.Document.Content, store.Get(context.WorkspaceId).Value!.Document.Content);
+        Assert.AreEqual(2, state.Inputs.Receipts!.Count);
+        Assert.AreEqual(original.ReceiptDigest, state.Inputs.Receipts[0].ReceiptDigest);
+        Assert.AreEqual(original.ReceiptDigest, service.LookupReceipt(owner, context.WorkspaceId, "correct-original").Value!.ReceiptDigest);
+        // Removing the complete draft basket restores precisely that basket's cost.
+        var empty = service.Preview(owner, new(state.Inputs.Binding, state.Inputs.SnapshotDigest, CharacterCreationLoadoutSelections.Empty)
+        { Correction = state.Correction });
+        AssertSuccess(empty);
+        Assert.AreEqual(initial.Budget.RemainingNuyen, empty.Value!.RemainingNuyen);
+        var emptyCommand = new CharacterCreationLoadoutConfirmRequest(empty.Value.Request, empty.Value.PreviewDigest, "correct-empty", true);
+        AssertSuccess(service.Confirm(owner, emptyCommand));
+        AssertSuccess(service.Confirm(owner, emptyCommand));
+        Assert.AreEqual(3, writes.Replacements);
+        store = new FileWorkspaceStore(context.Directory, writes);
+        service = new OwnerBoundCharacterCreationLoadoutService(store, owners, context.Resolver);
+        state = service.Prepare(owner, context.WorkspaceId).Value!;
+        Assert.AreEqual(initial.Budget.KnownPurchaseCost, state.Budget.KnownPurchaseCost);
+        Assert.AreEqual(initial.Budget.RemainingNuyen, state.Budget.RemainingNuyen);
+        Assert.AreEqual(0, state.Inputs.PendingDraft!.Instances.Count);
+        Assert.AreEqual(3, state.Inputs.Receipts!.Count);
+        var rebuy = Preview(service, owner, state, new([new(weapon.OptionId)], []), "correct-rebuy");
+        var boughtAgain = service.Confirm(owner, rebuy).Value!;
+        Assert.IsFalse(original.Draft.Instances.SelectMany(row => row.InstanceIds)
+            .Contains(boughtAgain.Draft.Instances.Single().InstanceIds.Single()), "Removed IDs must never be resurrected.");
+        Assert.AreEqual(4, writes.Replacements);
+        Assert.AreEqual(initial.Budget.RemainingNuyen - weapon.UnitCost, service.Prepare(owner, context.WorkspaceId).Value!.Budget.RemainingNuyen);
+        state = service.Prepare(owner, context.WorkspaceId).Value!;
+        var increase = service.Preview(owner, new(state.Inputs.Binding, state.Inputs.SnapshotDigest, new([new(weapon.OptionId, 2)], []))
+        { Correction = state.Correction });
+        AssertSuccess(increase);
+        var increased = service.Confirm(owner, new(increase.Value!.Request, increase.Value.PreviewDigest, "correct-increase", true));
+        AssertSuccess(increased);
+        Assert.AreEqual(5, writes.Replacements);
+        var increasedIds = increased.Value!.Draft.Instances.Single().InstanceIds;
+        CollectionAssert.AreEqual(increase.Value.Projection.RetainedInstances!.Single().InstanceIds.ToArray(), increasedIds.ToArray());
+        Assert.AreEqual(boughtAgain.Draft.Instances.Single().InstanceIds.Single(), increasedIds[0]);
+        Assert.IsFalse(original.Draft.Instances.SelectMany(row => row.InstanceIds).Contains(increasedIds[1]));
+        Assert.AreEqual(initial.Budget.RemainingNuyen - weapon.UnitCost * 2, service.Prepare(owner, context.WorkspaceId).Value!.Budget.RemainingNuyen);
+    }
+
+    [TestMethod]
+    [DataRow("reprice")]
+    [DataRow("disabled")]
+    public void Correction_rechecks_original_source_inside_atomic_replace(string change)
+    {
+        using var context = CharacterCreationCompletionReviewServiceTests.CreateSavedContext();
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var resolver = new ChangingResolver(context.Resolver);
+        var writes = new CommitProbe();
+        var service = new OwnerBoundCharacterCreationLoadoutService(new FileWorkspaceStore(context.Directory, writes), owners, resolver);
+        var state = service.Prepare(owner, context.WorkspaceId).Value!;
+        var weapon = Option(state.Inputs, CharacterCreationLoadoutKinds.Weapon);
+        AssertSuccess(service.Confirm(owner, Preview(service, owner, state, new([new(weapon.OptionId)], []), "source-original")));
+        state = service.Prepare(owner, context.WorkspaceId).Value!;
+        var preview = service.Preview(owner, new(state.Inputs.Binding, state.Inputs.SnapshotDigest, CharacterCreationLoadoutSelections.Empty)
+        { Correction = state.Correction }).Value!;
+        Assert.IsNotNull(preview);
+        var files = Snapshot(context);
+        resolver.OptionId = weapon.OptionId;
+        writes.AfterFlush = () => resolver.Change = change;
+        Assert.IsNull(service.Confirm(owner, new(preview.Request, preview.PreviewDigest, "source-correction", true)).Value);
+        Assert.AreEqual(1, writes.Replacements);
+        AssertUnchanged(context, files);
+    }
+
+    [TestMethod]
+    public void Corrections_reject_foreign_instances_receipts_owner_aba_and_stale_reviews_without_writes()
+    {
+        using var context = CharacterCreationCompletionReviewServiceTests.CreateSavedContext();
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var service = new OwnerBoundCharacterCreationLoadoutService(context.Store, owners, context.Resolver);
+        var state = service.Prepare(owner, context.WorkspaceId).Value!;
+        var weapon = Option(state.Inputs, CharacterCreationLoadoutKinds.Weapon);
+        AssertSuccess(service.Confirm(owner, Preview(service, owner, state, new([new(weapon.OptionId, 2)], []), "binding-original")));
+        state = service.Prepare(owner, context.WorkspaceId).Value!;
+        var request = new CharacterCreationLoadoutPreviewRequest(state.Inputs.Binding, state.Inputs.SnapshotDigest, new([new(weapon.OptionId)], []))
+        { Correction = state.Correction };
+        using var foreignContext = CharacterCreationCompletionReviewServiceTests.CreateSavedContext();
+        var foreignService = new OwnerBoundCharacterCreationLoadoutService(foreignContext.Store, owners, foreignContext.Resolver);
+        var foreignState = foreignService.Prepare(owner, foreignContext.WorkspaceId).Value!;
+        AssertSuccess(foreignService.Confirm(owner, Preview(foreignService, owner, foreignState, new([new(weapon.OptionId, 2)], []), "foreign-original")));
+        var foreignBinding = foreignService.Prepare(owner, foreignContext.WorkspaceId).Value!.Correction!;
+        var files = Snapshot(context);
+        foreach (var forged in new[]
+        {
+            state.Correction! with { Instances = [new(weapon.OptionId, [Guid.NewGuid(), Guid.NewGuid()])] },
+            state.Correction! with { DraftDigest = CharacterCreationLoadoutRules.Compute("foreign-draft") },
+            state.Correction! with { ReceiptDigest = CharacterCreationLoadoutRules.Compute("foreign-receipt") },
+            foreignBinding
+        }) Assert.IsNull(service.Preview(owner, request with { Correction = forged }).Value);
+        Assert.IsNull(service.Preview(owner with { AuthorityInstanceId = "foreign" }, request).Value);
+        var preview = service.Preview(owner, request).Value!;
+        var command = new CharacterCreationLoadoutConfirmRequest(request, preview.PreviewDigest, "binding-correction", true);
+        owners.Set(new OwnerScope("different-correction-owner"));
+        Assert.IsNull(service.Confirm(owner, command).Value);
+        owners.Set(OwnerScope.LocalSingleUser);
+        Assert.IsNull(service.Confirm(owner, command).Value, "An ABA owner stamp must not admit an old correction.");
+        AssertUnchanged(context, files);
+        var currentOwner = owners.Capture();
+        var current = service.Prepare(currentOwner, context.WorkspaceId).Value!;
+        var add = Preview(service, currentOwner, current,
+            new(current.Inputs.OriginalSelections.Weapons, [new(Option(current.Inputs, CharacterCreationLoadoutKinds.Armor).OptionId)]), "binding-intervening");
+        AssertSuccess(service.Confirm(currentOwner, add));
+        files = Snapshot(context);
+        Assert.IsNull(service.Confirm(currentOwner, command).Value);
+        AssertUnchanged(context, files);
+    }
+
     private static CharacterCreationLoadoutCatalogOption Option(CharacterCreationLoadoutCompletionInputs inputs, string kind)
         => inputs.Authority.Options.Where(row => row.Kind == kind && row.IsSelectable && row.UnitCost > 0m).OrderBy(row => row.UnitCost).First();
 
@@ -448,9 +622,14 @@ public sealed class CharacterCreationManualLoadoutServiceTests
     {
         public int Replacements { get; private set; }
         public Action? AfterFlush { get; set; }
+        public Action? AfterReplace { get; set; }
         public void OnStage(FileWorkspaceStoreFaultStage stage, string targetPath, string tempPath)
         {
-            if (stage == FileWorkspaceStoreFaultStage.AfterTargetReplaced) Replacements++;
+            if (stage == FileWorkspaceStoreFaultStage.AfterTargetReplaced)
+            {
+                Replacements++;
+                var after = AfterReplace; AfterReplace = null; after?.Invoke();
+            }
             if (stage != FileWorkspaceStoreFaultStage.AfterTempFileFlushed) return;
             var action = AfterFlush; AfterFlush = null; action?.Invoke();
         }

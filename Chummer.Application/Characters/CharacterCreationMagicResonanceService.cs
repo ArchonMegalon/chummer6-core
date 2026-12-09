@@ -274,6 +274,9 @@ public sealed partial class CharacterCreationMagicResonanceService : ICharacterC
             return new(Blocked<CharacterCreationMagicResonancePreview>(
                 CharacterCreationFoundationOutcomes.Conflict, mismatch), null, null);
 
+        if (state.IsAugmentationContextLocked)
+            return new(Blocked<CharacterCreationMagicResonancePreview>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked), null, null);
         var blockers = new List<string>(state.Blockers);
         if (reReview is not null)
         {
@@ -463,6 +466,10 @@ public sealed partial class CharacterCreationMagicResonanceService : ICharacterC
         };
         state = state with
         {
+            IsAugmentationContextLocked = CharacterCreationAugmentationContextLock.IsLocked(workspace)
+        };
+        state = state with
+        {
             SnapshotDigest = CharacterCreationMagicResonanceDigest.Compute(
                 state with { SnapshotDigest = string.Empty })
         };
@@ -571,7 +578,8 @@ public sealed partial class CharacterCreationMagicResonanceService : ICharacterC
         CharacterCreationMagicResonanceTalentOption talent,
         CharacterCreationMagicResonanceEffectiveAttributes effective,
         CharacterCreationMagicResonanceSelections? requested,
-        ICollection<string> blockers)
+        ICollection<string> blockers,
+        decimal? essencePowerPointAdjustment1222 = null)
     {
         CharacterCreationMagicResonanceSelections selections = NormalizeSelections(requested);
         decimal powerPointTotal = effective.AdeptPowerPointBudget;
@@ -582,6 +590,9 @@ public sealed partial class CharacterCreationMagicResonanceService : ICharacterC
             blockers.Add(CharacterCreationMagicResonanceBlockers.PowerBudgetUnsupported);
         if (mysticPowerPoints is not null)
             powerPointTotal = mysticPowerPoints.PowerPoints;
+        // Native PowerPointsTotal clamps after all source-backed PP improvements.
+        if (essencePowerPointAdjustment1222 is { } adjustment1222)
+            powerPointTotal = Math.Max(0m, checked(powerPointTotal + adjustment1222));
 
         CharacterCreationMagicResonanceCatalogOption? tradition = ResolveSingle(
             selections.Tradition,

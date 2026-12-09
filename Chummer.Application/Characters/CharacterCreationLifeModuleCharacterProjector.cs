@@ -28,7 +28,7 @@ internal static class CharacterCreationLifeModuleCharacterProjector
             // Imported or partially applied inventory needs reconciliation, never
             // a blanket replacement with a newly prepared character.
             foreach (string field in new[] { "attributes", "newskills", "qualities", "improvements", "gears", "contacts", "lifestyles",
-                         "tradition", "stream", "spells", "powers", "complexforms" })
+                         "tradition", "stream", "spells", "powers", "complexforms", "weapons", "critterpowers" })
             {
                 var nodes = root.Elements(field).ToArray();
                 if (nodes.Length > 1 || nodes.Any(node => node.HasAttributes || node.HasElements
@@ -47,12 +47,22 @@ internal static class CharacterCreationLifeModuleCharacterProjector
                 && sourceExecutionSchema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4) return false;
             if (!Guid.TryParseExact(metatype.OptionId, "D", out var metatypeId) || metatypeId == Guid.Empty
                 || metatype.Movement.IsSpecial) return false;
-            Set("metatype", metatype.Label);
-            Set("metatypeid", metatypeId.ToString("D"));
+            if (!CharacterCreationMetatypeSelectionRules.IsValid(metatype.MetatypeIdentity)
+                || metatype.MetatypeIdentity is { } pair && (pair.MetavariantOptionId != metatype.OptionId
+                    || string.IsNullOrWhiteSpace(metatype.ParentMetatypeLabel)
+                    || string.IsNullOrWhiteSpace(metatype.ParentMetatypeCategory))) return false;
+            Set("metatype", metatype.ParentMetatypeLabel ?? metatype.Label);
+            Set("metatypeid", metatype.MetatypeIdentity?.ParentMetatypeOptionId ?? metatypeId.ToString("D"));
             Set("metatypebp", Number(metatype.KarmaCost));
-            Set("metatypecategory", metatype.Category);
-            Set("metavariant", string.Empty);
-            Set("metavariantid", Guid.Empty.ToString("D"));
+            Set("metatypecategory", metatype.ParentMetatypeCategory ?? metatype.Category);
+            Set("metavariant", metatype.MetatypeIdentity is null ? string.Empty : metatype.Label);
+            Set("metavariantid", metatype.MetatypeIdentity?.MetavariantOptionId ?? Guid.Empty.ToString("D"));
+            // Preserve legacy-only base XML bytes; reconcile existing portable aliases
+            // for the selected base or variant instead of leaving a contradictory parent.
+            if (CharacterCreationBiologicalMetatype10724.IsSupported(metatype.OptionId) || metatype.MetatypeIdentity is not null || root.Elements("metatypeguid").Any())
+                Set("metatypeguid", metatype.MetatypeIdentity?.ParentMetatypeOptionId ?? metatypeId.ToString("D"));
+            if (CharacterCreationBiologicalMetatype10724.IsSupported(metatype.OptionId) || metatype.MetatypeIdentity is not null || root.Elements("metavariantguid").Any())
+                Set("metavariantguid", metatype.MetatypeIdentity?.MetavariantOptionId ?? Guid.Empty.ToString("D"));
             Set("movement", string.Empty);
             foreach (var (name, rate) in new[] { ("walk", metatype.Movement.Walk), ("run", metatype.Movement.Run),
                          ("sprint", metatype.Movement.Sprint) })
@@ -92,8 +102,43 @@ internal static class CharacterCreationLifeModuleCharacterProjector
             Replace(qualities);
             Replace(new XElement("improvements", p.Effects.ImprovementXml.Concat(p.Racial.ImprovementXml)
                 .Concat(p.Talent.ImprovementXml).Select(XElement.Parse)));
+            if (p.Racial.CritterPowerXml9115 is { } critterPowers)
+            {
+                if (!CharacterCreationLifeModulePixie9115.IsPixie(metatype)) return false;
+                // Character.Save/Load names the Critter tab "critter". The
+                // separate "iscritter" kind must not be inferred from racial powers.
+                // Refuse a preexisting alternate kind/tab instead of laundering it.
+                foreach (string flag in new[] { "critter", "critterenabled", "iscritter" })
+                {
+                    var nodes = root.Elements(flag).ToArray();
+                    if (nodes.Length > 1 || nodes.Any(node => node.HasAttributes || node.HasElements
+                        || !bool.TryParse(node.Value, out bool enabled) || enabled)) return false;
+                }
+                Replace(new XElement("critterpowers", critterPowers.Select(XElement.Parse)));
+                Set("critter", "True");
+                foreach (var power in metatype.CritterPowers9115!)
+                    Change("metatype-power:" + power.SourceId, CharacterCreationFinalizationDeltaKinds.MagicResonance,
+                        power.SourceId, null, power.Selection, 0, 0,
+                        metatype.SourceAnchorIds.Concat(["critterpowers.xml#power:" + power.SourceId]).ToArray(), power.Name);
+            }
             foreach (string flag in new[] { "magenabled", "resenabled", "depenabled", "magician", "adept", "technomancer", "ai" })
                 Set(flag, p.Racial.Flags.Concat(p.Talent.Flags).Contains(flag, StringComparer.Ordinal) ? "True" : "False");
+            var racialWeapons = p.Racial.SasquatchWeaponXml10724 ?? p.Racial.CentaurWeaponXml10691;
+            var racialPowers = p.Racial.SasquatchPowerXml10724 ?? p.Racial.CentaurPowerXml10691;
+            if (racialWeapons is not null || racialPowers is not null)
+            {
+                if (!CharacterCreationBiologicalMetatype10724.HasInnateMagic(p.Racial)) return false;
+                Set("critter", "True");
+                Replace(new XElement("weapons", racialWeapons!.Select(XElement.Parse)));
+                Replace(new XElement("critterpowers", racialPowers!.Select(XElement.Parse)));
+                foreach (string xml in racialWeapons!.Concat(racialPowers!))
+                {
+                    var owned = XElement.Parse(xml);
+                    Change("racial-owner:" + owned.Element("guid")!.Value, CharacterCreationFinalizationDeltaKinds.Metatype,
+                        owned.Element("sourceid")!.Value, null, owned.Element("name")!.Value, 0, 0, metatype.SourceAnchorIds,
+                        owned.Element("name")!.Value);
+                }
+            }
             foreach (var owner in p.Effects.ModuleOwners)
             {
                 var quality = qualities.Elements("quality").Single(row => row.Element("guid")?.Value == owner.QualityId);
