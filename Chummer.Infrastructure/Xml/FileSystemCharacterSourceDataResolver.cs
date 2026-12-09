@@ -10964,15 +10964,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         string fileName,
         out XDocument? document)
     {
-        string cacheKey = CreateSourceCacheKey("effective-document", fileName);
-        if (ActiveSourceInputs.Value is { } cachedInputs)
+        try
         {
-            if (cachedInputs.TryGetEffectiveDocument(cacheKey, out document))
-                return document?.Root is not null;
-            return cachedInputs.TryBuildEffectiveDocument6236(catalog, fileName, cacheKey, out document);
-        }
+            string cacheKey = CreateSourceCacheKey("effective-document", fileName);
+            if (ActiveSourceInputs.Value is { } cachedInputs)
+            {
+                if (cachedInputs.TryGetEffectiveDocument(cacheKey, out document))
+                    return document?.Root is not null;
+                return cachedInputs.TryBuildEffectiveDocument6236(catalog, fileName, cacheKey, out document);
+            }
 
-        return TryBuildEffectiveDocumentCore6236(catalog, fileName, TryLoadXml, out document);
+            return TryBuildEffectiveDocumentCore6236(catalog, fileName, TryLoadXml, out document);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Existence checks may capture a newly observed file before the XML
+            // loader runs. Its snapshot keeps any observed drift sticky; report
+            // the failed read through this Try API without reviving that input.
+            document = null;
+            return false;
+        }
     }
 
     private delegate bool EffectiveXmlLoader6236(string path, out XDocument? document);
