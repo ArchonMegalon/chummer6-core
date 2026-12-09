@@ -161,19 +161,33 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         string before = CharacterCreationFinalizationDigest.Compute(original);
         string otherBefore = CharacterCreationFinalizationDigest.Compute(otherOriginal);
 
-        // Portable captures identify retained content, not the workspace that read it.
-        // Execution must still reconstruct the exact requested original observation.
+        // The current reader retains the exact character observation and its local
+        // choice history. Identical source bytes do not transfer that context.
         Assert.AreNotEqual(context.WorkspaceId, foreign.WorkspaceId);
         Assert.AreNotEqual(prepared.Inputs.SnapshotDigest, other.Inputs.SnapshotDigest);
         Assert.AreEqual(prepared.Inputs.RuleSourceCaptureDigest, other.Inputs.RuleSourceCaptureDigest);
         Assert.IsTrue(prepared.Execution.ExportPrivateInputs().AsSpan().SequenceEqual(other.Execution.ExportPrivateInputs()),
             "These independent fixtures must have byte-identical private rule captures.");
-        var equivalent = other.Execution.Resolve(prepared.Inputs, request, default);
-        var otherEquivalent = prepared.Execution.Resolve(other.Inputs, otherRequest, default);
+        Assert.IsNotNull(prepared.Execution.Resolve(prepared.Inputs, request, default));
+        Assert.IsNotNull(other.Execution.Resolve(other.Inputs, otherRequest, default));
+        Assert.IsNull(other.Execution.Resolve(prepared.Inputs, request, default),
+            "A character-bound context cannot replay another workspace's inputs.");
+        Assert.IsNull(prepared.Execution.Resolve(other.Inputs, otherRequest, default));
+
+        // Restored private captures remain portable. With no retained local history,
+        // execution must reconstruct and compare the exact requested original inputs.
+        var portable = new CharacterCreationRuleSourceExecutionContext(RestoreAmendments954(prepared), context.Queries);
+        var otherPortable = new CharacterCreationRuleSourceExecutionContext(RestoreAmendments954(other), foreign.Queries);
+        var equivalent = otherPortable.Resolve(prepared.Inputs, request, default);
+        var otherEquivalent = portable.Resolve(other.Inputs, otherRequest, default);
         Assert.IsNotNull(equivalent);
         Assert.IsNotNull(otherEquivalent);
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(prepared.Inputs, equivalent!.Inputs));
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(other.Inputs, otherEquivalent!.Inputs));
+        Assert.IsNull(otherPortable.Resolve(prepared.Inputs, otherRequest, default));
+        Assert.IsNull(portable.Resolve(other.Inputs, request, default));
+        Assert.IsNull(otherPortable.Resolve(original, otherRequest, default));
+        Assert.IsNull(portable.Resolve(otherOriginal, request, default));
         Assert.IsNull(other.Execution.Resolve(prepared.Inputs, otherRequest, default));
         Assert.IsNull(prepared.Execution.Resolve(other.Inputs, request, default));
         Assert.IsNull(other.Execution.Resolve(original, otherRequest, default));
