@@ -256,7 +256,11 @@ internal sealed partial class CharacterCreationSelectedEffectsConsumer
         }
         _ = CharacterCreationCareerBaseline.InitializeMissing(root);
         CharacterCareerReputationProjector.ValidateSavedInputShape(root);
-        CompilePrerequisiteSelection(root, inputs.Prerequisite);
+        // V1's temporary effects proof predates compiling the full Priority
+        // selection here. Its final projection still writes those fields, but
+        // adding them to this graph changes the recorded assessment digest.
+        CompilePrerequisiteSelection(root, inputs.Prerequisite,
+            selectedEffectsV1: inputs.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1);
         return true;
     }
 
