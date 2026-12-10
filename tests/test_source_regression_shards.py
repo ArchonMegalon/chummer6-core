@@ -247,6 +247,23 @@ class SourceShardTests(unittest.TestCase):
             seen |= ids; methods |= fqns
         self.assertEqual({r['id'] for r in rows}, seen)
 
+    def test_slow_campaign_rows_run_with_their_original_ids_and_exact_names(self):
+        fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
+        method = 'Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List'
+        cases = [case(f'{member}-{missing}', fixture, method, f'{method} ("{member}",{missing})')
+                 for member in ('Binding', 'RetainedIdentity') for missing in ('True', 'False')]
+        batches = shards.partition(cases)
+        self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)
+        self.assertEqual(batches, shards.partition(list(reversed(cases))))
+        for row, in batches:
+            escaped = row['display'].replace('(', r'\(').replace(')', r'\)')
+            self.assertEqual(f"(FullyQualifiedName={row['fqn']}&Name={escaped})", shards.test_filter([row]))
+            self.assertEqual({row['id']}, self.verify(trx([row]), [row]))
+        with self.assertRaises(ValueError):
+            self.verify(trx([cases[0]]), [cases[1]])
+        with self.assertRaisesRegex(ValueError, 'ambiguous DataRow'):
+            shards.partition([cases[0], {**cases[1], 'display': cases[0]['display'].swapcase()}])
+
     def test_unsafe_filter_cannot_silently_change_selection(self):
         with self.assertRaisesRegex(ValueError, 'unsupported'):
             shards.partition([case('bad', method='Run|FullyQualifiedName~Other')])

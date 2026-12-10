@@ -37,6 +37,13 @@ BATCH_SECONDS = 45 * 60
 # Isolate this fixture's methods, keeping every DataRow under its exact FQN.
 # This fixes pack granularity, not total capacity; deadlines still fail closed.
 METHOD_ISOLATED_FIXTURES = frozenset({"Chummer.Tests.CharacterCreationEffectivePolicyTests"})
+# This method's four independent corruption cases exceeded one VSTest session's
+# time limit together. Select their discovered display names individually so
+# each keeps its original MSTest identity, assertions and time budget.
+ROW_ISOLATED_METHODS = frozenset({
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List",
+})
 NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 RETAINED_FIXTURE_VARIABLE = "CHUMMER_RETAINED_SOURCES_FIXTURE"
 RETAINED_PHASES = (
@@ -143,7 +150,7 @@ def select_cases(discovery, old_terms):
 
 
 def partition(cases):
-    # Keep each FQN's DataRows together: VSTest exact-FQN filters select all rows.
+    # Ordinary FQN filters select every DataRow declared by that method.
     # Small groups avoid argv/filter limits and distribute slow partial fixtures.
     methods = defaultdict(list)
     for row in cases:
@@ -159,6 +166,17 @@ def partition(cases):
     isolated = [name for name in methods if name.rsplit('.', 1)[0] in METHOD_ISOLATED_FIXTURES]
     for name in sorted(isolated, key=lambda name: (-len(methods[name]), name)):
         group = sorted(methods.pop(name), key=lambda row: row['id'])
+        if name in ROW_ISOLATED_METHODS:
+            displays = [row["display"] for row in group]
+            if any(not display.strip() or display != display.strip() for display in displays):
+                raise ValueError(f"unusable DataRow display name: {name}")
+            if len({display.casefold() for display in displays}) != len(group):
+                raise ValueError(f"ambiguous DataRow display names: {name}")
+            for row in group:
+                if len(test_filter([row])) > 8192:
+                    raise ValueError("one DataRow exceeds bounded filter length")
+                batches.append([row])
+            continue
         if len(test_filter(group)) > 8192:
             raise ValueError("one method exceeds the bounded filter length")
         batches.append(group)
@@ -195,6 +213,11 @@ def retained_dependencies(batches):
 
 
 def test_filter(cases):
+    if len(cases) == 1 and cases[0]["fqn"] in ROW_ISOLATED_METHODS:
+        row = cases[0]
+        # MSTest exposes each DataRow's display string as its Name property.
+        display = re.sub(r"([\\()&|=!~])", r"\\\1", row["display"])
+        return f"(FullyQualifiedName={row['fqn']}&Name={display})"
     return "|".join("FullyQualifiedName=" + name for name in sorted({r["fqn"] for r in cases}))
 
 
