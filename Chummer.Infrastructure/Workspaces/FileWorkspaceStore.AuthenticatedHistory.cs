@@ -77,15 +77,22 @@ public sealed partial class FileWorkspaceStore
         if (record.AuthenticatedHistory is not null && JsonSerializer.Serialize(record.AuthenticatedHistory) != JsonSerializer.Serialize(history))
             throw new IOException("workspace-history-replacement-rejected");
         record = record with { AuthenticatedHistory = history };
-        if (history is null || history.Transitions.Length == 0) return record;
+        // An absent v2 history is a legitimate unsigned beginning. Only a claimed
+        // typed wizard transaction with a live account owner may start observation
+        // here. Imports and generic/local legacy writes gain no authority from it.
+        var first = history is null || history.Transitions.Length == 0;
+        var wizard = WizardAdmissionFor(path);
+        if (first && (wizard is not { OwnsPublication: true, ObservedOwner: { } observed }
+            || !observed.IsValid || observed.Owner.IsLocalSingleUser)) return record;
+        if (first) wizard!.ValidateClaimedPreparation(this, path, record);
         if (!TryMaterializeRecord(before!, out var previous, out long beforeRevision, out long beforeSavedRevision, out bool beforeMigration)
             || !TryMaterializeRecord(record, out var next, out long afterRevision, out long afterSavedRevision, out bool afterMigration)
             || beforeMigration || afterMigration) throw new IOException("workspace-history-state-unavailable");
         var previousState = HistoricalState(previous);
         var nextState = HistoricalState(next);
         if (previousState == nextState && beforeRevision == afterRevision && beforeSavedRevision == afterSavedRevision) return record;
-        var head = history.Transitions[^1].Observation;
-        if (head.After != previousState || head.AfterRevision != beforeRevision || head.AfterSavedRevision != beforeSavedRevision
+        var head = first ? null : history!.Transitions[^1].Observation;
+        if (head is not null && (head.After != previousState || head.AfterRevision != beforeRevision || head.AfterSavedRevision != beforeSavedRevision)
             || afterRevision < beforeRevision || afterRevision - beforeRevision > 1)
             throw new IOException("workspace-history-branch-changed");
         // Existing private custody, not an imported claim, supplies the append's owner.
@@ -94,13 +101,21 @@ public sealed partial class FileWorkspaceStore
             ? OwnerScope.LocalSingleUser : new OwnerScope(manifest.OwnerId);
         if (!PathComparer.Equals(TryGetPath(owner, new CharacterWorkspaceId(manifest.WorkspaceId)), path))
             throw new IOException("workspace-history-owner-path-changed");
-        if (owner.NormalizedValue != manifest.OwnerId || head.OwnerId != owner.NormalizedValue
-            || head.LocalSingleUser != owner.IsLocalSingleUser) throw new IOException("workspace-history-owner-changed");
+        if (owner.NormalizedValue != manifest.OwnerId || head is not null && (head.OwnerId != owner.NormalizedValue
+            || head.LocalSingleUser != owner.IsLocalSingleUser)) throw new IOException("workspace-history-owner-changed");
+        if (first && (wizard!.ObservedOwner!.Value.Owner != owner
+            || afterRevision != beforeRevision + 1 || beforeSavedRevision != beforeRevision || afterSavedRevision != afterRevision
+            || manifest.CurrentEnvironment is null || record.RetainedRuleSources?.CurrentEnvironment is null))
+            throw new IOException("workspace-history-first-observation-unavailable");
+        // This signs only the observed current source -> result, never genealogy
+        // of the imported captures. The same atomic publication and final owner /
+        // source fences govern both the receipt and its authenticated observation.
+        var prior = history?.Transitions ?? [];
         var observation = new WorkspaceHistoricalObservation(1, AuthenticatedOriginTrust.OriginId,
             owner.NormalizedValue, owner.IsLocalSingleUser, manifest.WorkspaceId, before.LocalHistory!.IncarnationId,
-            HistoryDigest(history.Transitions[^1]), beforeRevision, afterRevision, beforeSavedRevision, afterSavedRevision, previousState, nextState,
+            first ? "" : HistoryDigest(prior[^1]), beforeRevision, afterRevision, beforeSavedRevision, afterSavedRevision, previousState, nextState,
             manifest.CurrentEnvironment?.CaptureDigest, record.RetainedRuleSources?.CurrentEnvironment?.CaptureDigest, null);
-        return record with { AuthenticatedHistory = AppendHistory(history.Transitions, AuthenticatedOriginTrust.Sign(observation)) };
+        return record with { AuthenticatedHistory = AppendHistory(prior, AuthenticatedOriginTrust.Sign(observation)) };
     }
 
     private bool VerifyAuthenticatedHistory(OwnerScope owner, CharacterWorkspaceId id,

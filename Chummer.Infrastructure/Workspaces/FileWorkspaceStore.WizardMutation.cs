@@ -150,7 +150,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                     : execution.Revalidate(proposed, capture, _retainedCharacterQueries!, cancellationToken);
                 if (!afterUnchanged) throw new IOException("Wizard proposed current environment changed.");
             }
-            using var admission = new WizardWriteAdmission(this, path, record, Fence, ownsPublication: true);
+            using var admission = new WizardWriteAdmission(this, path, record, Fence, ownsPublication: true,
+                observedOwner: expected);
             dispatched = true;
             // The writer claims this exact already-admitted record once and owns
             // the mandatory live before/after fence immediately before publication.
@@ -256,11 +257,13 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
         internal FileWorkspaceStore Store { get; }
         internal string Path { get; }
         internal bool OwnsPublication { get; }
+        internal OwnerContextStamp? ObservedOwner { get; }
         internal WizardWriteAdmission(FileWorkspaceStore store, string path, PersistedWorkspaceRecord record, Action fence,
-            bool ownsPublication = false)
+            bool ownsPublication = false, OwnerContextStamp? observedOwner = null)
         {
             Store = store; Path = System.IO.Path.GetFullPath(path); this.fence = fence;
             OwnsPublication = ownsPublication;
+            ObservedOwner = observedOwner;
             digest = CharacterCreationFinalizationDigest.Compute(record);
             previous = _wizardWriteAdmission; _wizardWriteAdmission = this;
         }

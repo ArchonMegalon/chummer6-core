@@ -8,11 +8,37 @@ using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Infrastructure.Workspaces;
 
-public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCapability
+public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCapability, IWorkspaceLocalAdoptionReadCapability
 {
     public CommandResult<IReadOnlyList<WorkspaceListItem>> ListLocalRosterMetadata(
         IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
         int? maxCount = null, CancellationToken cancellationToken = default)
+        => ListRosterMetadata(owners, expectedOwner, ownerLease, expectedOwner.Owner, maxCount, null, cancellationToken);
+
+    public CommandResult<IReadOnlyList<WorkspaceLocalAdoptionCandidate>> ListLocalAdoptionCandidates(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (expectedOwner.Owner.UsesLocalSingleUserValue || !IsCurrentDisplayOwner(owners, expectedOwner, ownerLease))
+            return new(false, null, "The local runner transfer list is unavailable.", WorkspaceOperationOutcome.Unavailable);
+        var rows = new List<WorkspaceLocalAdoptionCandidate>();
+        var result = ListRosterMetadata(owners, expectedOwner, ownerLease, OwnerScope.LocalSingleUser, null,
+            (row, retained) => rows.Add(new(row, retained
+                ? WorkspaceLocalAdoptionCandidateKind.FrozenRulesUnsupported
+                : WorkspaceLocalAdoptionCandidateKind.ReviewRequired)), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Never expose partial metadata or refusal reasons after a failed observation.
+        return result.Success && IsCurrentDisplayOwner(owners, expectedOwner, ownerLease)
+            ? new(true, rows.OrderByDescending(row => row.Runner.LastUpdatedUtc).ToArray(), null, WorkspaceOperationOutcome.Success)
+            : new(false, null, "The local runner transfer list is unavailable.",
+                result.Outcome == WorkspaceOperationOutcome.Success ? WorkspaceOperationOutcome.Unavailable : result.Outcome);
+    }
+
+    private CommandResult<IReadOnlyList<WorkspaceListItem>> ListRosterMetadata(
+        IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, IOwnerContextLease ownerLease,
+        OwnerScope owner, int? maxCount, Action<WorkspaceListItem, bool>? adoptionRow,
+        CancellationToken cancellationToken)
     {
         using var timing = StartupActivities8910.StartActivity("roster-local-metadata");
         const string refused = "The local runner roster is unavailable for the current owner.";
@@ -22,8 +48,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
         try
         {
             if (!IsCurrentDisplayOwner(owners, expectedOwner, ownerLease)) return Failure();
-            OwnerScope owner = expectedOwner.Owner.IsLocalSingleUser
-                ? OwnerScope.LocalSingleUser : new(expectedOwner.Owner.NormalizedValue);
+            owner = owner.IsLocalSingleUser ? OwnerScope.LocalSingleUser : new(owner.NormalizedValue);
             if (!ValidRestoreOwner(owner)) return Failure();
             string directory = GetWorkspaceDirectory(owner);
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false, recoverStaleTempFiles: false))
@@ -65,7 +90,9 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                     && (adoption.OwnerId != owner.NormalizedValue || adoption.WorkspaceId != id)) return Failure();
                 if (history?.CreationReservation is { } reservation
                     && (reservation.OwnerId != owner.NormalizedValue || reservation.WorkspaceId != id)) return Failure();
-                if (record.TryGetProperty("RetainedRuleSources", out var retained) && retained.ValueKind != JsonValueKind.Null)
+                bool hasRetainedRules = record.TryGetProperty("RetainedRuleSources", out var retained)
+                    && retained.ValueKind != JsonValueKind.Null;
+                if (hasRetainedRules)
                 {
                     RequireUniqueRosterObject(retained);
                     if (history is null || retained.GetProperty("SchemaVersion").GetInt32() != 1
@@ -107,8 +134,13 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                     || ReadContinuationSlotUnderLease(canonical) != slot) return Failure();
                 // Zero revisions deliberately confer no edit/delete/Career authority.
                 // Created, statistics and readiness are not inferred from saved XML.
-                rows.Add(new(id, new CharacterFileSummary(name, alias, "", "", "", "", 0m, 0m, false),
-                    updated, ruleset, HasSavedWorkspace: saved > 0));
+                var row = new WorkspaceListItem(id, new CharacterFileSummary(name, alias, "", "", "", "", 0m, 0m, false),
+                    updated, ruleset, HasSavedWorkspace: saved > 0);
+                rows.Add(row);
+                // The adoption writer rejects every retained manifest: its owner and
+                // LocalAdoption binding cannot be rewritten. This is a read-only
+                // domain refusal from the actual local record, not from portable XML.
+                adoptionRow?.Invoke(row, hasRetainedRules);
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (!paths.SequenceEqual(RunnerPaths(directory), PathComparer)
