@@ -397,24 +397,36 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        var first = PrepareDraft550(context, store, owners);
+        // The fresh Finish review observes Loadout. Compare two reviews with the same authority.
+        var first = PrepareDraft550(context, store, owners, includeLoadout: true);
+        Assert.IsNotNull(first.Command.Review.Review.Request.Selections.Loadout);
+        Assert.AreEqual(0m, first.Command.Review.Review.Balances.LoadoutCost);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         Assert.IsFalse(JsonSerializer.Serialize(first.Command.Review.Review.Request).Contains("AttributesReplacement"));
         Assert.IsFalse(JsonSerializer.Serialize(first.Command.Review.Review.Request.Selections).Contains("PlayerChosenAttributeIds"));
         var service = Rebase774(context, store, owners, new CampaignFactory774(owners));
         var state = Success425(service.Load(owners.Capture(), new(context.WorkspaceId)));
-        // Seed one paid level without also raising its Priority-priced baseline:
-        // doing both exceeded this real fixture's remaining global Karma budget.
-        // The existing BOD Priority allocation still supports the exchange cases.
+        // The fixture starts with zero Priority points on BOD and AGI. Reallocation
+        // needs a transferable Priority point; the other cases need a paid level.
+        // Seeding both would exceed this fixture's remaining global Karma budget.
         var seed = state.Attributes.Select(row => new CharacterCreationAttributeAllocation(row.AttributeId,
-            row.PriorityPointsSpent,
-            row.KarmaLevels + (row.AttributeId == "BOD" ? 1 : 0))).ToArray();
+            row.PriorityPointsSpent + (row.AttributeId == "BOD" && operation == "reallocation" ? 1 : 0),
+            row.KarmaLevels + (row.AttributeId == "BOD" && operation != "reallocation" ? 1 : 0))).ToArray();
         var seeded = Success425(service.PreviewRebase(owners.Capture(), new(state.Binding, seed)
             { PlayerChosenAttributeIds = ["BOD"] }));
         Success425(service.ConfirmRebase(owners.Capture(), seeded, "attributes774-seeded", true));
         service = Rebase774(context, store, owners, new CampaignFactory774(owners));
         state = Success425(service.Load(owners.Capture(), new(context.WorkspaceId)));
+        if (operation == "reallocation")
+        {
+            var donor = state.Attributes.Single(row => row.AttributeId == "BOD");
+            var recipient = state.Attributes.Single(row => row.AttributeId == "AGI");
+            Assert.AreEqual(1, donor.PriorityPointsSpent);
+            Assert.AreEqual(0, donor.KarmaLevels);
+            Assert.AreEqual(0, recipient.PriorityPointsSpent);
+            Assert.IsTrue(recipient.Current < recipient.Maximum);
+        }
         var target = seed.Select(row => row.AttributeId == "BOD" ? operation switch
         {
             "reduction" => row with { KarmaLevels = row.KarmaLevels - 1 },
