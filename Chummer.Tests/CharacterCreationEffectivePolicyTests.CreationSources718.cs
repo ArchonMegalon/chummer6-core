@@ -72,6 +72,15 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [DataRow(false, 20)]
     [DataRow(true, 6)]
     public void CreationSources718_Profile_house_rules_reach_paid_attribute_cost(bool alternate, int expectedCost)
+        => VerifyPaidAttributeCost718(alternate, expectedCost, currentSchema: false);
+
+    [TestMethod]
+    [DataRow(false, 20)]
+    [DataRow(true, 6)]
+    public void CreationSources718_Profile_house_rules_reach_paid_attribute_cost_V4(bool alternate, int expectedCost)
+        => VerifyPaidAttributeCost718(alternate, expectedCost, currentSchema: true);
+
+    private static void VerifyPaidAttributeCost718(bool alternate, int expectedCost, bool currentSchema)
     {
         using var context = Ready718.Create(includeGearReview: true, amendSettings: settings =>
         {
@@ -79,8 +88,10 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             settings.SetElementValue("alternatemetatypeattributekarma", alternate);
             settings.SetElementValue("reverseattributepriorityorder", alternate);
         });
-        var prepared = PrepareSources696(context);
-        var request = SourceRequest696(prepared.Inputs);
+        var prepared = currentSchema
+            ? PrepareProfileSourcebooks935(context, v4: true, books: true)
+            : PrepareSources696(context);
+        var request = currentSchema ? GroupRequest940(prepared.Inputs) : SourceRequest696(prepared.Inputs);
         request = request with { Selections = request.Selections with
             { AttributeAllocations = request.Selections.AttributeAllocations.Where(row => row.AttributeId != "EDG")
             .Append(new CharacterCreationAttributeAllocation("EDG", 1, 1)).ToArray() } };
@@ -99,9 +110,47 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(4, edge.Current);
         Assert.AreEqual(expectedCost, edge.KarmaCost);
         var profile = observed.Capture.Reports.Single(r => r.Scope == "profile");
-        foreach (string field in new[] { "karmaattribute", "alternatemetatypeattributekarma", "reverseattributepriorityorder" })
-            Assert.IsTrue(profile.Operations.Any(o => o.Path.Contains("/" + field + "[", StringComparison.Ordinal)
-                && o.Disposition == D718.Compiled && o.OperationResult718!.Contains("TryCalculateAllocation", StringComparison.Ordinal)));
+        var inputs = prepared.Inputs;
+        Assert.AreEqual(currentSchema ? CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            : CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2, inputs.RuleSourceExecutionSchema);
+        string selected = SelectedProfilePath935(profile, inputs.EffectivePolicy!.SettingsProfileId);
+        var prices = profile.Operations.Where(o => o.Path.StartsWith(selected + "/karmacost[", StringComparison.Ordinal)
+            && o.Path.Contains("/karmaattribute[", StringComparison.Ordinal)).ToArray();
+        Assert.AreEqual(2, prices.Length, "The selected rate and its text must both have execution evidence.");
+        foreach (var price in prices)
+        {
+            Assert.AreEqual(D718.Compiled, price.Disposition);
+            Assert.AreEqual(alternate ? "3" : "5", price.ConsumedValue718);
+            using var details = JsonDocument.Parse(price.OperationResult718!);
+            var trace = details.RootElement;
+            Assert.AreEqual(currentSchema ? "canonical-attribute-Karma-price" : "TryCalculateAllocation",
+                trace.GetProperty("Operation").GetString());
+            var result = trace.GetProperty("Result").Deserialize<CharacterCreationAttributesPreview>()!;
+            Assert.AreEqual(expectedCost, result.Attributes.Single(row => row.AttributeId == "EDG").KarmaCost);
+        }
+        foreach (string field in new[] { "alternatemetatypeattributekarma", "reverseattributepriorityorder" })
+        {
+            if (!currentSchema)
+            {
+                // V2 prices the allocation but does not emit per-switch execution receipts.
+                AssertUnexecutedGroupField940(profile, inputs.EffectivePolicy.SettingsProfileId, field);
+                continue;
+            }
+
+            var operations = GroupField940(profile, inputs.EffectivePolicy.SettingsProfileId, field);
+            Assert.AreEqual(2, operations.Length, field);
+            foreach (var operation in operations)
+            {
+                Assert.AreEqual(D718.Compiled, operation.Disposition, field);
+                using var details = JsonDocument.Parse(operation.OperationResult718!);
+                var trace = details.RootElement;
+                Assert.AreEqual("TryCalculateAllocation-paid-base", trace.GetProperty("Operation").GetString(), field);
+                Assert.AreEqual(alternate, trace.GetProperty("Value").GetBoolean(), field);
+                Assert.IsFalse(trace.GetProperty("NoPaidTargets").GetBoolean(), field);
+                var result = trace.GetProperty("Result").Deserialize<CharacterCreationAttributesPreview>()!;
+                Assert.AreEqual(expectedCost, result.Attributes.Single(row => row.AttributeId == "EDG").KarmaCost, field);
+            }
+        }
     }
 
     [TestMethod]
