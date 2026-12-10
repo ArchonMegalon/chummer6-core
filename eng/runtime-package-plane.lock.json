@@ -24,11 +24,11 @@
     },
     {
       "path": "Chummer.CoreEngine.sln",
-      "sha256": "7889df6f4f434569f257a7890331892f9d9f31432a18b423ad3efe515224facf"
+      "sha256": "a3fd0096e249453f68b9bb4b327722a1ce25d0faf81b74a11d048b24cc0a43c7"
     },
     {
       "path": "Directory.Build.props",
-      "sha256": "25b011ee2977b6ec41a8dcc1563a2ce64f553fb6efb71ce11000b114a23b33e9"
+      "sha256": "0607c419f70881157e30d4c571bc880f5e3cfc1cc64fe8a36850adf2b9c14a02"
     },
     {
       "path": "Directory.Build.targets",
@@ -96,19 +96,19 @@
     },
     {
       "path": "Chummer.FeatureSlice.Tests/Chummer.FeatureSlice.Tests.csproj",
-      "sha256": "ceb5633904b69b75cf6393aa4a66c03d77ebc48f4ba16606cd2359d311522909"
+      "sha256": "b7356fb17d228b05b5456ce85e7021a18619cd64af8f83433e968d0fa0251376"
     },
     {
       "path": "Chummer.Tests/Chummer.CreationBootstrap.Tests.csproj",
-      "sha256": "5d52d1418793e8676fbb1eb35b6f73763c02f6e6e639f28c6b79a23d8c1352b3"
+      "sha256": "d7ecf0dd05d70e1d67dde8f82672e1448d1c8aff7235fa2f65e7c86cdf372ef8"
     },
     {
       "path": "Chummer.Tests/Chummer.CreationRacial.Tests.csproj",
-      "sha256": "c7a7f47c82425ef37823b37f4198acff0206476244c397f1bc93d359100c3f23"
+      "sha256": "b699903649e72f526aca1aeefe964488cbc5c15e4d526c1e393b6f1a26e37ed1"
     },
     {
       "path": "Chummer.Tests/Chummer.Tests.csproj",
-      "sha256": "a1eb223b5c2776157fec1bbec693ee09879092e381d32ff68fdc72f8b79dd3a9"
+      "sha256": "b9d8c3ed7dc1b568b97107646a653b7ea82b5a6d2f795c55aa62604ae682a57d"
     },
     {
       "path": "scripts/ai/DiscoverSourceTests.cs",
