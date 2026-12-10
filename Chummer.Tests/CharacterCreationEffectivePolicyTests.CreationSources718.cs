@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Ready718 = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
@@ -231,11 +232,19 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     private static (CharacterCreationCompletionReview Review, ObservedCapture718 Capture) Observe718(
         Ready718 context, CharacterCreationRuleSourcePreparation prepared, CharacterCreationCompletionReviewRequest request)
     {
+        // Retain the same owner and local choice history as the ordinary reader.
+        // Reconstructing from public XML/auxiliary state loses that provenance.
+        var owner = context.SourcebooksOwner800 ?? OwnerScope.LocalSingleUser;
+        Assert.IsTrue(string.Equals(owner.Value, prepared.Execution.HistoricalObservationOwner, StringComparison.Ordinal),
+            "The observer must retain the admitted owner.");
+        var original = (owner.IsLocalSingleUser ? context.Store.Get(context.WorkspaceId)
+            : context.Store.Get(owner, context.WorkspaceId)).Value;
+        Assert.IsNotNull(original);
         Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
             prepared.Execution.ExportPrivateInputs(), prepared.Inputs.RuleSourceCaptureDigest!, out var retained));
         var capture = new ObservedCapture718(retained!);
         var review = CharacterCreationCompletionReviewService.Review(prepared.Inputs, request,
-            ruleSources: new CharacterCreationRuleSourceExecutionContext(capture, context.Queries));
+            ruleSources: new CharacterCreationRuleSourceExecutionContext(capture, context.Queries, owner.Value, original!));
         Assert.IsNotNull(review.Value, string.Join(",", review.Blockers));
         return (review.Value!, capture);
     }
@@ -248,19 +257,48 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         internal List<CharacterCreationRuleSourceScopeInvocation> Invocations { get; } = [];
         public override string IntegrityDigest => inner.IntegrityDigest;
         public override string EffectivePolicyDigest => inner.EffectivePolicyDigest;
+        public override CharacterCreationSourcebookSelectionAuthority? SourcebookSelection => inner.SourcebookSelection;
         public override byte[] ExportPrivateInputs() => inner.ExportPrivateInputs();
         public override ICharacterSourceDataResolver CreateReplayResolver() => inner.CreateReplayResolver();
         public override bool MatchesOriginalCharacter(string xml) => inner.MatchesOriginalCharacter(xml);
         public override CharacterCreationRuleSourceResolution? CreateExecutionResolution()
             => inner.CreateExecutionResolution() is { } resolution ? new ObservedResolution718(resolution, this) : null;
+        public override CharacterCreationRuleSourceResolution? CreateExecutionResolution(string? schema)
+            => inner.CreateExecutionResolution(schema) is { } resolution ? new ObservedResolution718(resolution, this) : null;
     }
 
     private sealed class ObservedResolution718(CharacterCreationRuleSourceResolution inner, ObservedCapture718 observer)
         : CharacterCreationRuleSourceResolution
     {
         public override ICharacterSourceDataResolver Resolver => inner.Resolver;
+        public override bool BindRetainedPrerequisite(CharacterCreationPrerequisiteDraft prerequisite)
+            => inner.BindRetainedPrerequisite(prerequisite);
+        public override bool EnablePrePurchaseInputReconstruction() => inner.EnablePrePurchaseInputReconstruction();
+        public override ICharacterSourceDataResolver? CreateCompiledGraphRead(CharacterCreationCompiledGraphRead invocation)
+            => inner.CreateCompiledGraphRead(invocation);
         public override bool EnablePurchaseSourceExecution() => inner.EnablePurchaseSourceExecution();
         public override bool EnableCompleteSkillCapSourceExecution() => inner.EnableCompleteSkillCapSourceExecution();
+        public override bool EnableCandidateSourcebookSelection() => inner.EnableCandidateSourcebookSelection();
+        public override CharacterCreationSourcebookSelectionProjection.Result? ConsumeSourcebookSelection(
+            CharacterCreationCompletionReviewInputs inputs, CharacterCreationCompletionReviewRequest request)
+            => inner.ConsumeSourcebookSelection(inputs, request);
+        public override string? ExecuteAmendmentAbsence954() => inner.ExecuteAmendmentAbsence954();
+        public override bool HasExecutedSourceScope955(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationRuleSourceScopeResult report) => inner.HasExecutedSourceScope955(invocation, report);
+        public override bool HasExecutedProfileSetting1203(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationRuleSourceScopeResult report, int operationOrder)
+            => inner.HasExecutedProfileSetting1203(invocation, report, operationOrder);
+        public override bool TryGetExecutedProfileMetadata1209(CharacterCreationRuleSourceScopeInvocation invocation,
+            string field, out string? digest) => inner.TryGetExecutedProfileMetadata1209(invocation, field, out digest);
+        public override CharacterCreationEssenceExecution1222? ExecuteEssence1222(CharacterCreationEssenceInvocation1222 invocation)
+            => inner.ExecuteEssence1222(invocation);
+        public override bool HasExecutedEssence1222(CharacterCreationEssenceInvocation1222 invocation,
+            CharacterCreationEssenceExecution1222 execution) => inner.HasExecutedEssence1222(invocation, execution);
+        public override IReadOnlyDictionary<string, string> ConsumeGrantedQualitySources8906(
+            CharacterCreationQualitiesAuthority authority, CharacterCreationQualitiesCompletionEvaluation evaluated,
+            IReadOnlyList<CharacterCreationTalentQualitySource> racial,
+            IReadOnlyList<CharacterCreationTalentQualitySource> talent, string execution)
+            => inner.ConsumeGrantedQualitySources8906(authority, evaluated, racial, talent, execution);
         public override IReadOnlyDictionary<string, string> ConsumeSkillLimits(IReadOnlyDictionary<string, int> consumed)
             => inner.ConsumeSkillLimits(consumed);
         public override IReadOnlyDictionary<string, string> ConsumeGearAndQualitySources(
