@@ -251,6 +251,9 @@ internal sealed class CharacterCreationReputationEffectsExecution
         {
             // Reproduce the final compiler's source-bound graph with its native
             // seed and pre-purchase funds; never infer its effects.
+            LifecycleResultSchema = review.Request.LifecycleResultSchema,
+            RuleSourceExecutionSchema = review.Request.RuleSourceExecutionSchema,
+            PhysicalInitiative886 = inputs.PhysicalInitiative886,
             Essence1222 = essence1222,
             VehicleFunds = review.Balances.RemainingNuyen + (review.Vehicles?.QuotedCost ?? 0),
             Loadout = review.Loadout,
