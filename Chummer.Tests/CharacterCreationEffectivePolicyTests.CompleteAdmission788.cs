@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
@@ -43,9 +44,15 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(C788.Pending, ErrataConsumer788(authority.Value!).Coverage);
         Assert.IsNull(ErrataConsumer788(authority.Value!).EvaluationDigest);
 
-        // Use the existing transparent observer of the actual retained resolver.
-        // It forwards every operation, including the Complete-only cap handshake.
+        // Guard the real owner-bound route as well as the diagnostic observer:
+        // missing forwarding must not manufacture a partial-source refusal.
+        var actual = ReviewSources696(prepared, request);
         var observed = Observe718(context, prepared, request);
+        Assert.IsTrue(string.Equals(JsonSerializer.Serialize(actual.CompleteAssessment),
+            JsonSerializer.Serialize(observed.Review.CompleteAssessment), StringComparison.Ordinal),
+            "The observer must preserve the production completion assessment.");
+        CollectionAssert.AreEqual(actual.Blockers.ToArray(), observed.Review.Blockers.ToArray(),
+            "The observer must preserve production blockers.");
         var assessment = observed.Review.CompleteAssessment!;
         string diagnostic = CompleteDiagnostic788(prepared.Inputs, assessment);
         Console.WriteLine("Complete788 " + diagnostic);
