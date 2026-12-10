@@ -387,12 +387,24 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
 
+    // Exact-FQN scheduling cannot split DataRows; these four scenarios exceeded one hosted batch.
     [TestMethod]
-    [DataRow("reduction")]
-    [DataRow("point-exchange")]
-    [DataRow("reallocation")]
-    [DataRow("retained-zero")]
-    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold(string operation)
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_reduction()
+        => AssertManualAttributesReplacement774("reduction");
+
+    [TestMethod]
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_point_exchange()
+        => AssertManualAttributesReplacement774("point-exchange");
+
+    [TestMethod]
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_reallocation()
+        => AssertManualAttributesReplacement774("reallocation");
+
+    [TestMethod]
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_retained_zero()
+        => AssertManualAttributesReplacement774("retained-zero");
+
+    private void AssertManualAttributesReplacement774(string operation)
     {
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();

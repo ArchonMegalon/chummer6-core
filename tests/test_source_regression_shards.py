@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -275,6 +276,39 @@ class SourceShardTests(unittest.TestCase):
         for batch in batches:
             self.assertEqual(1, len({row['fqn'] for row in batch}))
             self.assertEqual('FullyQualifiedName=' + batch[0]['fqn'], shards.test_filter(batch))
+
+    def test_manual_attribute_replacements_have_independent_exact_batches(self):
+        # Run 48475816866, batch 50 exhausted 2700s on the original four-row FQN.
+        # The existing fixture isolation must now schedule four distinct methods.
+        prefix = 'Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold'
+        source = (ROOT / 'Chummer.Tests/CharacterCreationEffectivePolicyTests.AttributesReplacement774.cs').read_text()
+        scenarios = re.findall(
+            r'\[TestMethod\]\s+public void (' + re.escape(prefix) + r'_\w+)\(\)\s*'
+            r'=> AssertManualAttributesReplacement774\("([^"]+)"\);', source)
+        expected = [(prefix + '_' + operation.replace('-', '_'), operation)
+                    for operation in ('reduction', 'point-exchange', 'reallocation', 'retained-zero')]
+        self.assertCountEqual(expected, scenarios)
+        self.assertCountEqual([name for name, _ in expected], re.findall(
+            r'\bpublic void (' + re.escape(prefix) + r'\w*)\(', source))
+        fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
+        manual = [case('manual-' + operation, fixture, name) for name, operation in scenarios]
+        neighbor = [case('neighbor-' + str(i), fixture, 'OtherPolicy', f'OtherPolicy({i})')
+                    for i in range(2)]
+        phases = retained_cases()
+        rows = manual + neighbor + phases + [case('ordinary')]
+        batches = shards.partition(rows)
+        self.assertEqual(batches, shards.partition(list(reversed(rows))))
+        self.assertCountEqual(rows, [row for batch in batches for row in batch])
+        self.assertEqual([0, 1], shards.retained_dependencies(batches))
+        self.assertIn(neighbor, batches)
+        for row in manual:
+            with self.subTest(method=row['fqn']):
+                batch = next(batch for batch in batches if row in batch)
+                self.assertEqual([row], batch)
+                self.assertEqual('FullyQualifiedName=' + row['fqn'], shards.test_filter(batch))
+                self.assertEqual({row['id']}, self.verify(trx(batch), batch))
+                with self.assertRaises(ValueError):
+                    self.verify(trx(neighbor), batch)
 
     def test_slow_methods_start_early_without_merging_retained_phases_or_large_datarows(self):
         fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
