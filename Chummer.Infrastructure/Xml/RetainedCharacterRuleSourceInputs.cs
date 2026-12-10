@@ -35,6 +35,10 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
     private readonly Dictionary<string, bool> _existence;
     private readonly Dictionary<InventoryKey, Inventory> _inventories;
     private readonly PreparedXmlScope4505 _preparedXml3275;
+    // Owned, exact canonical bytes only. Import detaches the caller's span before
+    // verification; preparation clones deliberately do not share this buffer.
+    // Policy replay can compare against it, then the private capture takes it.
+    private byte[]? _verifiedCanonicalEncoding;
     internal string CharacterXml { get; }
     internal string PolicyDigest { get; }
     internal string ProfileId { get; }
@@ -49,6 +53,21 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         string dependencyRecipe1244 = LegacyDependencyRecipe1244,
         bool nativeFocusGearCatalog1339 = false, string? compatibilityProfile = null,
         PreparedXmlScope4505? preparedXmlScope = null, bool preparingPortableCapture = false)
+        : this(catalog, characterXml, policyDigest, profileId, selection, files, existence,
+            inventories, portable, sourcePathSeparator, dependencyRecipe1244, nativeFocusGearCatalog1339,
+            compatibilityProfile, preparedXmlScope, preparingPortableCapture, ownsFileBytes: false)
+    {
+    }
+
+    // Only Import supplies owned bytes: its local dictionary contains fresh
+    // BinaryReader.ReadBytes arrays, never caller buffers or preparation templates.
+    // Every ordinary constructor call still detaches mutable file inputs.
+    private RetainedCharacterRuleSourceInputs(ContentOverlayCatalog catalog, string characterXml,
+        string policyDigest, string profileId, IEnumerable<Selection> selection,
+        IReadOnlyDictionary<string, byte[]> files, IReadOnlyDictionary<string, bool> existence,
+        IEnumerable<Inventory> inventories, bool portable, char? sourcePathSeparator,
+        string dependencyRecipe1244, bool nativeFocusGearCatalog1339, string? compatibilityProfile,
+        PreparedXmlScope4505? preparedXmlScope, bool preparingPortableCapture, bool ownsFileBytes)
     {
         _preparedXml3275 = _nativePlayInputPreparation?.Borrow() ?? preparedXmlScope ?? new PreparedXmlScope4505();
         _portable = portable;
@@ -73,7 +92,9 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
             ValidatePath(path);
             ValidateFile(path, bytes, ref total, compatibilityProfile);
         }
-        _files = files.ToDictionary(row => row.Key, row => row.Value.ToArray(), StringComparer.Ordinal);
+        _files = ownsFileBytes
+            ? new(files, StringComparer.Ordinal)
+            : files.ToDictionary(row => row.Key, row => row.Value.ToArray(), StringComparer.Ordinal);
         _existence = new(existence, StringComparer.Ordinal);
         _inventories = new();
         int entries = 0;
@@ -416,6 +437,38 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         return archive;
     }
 
+    // Imported canonical bytes are already owned and verified. Stream the newly
+    // observed recipe against them instead of allocating another full archive.
+    // Local capture and historical noncanonical imports keep their old encoding.
+    internal void VerifyCanonicalEncoding(RetainedCharacterRuleSourceInputs expected)
+    {
+        if (_verifiedCanonicalEncoding is { } verified)
+            expected.VerifyCanonicalEncoding(verified);
+        else if (expected._verifiedCanonicalEncoding is { } expectedVerified)
+            VerifyCanonicalEncoding(expectedVerified);
+        else
+            VerifyCanonicalEncoding(expected.Export());
+    }
+
+    // A prepared template owns file bytes, not an encoded archive. Encode its
+    // detached clone once, compare exact bytes on this read, then replay policy.
+    internal bool MatchesCanonicalEncoding(ReadOnlySpan<byte> bytes)
+        => bytes.SequenceEqual(_verifiedCanonicalEncoding ??= Export());
+
+    internal byte[] TakeOwnedCanonicalEncoding()
+    {
+        byte[] owned = _verifiedCanonicalEncoding ?? Export();
+        _verifiedCanonicalEncoding = null;
+        return owned;
+    }
+
+    private void VerifyCanonicalEncoding(byte[] expected)
+    {
+        using var comparison = new CanonicalComparisonStream(expected);
+        using (var writer = new BinaryWriter(comparison, Utf8, leaveOpen: true)) Write(writer);
+        if (comparison.Position != comparison.Length) throw Rejected();
+    }
+
     internal static string Digest(ReadOnlySpan<byte> bytes)
         => "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
@@ -465,8 +518,10 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         }
     }
 
+    // Only restore/owned-capture callers retain the already-detached archive for
+    // policy comparison and transfer. Metadata-only decodes keep their old lifetime.
     internal static RetainedCharacterRuleSourceInputs Import(ReadOnlySpan<byte> bytes, string expectedDigest,
-        PreparedXmlScope4505? preparedXmlScope = null)
+        PreparedXmlScope4505? preparedXmlScope = null, bool retainCanonicalEncoding = false)
     {
         if (bytes.Length > MaximumArchiveBytes) throw Rejected();
         byte[] detached = bytes.ToArray();
@@ -475,7 +530,11 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         // Reuse only parsing/grammar/canonical-encoding work on an exact match;
         // source policy verification and all per-context admission remain outside.
         var preparation1953 = _nativePlayInputPreparation;
-        if (preparation1953?.ReadArchive1953(detached) is { } prepared1953) return prepared1953;
+        if (preparation1953?.ReadArchive1953(detached) is { } prepared1953)
+        {
+            if (retainCanonicalEncoding) prepared1953.VerifyImportedCanonicalEncoding(detached, retainCanonicalEncoding: true);
+            return prepared1953;
+        }
         using var stream = new MemoryStream(detached, writable: false);
         using var reader = new BinaryReader(stream, Utf8);
         ReadCaptureHeader1244(reader, out bool portable, out char separator, out string recipe1244,
@@ -523,19 +582,23 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         if (stream.Position != stream.Length) throw Rejected();
         var result = new RetainedCharacterRuleSourceInputs(new(data, language, packs), character,
             policy, profile, selection, files, existence, inventories, portable, separator, recipe1244,
-            nativeFocusGearCatalog1339, compatibilityProfile, preparedXmlScope);
+            nativeFocusGearCatalog1339, compatibilityProfile, preparedXmlScope,
+            preparingPortableCapture: false, ownsFileBytes: true);
         // Canonical encoding rejects alternate ordering, duplicate/ambiguous address encodings,
         // trailing fields and alternate spellings. V1 remains byte-compatible for local recovery.
-        if (portable || recipe1244 != LegacyDependencyRecipe1244 || nativeFocusGearCatalog1339 || compatibilityProfile is not null)
-        {
-            // Compare the same canonical writer directly with the owned input.
-            // No admission result is cached and alternate encodings still fail.
-            using var comparison = new CanonicalComparisonStream(detached);
-            using (var writer = new BinaryWriter(comparison, Utf8, leaveOpen: true)) result.Write(writer);
-            if (comparison.Position != comparison.Length) throw Rejected();
-        }
+        result.VerifyImportedCanonicalEncoding(detached, retainCanonicalEncoding);
         preparation1953?.RememberArchive1953(detached, result);
         return result;
+    }
+
+    private void VerifyImportedCanonicalEncoding(byte[] owned, bool retainCanonicalEncoding)
+    {
+        if (_portable || DependencyRecipe1244 != LegacyDependencyRecipe1244
+            || NativeFocusGearCatalog1339 || CompatibilityProfile is not null)
+        {
+            VerifyCanonicalEncoding(owned);
+            if (retainCanonicalEncoding) _verifiedCanonicalEncoding = owned;
+        }
     }
 
     private static bool ReadBool(BinaryReader reader) => reader.ReadByte() switch { 0 => false, 1 => true, _ => throw Rejected() };
