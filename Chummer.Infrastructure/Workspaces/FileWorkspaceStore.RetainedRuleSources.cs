@@ -146,8 +146,9 @@ public sealed partial class FileWorkspaceStore
         private readonly bool _ruleUpdateDurability;
         private readonly Dictionary<string, CharacterCreationRetainedRuleSourceReference> _references = new(StringComparer.Ordinal);
         // No cache crosses this owner/workspace/incarnation-bound recovery lifetime.
-        // Raw XML only: imports and all authority/publication fences remain fresh.
-        private readonly RetainedCharacterRuleSourceInputs.PreparedXmlScope4505 _preparedXml4505 = new();
+        // Only detached portable input templates are retained. Each import gets
+        // a fresh capture; all live-file and authority/publication fences remain.
+        private readonly FileSystemCharacterSourceDataResolver.PreparedRuleSourceImports _preparedImports = new();
         // One successful capture per bounded private recovery (or selected display read).
         // No execution resolution, resolver or admission is retained in this slot.
         private string? _displayCaptureDigest;
@@ -463,7 +464,7 @@ public sealed partial class FileWorkspaceStore
 
         private bool TryImport(byte[] bytes, CharacterCreationRetainedRuleSourceReference reference,
             out CharacterCreationRuleSourceCapture? capture)
-            => FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(bytes, reference.CaptureDigest, _preparedXml4505, out capture)
+            => _preparedImports.TryRestore(bytes, reference.CaptureDigest, out capture)
                 && capture is not null && capture.IntegrityDigest == reference.CaptureDigest
                 && (_observationOnly || capture.CreateExecutionResolution() is not null);
 
@@ -539,7 +540,7 @@ public sealed partial class FileWorkspaceStore
         public void Dispose()
         {
             _active = false;
-            _preparedXml4505.Dispose();
+            _preparedImports.Dispose();
             ClearDisplayCapture();
             ClearHistoricalCapture();
             _displayCaptureDigest = null;

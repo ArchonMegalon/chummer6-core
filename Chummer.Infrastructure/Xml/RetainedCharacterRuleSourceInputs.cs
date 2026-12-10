@@ -200,6 +200,14 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
     // or admission result. Existing file and archive validation is unchanged.
     [ThreadStatic] private static NativePlayInputPreparation? _nativePlayInputPreparation;
 
+    // Capture the exact native scope, not just its callback or a later ambient
+    // scope. Borrow checks thread, lifetime, identity and current-owner callback.
+    internal static Action? CaptureNativePlayInputPreparationCheck()
+    {
+        var preparation = _nativePlayInputPreparation;
+        return preparation is null ? null : () => { _ = preparation.Borrow(); };
+    }
+
     internal static IDisposable BeginNativePlayInputPreparation(Func<bool> isCurrent)
     {
         if (_nativePlayInputPreparation is not null) throw Rejected();
@@ -281,6 +289,11 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
     // Copy every mutable buffer/collection. Captures, resolvers, accounting,
     // current contexts and domain executions are constructed independently as before.
     // No owner, revision, receipt/history proof or public report is transferred.
+    // The existing preparation copy owns every mutable byte/collection. A
+    // recovery template is never returned, retired with a caller, or used as a resolver.
+    internal RetainedCharacterRuleSourceInputs DetachForPreparedImport(PreparedXmlScope4505 prepared)
+        => new(this, prepared);
+
     private RetainedCharacterRuleSourceInputs(RetainedCharacterRuleSourceInputs parsed, PreparedXmlScope4505 prepared)
     {
         _preparedXml3275 = prepared;

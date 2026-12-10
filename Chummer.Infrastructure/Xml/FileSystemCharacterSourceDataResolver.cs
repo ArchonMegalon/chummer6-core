@@ -1346,6 +1346,102 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         out CharacterCreationRuleSourceCapture? capture)
         => TryRestoreRuleSourceCapture(privateInputs, integrityDigest, null, out capture);
 
+    // One owner/workspace/incarnation-bound recovery owns this preparation.
+    // A verified portable archive is a closed byte recipe: cloning its private
+    // input template avoids repeating decode/policy/dependency reconstruction,
+    // not current character admission or execution. No capture, resolver,
+    // accounting, selected XML or execution result is shared between imports.
+    internal sealed class PreparedRuleSourceImports : IDisposable
+    {
+        internal const int MaximumEntries = 6;
+        // Template file buffers cannot exceed their encoded archive sizes: at
+        // most 32 MiB, plus format/count-bounded metadata and the existing 4 MiB
+        // raw XML preparation. Do not retain duplicate encoded archive buffers.
+        internal const int MaximumArchiveBytes = 32 * 1024 * 1024;
+        private readonly object _sync = new();
+        private readonly RetainedCharacterRuleSourceInputs.PreparedXmlScope4505 _xml = new();
+        private readonly Dictionary<string, RetainedCharacterRuleSourceInputs> _archives = new(StringComparer.Ordinal);
+        private int _archiveBytes;
+        private bool _active = true;
+
+        internal bool TryRestore(ReadOnlySpan<byte> bytes, string digest,
+            out CharacterCreationRuleSourceCapture? capture)
+        {
+            capture = null;
+            lock (_sync)
+            {
+                if (!_active || bytes.Length > RetainedCharacterRuleSourceInputs.MaximumArchiveBytes
+                    || RetainedCharacterRuleSourceInputs.Digest(bytes) != digest) return false;
+                try
+                {
+                    // Keep the exact native scope's owner/lifetime checks before
+                    // and after preparation. A held source operation is not lent
+                    // to the clone: its inputs, accounting and contexts stay fresh.
+                    var checkNative = RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck();
+                    checkNative?.Invoke();
+                    if (!_active) return false;
+                    // Active observers must still see ordinary replay observations.
+                    if (ActiveCurrentCatalogTrace.Value is not null || _compatibilityDiagnostics is not null)
+                        return TryRestoreRuleSourceCapture(bytes, digest, _xml, out capture);
+                    if (_archives.TryGetValue(digest, out var prepared))
+                    {
+                        // Deep-copy inputs before constructing ANY exposed object.
+                        // Each capture exports/hashes its own canonical bytes and
+                        // creates fresh accounting/resolvers under the caller's context.
+                        var detached = prepared.DetachForPreparedImport(_xml);
+                        var restored = new RuleSourceCapture(detached, restoredFromArchive: true);
+                        // Canonical import established the template's exact encoding.
+                        // Compare THIS fresh read with the clone's complete canonical
+                        // bytes before exposing it; a digest alone never permits reuse.
+                        if (restored.MatchesRestoredPortableExport(bytes, digest))
+                        {
+                            checkNative?.Invoke();
+                            if (!_active) return false;
+                            capture = restored;
+                            return true;
+                        }
+                        // A mismatching template is not evidence about the new
+                        // bytes. Keep their complete independent import below.
+                    }
+                    if (!TryRestoreRuleSourceCapture(bytes, digest, _xml, out capture)) return false;
+                    checkNative?.Invoke();
+                    if (!_active) { capture = null; return false; }
+                    // Closed factory and restored portable witness only. Sourcebook
+                    // envelopes, local or diagnostic-bearing archives, and
+                    // extensible producers never qualify.
+                    if (capture is RuleSourceCapture canonical
+                        && canonical.MatchesRestoredPortableExport(bytes, digest)
+                        && canonical.CompatibilityDiagnostics.Count == 0
+                        && !_archives.ContainsKey(digest)
+                        && _archives.Count < MaximumEntries
+                        && bytes.Length <= MaximumArchiveBytes - _archiveBytes)
+                    {
+                        _archives.Add(digest, canonical.DetachPreparedInputs(_xml));
+                        _archiveBytes += bytes.Length;
+                    }
+                    return true;
+                }
+                catch (Exception error) when (IsCaptureRejection(error))
+                {
+                    capture = null;
+                    return false;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_sync)
+            {
+                _active = false;
+                foreach (var archive in _archives.Values) archive.RetireOwnedOperationBytes3287();
+                _archives.Clear();
+                _archiveBytes = 0;
+                _xml.Dispose();
+            }
+        }
+    }
+
     // Only private workspace imports lend a parsing scope. Public/virtual captures
     // cannot supply one; every call still decodes, validates and verifies policy.
     internal static bool TryRestoreRuleSourceCapture(ReadOnlySpan<byte> privateInputs, string integrityDigest,
@@ -1424,6 +1520,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         public override string IntegrityDigest { get; }
         public override string EffectivePolicyDigest => _inputs.PolicyDigest;
         public override byte[] ExportPrivateInputs() => _privateInputs.ToArray();
+        internal RetainedCharacterRuleSourceInputs DetachPreparedInputs(RetainedCharacterRuleSourceInputs.PreparedXmlScope4505 prepared)
+            => _inputs.DetachForPreparedImport(prepared);
         internal bool HasIntactPrivateInputs()
             => RetainedCharacterRuleSourceInputs.Digest(_privateInputs) == IntegrityDigest;
         internal override string ComputePrivateInputsDigest() => "sha256:" + Convert.ToHexStringLower(
