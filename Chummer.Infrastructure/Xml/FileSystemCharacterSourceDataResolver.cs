@@ -140,12 +140,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         {
             lock (_sync)
             {
-                if (!TryAdmitReuse(catalog)) throw RetainedCharacterRuleSourceInputs.Rejected();
-                // A membership observation must not lose a file merely because the original
-                // consumer ignored its name. Retain bytes without executing its rule operations.
-                foreach (string path in _directoryInventories.Where(row => row.Key.Kind == DirectoryInventoryKind.Files)
-                             .SelectMany(row => row.Value.Entries).Distinct(StringComparer.Ordinal).ToArray())
-                    if (!FileExists(path)) throw RetainedCharacterRuleSourceInputs.Rejected();
+                ObserveCaptureMembers(catalog);
                 return new(catalog, characterXml, policyDigest, profileId, selection, _bytes, _fileExistence,
                     _directoryInventories.Select(row => new RetainedCharacterRuleSourceInputs.Inventory(
                         RetainedKey(row.Key), row.Value.Exists, row.Value.Entries)),
@@ -155,6 +150,37 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     compatibilityProfile: _retained?.CompatibilityProfile ?? literalFilterProfile,
                     preparingPortableCapture: _retained is null && literalFilterProfile == Chummer5aLegacyImportCompatibility.ProfileV3);
             }
+        }
+
+        public void VerifyRetainedInputs(RetainedCharacterRuleSourceInputs expected,
+            ContentOverlayCatalog catalog, string characterXml, string policyDigest, string profileId,
+            IEnumerable<RetainedCharacterRuleSourceInputs.Selection> selection)
+        {
+            lock (_sync)
+            {
+                if (!ReferenceEquals(_retained, expected)) throw RetainedCharacterRuleSourceInputs.Rejected();
+                ObserveCaptureMembers(catalog);
+                // ReadAllBytes detached these buffers from the retained input. Only
+                // this private snapshot owns them, and the comparison cannot escape
+                // this lock or retain them in a capture/preparation/owner cache.
+                expected.VerifyReobservedEncoding(catalog, characterXml, policyDigest, profileId,
+                    selection, _bytes, _fileExistence,
+                    _directoryInventories.Select(row => new RetainedCharacterRuleSourceInputs.Inventory(
+                        RetainedKey(row.Key), row.Value.Exists, row.Value.Entries)),
+                    _retained.IsPortable, _retained.SourcePathSeparator, DependencyRecipe1244,
+                    NativeFocusGearCatalog1339, _retained.CompatibilityProfile);
+            }
+        }
+
+        // Called under _sync by both durable export and temporary verification.
+        private void ObserveCaptureMembers(ContentOverlayCatalog catalog)
+        {
+            if (!TryAdmitReuse(catalog)) throw RetainedCharacterRuleSourceInputs.Rejected();
+            // A membership observation must not lose a file merely because the original
+            // consumer ignored its name. Retain bytes without executing its rule operations.
+            foreach (string path in _directoryInventories.Where(row => row.Key.Kind == DirectoryInventoryKind.Files)
+                         .SelectMany(row => row.Value.Entries).Distinct(StringComparer.Ordinal).ToArray())
+                if (!FileExists(path)) throw RetainedCharacterRuleSourceInputs.Rejected();
         }
 
         private static RetainedCharacterRuleSourceInputs.InventoryKey RetainedKey(DirectoryInventoryKey key)
@@ -1500,9 +1526,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         // missing or invented inventories/existence entries cannot enter new archives.
         if (!(inputs.IsPortable || inputs.CompatibilityProfile is not null
             || inputs.DependencyRecipe1244 != RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244)) return true;
-        if (!context.TryCaptureInputs(inputs.CharacterXml, out var observed) || observed is null) return false;
-        inputs.VerifyCanonicalEncoding(inputs.IsPortable ? observed.ToPortable() : observed);
-        return true;
+        return context.TryVerifyRetainedInputs(inputs);
     }
 
     private sealed partial class RuleSourceCapture : CharacterCreationRuleSourceCapture
@@ -3382,9 +3406,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         {
             retained = null;
             using IDisposable scope = _sourceInputs.Enter();
+            if (!TryObserveCaptureInputs(out var policy) || policy is null) return false;
+            retained = _sourceInputs.Export(_catalog, characterXml, policy.PolicyDigest, _settingsProfileId, RetainedSelection());
+            return !_sourceInputs.HasSourceDrift;
+        }
+
+        public bool TryVerifyRetainedInputs(RetainedCharacterRuleSourceInputs expected)
+        {
+            using IDisposable scope = _sourceInputs.Enter();
+            if (!TryObserveCaptureInputs(out var policy) || policy is null) return false;
+            _sourceInputs.VerifyRetainedInputs(expected, _catalog, expected.CharacterXml,
+                policy.PolicyDigest, _settingsProfileId, RetainedSelection());
+            return !_sourceInputs.HasSourceDrift;
+        }
+
+        private bool TryObserveCaptureInputs(out CharacterCreationEffectivePolicyContext? policy)
+        {
+            policy = null;
             // Initial capture and retained replay must observe the same native inputs.
             if (!CaptureCurrentNativeMethodInputs1958()) return false;
-            if (_sourceInputs.HasSourceDrift || !TryResolveCreationEffectivePolicy(out var policy) || policy is null)
+            if (_sourceInputs.HasSourceDrift || !TryResolveCreationEffectivePolicy(out policy) || policy is null)
                 return false;
 
             // Record the exact selected-file queries used by existing target consumers, without
@@ -3402,9 +3443,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 && !TryResolveCustomDrugCatalog(out _)) return false;
 
             if (!_sourceInputs.TryAdmitReuse(_catalog)) return false;
-            if (!CaptureDependencyRecipe1244()) return false;
-            retained = _sourceInputs.Export(_catalog, characterXml, policy.PolicyDigest, _settingsProfileId, RetainedSelection());
-            return !_sourceInputs.HasSourceDrift;
+            return CaptureDependencyRecipe1244();
         }
 
         public bool TryResolveMaxNuyenDecimals(out int decimalPlaces)

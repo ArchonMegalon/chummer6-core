@@ -55,19 +55,19 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         PreparedXmlScope4505? preparedXmlScope = null, bool preparingPortableCapture = false)
         : this(catalog, characterXml, policyDigest, profileId, selection, files, existence,
             inventories, portable, sourcePathSeparator, dependencyRecipe1244, nativeFocusGearCatalog1339,
-            compatibilityProfile, preparedXmlScope, preparingPortableCapture, ownsFileBytes: false)
+            compatibilityProfile, preparedXmlScope, preparingPortableCapture, copyFileBytes: true)
     {
     }
 
-    // Only Import supplies owned bytes: its local dictionary contains fresh
-    // BinaryReader.ReadBytes arrays, never caller buffers or preparation templates.
-    // Every ordinary constructor call still detaches mutable file inputs.
+    // Import adopts fresh BinaryReader.ReadBytes arrays. Verification may also
+    // borrow a snapshot's bytes, but only in a synchronous, non-escaping local
+    // view (VerifyReobservedEncoding). Every ordinary constructor still copies.
     private RetainedCharacterRuleSourceInputs(ContentOverlayCatalog catalog, string characterXml,
         string policyDigest, string profileId, IEnumerable<Selection> selection,
         IReadOnlyDictionary<string, byte[]> files, IReadOnlyDictionary<string, bool> existence,
         IEnumerable<Inventory> inventories, bool portable, char? sourcePathSeparator,
         string dependencyRecipe1244, bool nativeFocusGearCatalog1339, string? compatibilityProfile,
-        PreparedXmlScope4505? preparedXmlScope, bool preparingPortableCapture, bool ownsFileBytes)
+        PreparedXmlScope4505? preparedXmlScope, bool preparingPortableCapture, bool copyFileBytes)
     {
         _preparedXml3275 = _nativePlayInputPreparation?.Borrow() ?? preparedXmlScope ?? new PreparedXmlScope4505();
         _portable = portable;
@@ -92,9 +92,9 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
             ValidatePath(path);
             ValidateFile(path, bytes, ref total, compatibilityProfile);
         }
-        _files = ownsFileBytes
-            ? new(files, StringComparer.Ordinal)
-            : files.ToDictionary(row => row.Key, row => row.Value.ToArray(), StringComparer.Ordinal);
+        _files = copyFileBytes
+            ? files.ToDictionary(row => row.Key, row => row.Value.ToArray(), StringComparer.Ordinal)
+            : new(files, StringComparer.Ordinal);
         _existence = new(existence, StringComparer.Ordinal);
         _inventories = new();
         int entries = 0;
@@ -450,6 +450,25 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
             VerifyCanonicalEncoding(expected.Export());
     }
 
+    // The retained resolver holds its snapshot lock for this entire call. Its
+    // freshly re-observed, private buffers are read-only here: validate them with
+    // the same constructor, then stream the actual recipe against the original.
+    // This view must never escape, enter preparation caches, or be retired (which
+    // would zero the borrowed bytes). No buffer is borrowed from a retired template.
+    internal void VerifyReobservedEncoding(ContentOverlayCatalog catalog, string characterXml,
+        string policyDigest, string profileId, IEnumerable<Selection> selection,
+        IReadOnlyDictionary<string, byte[]> files, IReadOnlyDictionary<string, bool> existence,
+        IEnumerable<Inventory> inventories, bool portable, char sourcePathSeparator,
+        string dependencyRecipe1244, bool nativeFocusGearCatalog1339, string? compatibilityProfile)
+    {
+        var observed = new RetainedCharacterRuleSourceInputs(catalog, characterXml,
+            policyDigest, profileId, selection, files, existence, inventories, portable,
+            sourcePathSeparator, dependencyRecipe1244, nativeFocusGearCatalog1339,
+            compatibilityProfile, preparedXmlScope: null, preparingPortableCapture: false,
+            copyFileBytes: false);
+        VerifyCanonicalEncoding(observed);
+    }
+
     // A prepared template owns file bytes, not an encoded archive. Encode its
     // detached clone once, compare exact bytes on this read, then replay policy.
     internal bool MatchesCanonicalEncoding(ReadOnlySpan<byte> bytes)
@@ -583,7 +602,7 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
         var result = new RetainedCharacterRuleSourceInputs(new(data, language, packs), character,
             policy, profile, selection, files, existence, inventories, portable, separator, recipe1244,
             nativeFocusGearCatalog1339, compatibilityProfile, preparedXmlScope,
-            preparingPortableCapture: false, ownsFileBytes: true);
+            preparingPortableCapture: false, copyFileBytes: false);
         // Canonical encoding rejects alternate ordering, duplicate/ambiguous address encodings,
         // trailing fields and alternate spellings. V1 remains byte-compatible for local recovery.
         result.VerifyImportedCanonicalEncoding(detached, retainCanonicalEncoding);

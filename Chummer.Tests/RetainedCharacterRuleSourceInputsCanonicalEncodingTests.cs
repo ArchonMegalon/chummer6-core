@@ -369,6 +369,236 @@ public sealed class RetainedCharacterRuleSourceInputsCanonicalEncodingTests
             Assert.ThrowsExactly<System.Xml.XmlException>(() => RetainedCharacterRuleSourceInputs.Import(encoded, digest));
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Reobserved_view_validates_and_compares_without_payload_copies(bool portable)
+    {
+        byte[] payload = new byte[4 * 1024 * 1024];
+        Array.Fill(payload, (byte)'a');
+        var original = Inputs(payload, recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244);
+        if (portable) original = original.ToPortable();
+        byte[] encoded = original.Export();
+        var restored = RetainedCharacterRuleSourceInputs.Import(encoded,
+            RetainedCharacterRuleSourceInputs.Digest(encoded), retainCanonicalEncoding: true);
+        var observation = Observation1408.From(restored, payload);
+        observation.Verify(restored);
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        observation.Verify(restored);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+
+        // The freshly observed source bytes already exist. Portable non-XML
+        // privacy validation still decodes ASCII bytes to a UTF-16 string (2N).
+        // Preserve that check, but allow no additional file or archive buffer.
+        long validationBytes = portable ? 2L * payload.Length : 0;
+        Assert.IsTrue(allocated < validationBytes + 512 * 1024L,
+            $"Re-observed verification allocated {allocated} bytes for {payload.Length} source bytes.");
+        Console.WriteLine($"Reobserved1408 portable={portable} payload={payload.Length} allocated={allocated}");
+        CollectionAssert.AreEqual(encoded, restored.TakeOwnedCanonicalEncoding());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Reobserved_view_rejects_changed_bytes_members_and_metadata(bool portable)
+    {
+        var original = Inputs(recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244);
+        if (portable) original = original.ToPortable();
+        byte[] encoded = original.Export();
+        var restored = RetainedCharacterRuleSourceInputs.Import(encoded,
+            RetainedCharacterRuleSourceInputs.Digest(encoded), retainCanonicalEncoding: true);
+        var observation = Observation1408.From(restored, Encoding.UTF8.GetBytes("data"));
+        string path = observation.Files.Keys.Single();
+        string extra = Path.Combine(observation.Catalog.BaseDataPath, "extra.txt");
+        Observation1408[] changes =
+        [
+            observation with { Files = new() { [path] = Encoding.UTF8.GetBytes("date") } },
+            observation with { Files = new() { [path] = observation.Files[path], [extra] = [1] } },
+            observation with { Files = new(), Existence = new(), Inventories = [] },
+            observation with { Existence = new() { [path] = true, [extra] = false } },
+            observation with { Existence = new() },
+            observation with { Inventories = [] },
+            observation with { Inventories = [observation.Inventories[0] with { Entries = [] }] },
+            observation with { Inventories = [observation.Inventories[0] with
+                { Key = observation.Inventories[0].Key with { Pattern = "*.txt" } }] },
+            observation with { Character = "<character><name>other</name></character>" },
+            observation with { Policy = "Policy" },
+            observation with { Profile = "Profile" },
+            observation with { Recipe = RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244 },
+            observation with { NativeFocus = true },
+            observation with { Selected = [new("source", observation.Catalog.BaseDataPath, "manifest", "1")] }
+        ];
+        foreach (var changed in changes)
+            Assert.ThrowsExactly<InvalidOperationException>(() => changed.Verify(restored));
+        observation.Verify(restored);
+        CollectionAssert.AreEqual(encoded, restored.Export());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Reobserved_view_does_not_retain_mutable_inputs_or_retired_preparation(bool nativePreparation)
+    {
+        byte[] payload = Encoding.UTF8.GetBytes("data");
+        var original = Inputs(payload, recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244).ToPortable();
+        byte[] encoded = original.Export();
+        string digest = RetainedCharacterRuleSourceInputs.Digest(encoded);
+        RetainedCharacterRuleSourceInputs restored;
+        using (var preparation = nativePreparation
+            ? RetainedCharacterRuleSourceInputs.BeginNativePlayInputPreparation(() => true) : null)
+        {
+            restored = RetainedCharacterRuleSourceInputs.Import(encoded, digest, retainCanonicalEncoding: true);
+            using var xml = new RetainedCharacterRuleSourceInputs.PreparedXmlScope4505();
+            var independent = restored.DetachForPreparedImport(xml);
+            var observation = Observation1408.From(restored, payload);
+            observation.Verify(restored);
+            // Mutating or clearing the comparison's borrowed inputs after return
+            // cannot change the original, a preparation template, or another import.
+            payload[0] = (byte)'D';
+            Assert.ThrowsExactly<InvalidOperationException>(() => observation.Verify(restored));
+            observation.Files.Clear(); observation.Existence.Clear();
+            Array.Clear(observation.Inventories[0].Entries);
+            independent.RetireOwnedOperationBytes3287();
+            CollectionAssert.AreEqual(encoded, restored.Export());
+            var second = RetainedCharacterRuleSourceInputs.Import(encoded, digest, retainCanonicalEncoding: true);
+            Observation1408.From(second, Encoding.UTF8.GetBytes("data")).Verify(second);
+            CollectionAssert.AreEqual(encoded, second.Export());
+        }
+        Observation1408.From(restored, Encoding.UTF8.GetBytes("data")).Verify(restored);
+        CollectionAssert.AreEqual(encoded, restored.TakeOwnedCanonicalEncoding());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Reobserved_view_still_validates_xml(bool excessiveDepth)
+    {
+        var original = Inputs(Encoding.UTF8.GetBytes("<chummer />"), fileName: "source.xml",
+            recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244);
+        byte[] encoded = original.Export();
+        var restored = RetainedCharacterRuleSourceInputs.Import(encoded,
+            RetainedCharacterRuleSourceInputs.Digest(encoded), retainCanonicalEncoding: true);
+        string xml = excessiveDepth
+            ? string.Concat(Enumerable.Repeat("<x>", RetainedCharacterRuleSourceInputs.MaximumXmlDepth + 2))
+                + string.Concat(Enumerable.Repeat("</x>", RetainedCharacterRuleSourceInputs.MaximumXmlDepth + 2))
+            : "<chummer>";
+        var observation = Observation1408.From(restored, Encoding.UTF8.GetBytes(xml), "source.xml");
+        // XML validation runs before canonical comparison, including on borrowed bytes.
+        if (excessiveDepth)
+            Assert.ThrowsExactly<InvalidOperationException>(() => observation.Verify(restored));
+        else
+            Assert.ThrowsExactly<System.Xml.XmlException>(() => observation.Verify(restored));
+        CollectionAssert.AreEqual(encoded, restored.Export());
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Reobserved_view_preserves_member_order_and_selection_order(bool portable)
+    {
+        var seed = Inputs(recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244);
+        if (portable) seed = seed.ToPortable();
+        var observation = Observation1408.From(seed, "data"u8.ToArray());
+        string other = Path.Combine(observation.Catalog.BaseDataPath, "second.txt");
+        observation.Files.Add(other, "data"u8.ToArray());
+        observation.Existence.Add(other, true);
+        observation = observation with
+        {
+            Selected = [new("one", observation.Catalog.BaseDataPath, "one", "1"),
+                new("two", observation.Catalog.BaseDataPath, "two", "2")],
+            Inventories = [observation.Inventories[0] with
+                { Entries = observation.Files.Keys.Order(StringComparer.Ordinal).ToArray() }]
+        };
+        byte[] encoded = observation.Capture().Export();
+        var restored = RetainedCharacterRuleSourceInputs.Import(encoded,
+            RetainedCharacterRuleSourceInputs.Digest(encoded), retainCanonicalEncoding: true);
+        observation.Verify(restored);
+        var reversed = observation with { Inventories = [observation.Inventories[0] with
+            { Entries = observation.Inventories[0].Entries.Reverse().ToArray() }] };
+        Assert.ThrowsExactly<InvalidOperationException>(() => reversed.Verify(restored));
+        var missing = observation with { Inventories = [observation.Inventories[0] with
+            { Entries = [other] }] };
+        Assert.ThrowsExactly<InvalidOperationException>(() => missing.Verify(restored));
+        var extra = observation with { Inventories = [.. observation.Inventories,
+            new(new(observation.Catalog.BaseDataPath, "*.txt", SearchOption.TopDirectoryOnly, false), true, [other])] };
+        Assert.ThrowsExactly<InvalidOperationException>(() => extra.Verify(restored));
+        var selection = observation with { Selected = observation.Selected.Reverse().ToArray() };
+        Assert.ThrowsExactly<InvalidOperationException>(() => selection.Verify(restored));
+        observation.Verify(restored);
+    }
+
+    [TestMethod]
+    public void Reobserved_view_checks_native_preparation_owner_admission()
+    {
+        var original = Inputs(recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244).ToPortable();
+        byte[] encoded = original.Export();
+        var restored = RetainedCharacterRuleSourceInputs.Import(encoded,
+            RetainedCharacterRuleSourceInputs.Digest(encoded), retainCanonicalEncoding: true);
+        var observation = Observation1408.From(restored, "data"u8.ToArray());
+        bool admitted = true;
+        using (var preparation = RetainedCharacterRuleSourceInputs.BeginNativePlayInputPreparation(() => admitted))
+        {
+            observation.Verify(restored);
+            admitted = false;
+            Assert.ThrowsExactly<InvalidOperationException>(() => observation.Verify(restored));
+            admitted = true; // An invalidated owner scope must stay rejected.
+            Assert.ThrowsExactly<InvalidOperationException>(() => observation.Verify(restored));
+        }
+        observation.Verify(restored);
+        CollectionAssert.AreEqual(encoded, restored.TakeOwnedCanonicalEncoding());
+    }
+
+    [TestMethod]
+    [DataRow(Chummer.Application.Characters.Chummer5aLegacyImportCompatibility.ProfileV1)]
+    [DataRow(Chummer.Application.Characters.Chummer5aLegacyImportCompatibility.ProfileV3)]
+    public void Reobserved_view_keeps_compatibility_profile_validation(string profile)
+    {
+        var original = Inputs("<chummer />"u8.ToArray(), fileName: "source.xml",
+            recipe: RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244)
+            .ToPortable().BindLegacyImport(profile);
+        byte[] encoded = original.Export();
+        var restored = RetainedCharacterRuleSourceInputs.Import(encoded,
+            RetainedCharacterRuleSourceInputs.Digest(encoded), retainCanonicalEncoding: true);
+        var observation = Observation1408.From(restored, "<chummer />"u8.ToArray(), "source.xml");
+        observation.Verify(restored);
+        var unsupported = Observation1408.From(restored, "data"u8.ToArray());
+        var error = Assert.ThrowsExactly<RetainedCharacterRuleSourceInputs.CompatibilityRejection>(
+            () => unsupported.Verify(restored));
+        Assert.IsTrue(error.Diagnostics.Any(row => row.MessageKey == "chummer5a-import.unsupported-asset"));
+        var changedProfile = observation with { Compatibility = "unknown" };
+        Assert.ThrowsExactly<RetainedCharacterRuleSourceInputs.CompatibilityRejection>(
+            () => changedProfile.Verify(restored));
+        CollectionAssert.AreEqual(encoded, restored.Export());
+    }
+
+    private sealed record Observation1408(ContentOverlayCatalog Catalog, string Character, string Policy,
+        string Profile, RetainedCharacterRuleSourceInputs.Selection[] Selected,
+        Dictionary<string, byte[]> Files, Dictionary<string, bool> Existence,
+        RetainedCharacterRuleSourceInputs.Inventory[] Inventories, bool Portable, char Separator,
+        string Recipe, bool NativeFocus, string? Compatibility)
+    {
+        internal static Observation1408 From(RetainedCharacterRuleSourceInputs inputs, byte[] bytes,
+            string fileName = "source.txt")
+        {
+            var catalog = inputs.Catalog;
+            string path = Path.Combine(catalog.BaseDataPath, fileName);
+            return new(catalog, inputs.CharacterXml, inputs.PolicyDigest, inputs.ProfileId,
+                inputs.SelectionInputs.ToArray(), new() { [path] = bytes }, new() { [path] = true },
+                [new(new(catalog.BaseDataPath, "*", SearchOption.TopDirectoryOnly, false), true, [path])],
+                inputs.IsPortable, inputs.SourcePathSeparator, inputs.DependencyRecipe1244,
+                inputs.NativeFocusGearCatalog1339, inputs.CompatibilityProfile);
+        }
+
+        internal RetainedCharacterRuleSourceInputs Capture()
+            => new(Catalog, Character, Policy, Profile, Selected, Files, Existence, Inventories,
+                Portable, Separator, Recipe, NativeFocus, Compatibility);
+
+        internal void Verify(RetainedCharacterRuleSourceInputs inputs)
+            => inputs.VerifyReobservedEncoding(Catalog, Character, Policy, Profile, Selected,
+                Files, Existence, Inventories, Portable, Separator, Recipe, NativeFocus, Compatibility);
+    }
+
     private static RetainedCharacterRuleSourceInputs Inputs(byte[]? payload = null,
         string character = "<character />", string policy = "policy", string profile = "profile",
         string fileName = "source.txt", bool inventoryExists = true, bool selected = false,
