@@ -28,6 +28,8 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             {
                 // Require both stored counters; the historical replay parser's
                 // absent-as-zero convention cannot establish a new origin.
+                Require(One(root, "physicalcmfilled") is not null && One(root, "stuncmfilled") is not null,
+                    "session-initial-condition-counters-missing");
                 _ = Integer(root, "physicalcmfilled");
                 _ = Integer(root, "stuncmfilled");
                 SessionPlayInitialConditionSource5412.ValidateScalars(root);
