@@ -310,6 +310,54 @@ class SourceShardTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.verify(trx(neighbor), batch)
 
+    def test_private_draft_observations_have_independent_exact_batches(self):
+        # Run 48491585627, batch 72 exhausted 2700s on four Priority DataRows.
+        # SumToTen's two rows call the same helper later in the selection.
+        # Preserve the six original (books, linked, buildMethod) combinations.
+        source = (ROOT / 'Chummer.Tests/CharacterCreationEffectivePolicyTests.Sources839.Private.cs').read_text()
+        priority = 'Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity'
+        sum_to_ten = 'Composite897_SumToTen_private_Draft_observation_preserves_capture_identity'
+        names = '(?:' + priority + '|' + sum_to_ten + ')'
+        scenarios = re.findall(
+            r'\[TestMethod\]\s+public void (' + names + r'_\w+)\(\)\s*'
+            r'=> AssertPrivateDraftObservation897\((true|false), (true|false), '
+            r'CharacterCreationBuildMethods\.(Priority|SumToTen)\);', source)
+        expected = [
+            (priority + '_local_without_selection', 'false', 'false', 'Priority'),
+            (priority + '_local_with_selection', 'true', 'false', 'Priority'),
+            (priority + '_linked_without_selection', 'false', 'true', 'Priority'),
+            (priority + '_linked_with_selection', 'true', 'true', 'Priority'),
+            (sum_to_ten + '_without_selection', 'false', 'false', 'SumToTen'),
+            (sum_to_ten + '_with_selection', 'true', 'false', 'SumToTen'),
+        ]
+        self.assertCountEqual(expected, scenarios)
+        self.assertCountEqual([row[0] for row in expected], re.findall(
+            r'\bpublic void (' + names + r'\w*)\(', source))
+        fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
+        observations = [case(name, fixture, name) for name, *_ in scenarios]
+        neighbor = [case('neighbor-' + str(i), fixture,
+                         'Sources839_V3_attribute_rebase_keeps_schema_books_and_exact_cold_history',
+                         f'Rebase({i})') for i in range(2)]
+        rows = observations + neighbor + retained_cases() + [case('ordinary')]
+        native = [case(f'native-{name}-{i}', *name.rsplit('.', 1), display=f'{name}({i})')
+                  for name, count in shards.platforms.WINDOWS_METHOD_ROWS.items() for i in range(count)]
+        linux, windows = shards.platforms.partition_platforms(rows + native)
+        self.assertCountEqual(native, windows)
+        self.assertCountEqual(rows, linux)
+        batches = shards.partition(linux)
+        self.assertEqual(batches, shards.partition(list(reversed(linux))))
+        self.assertCountEqual(rows, [row for batch in batches for row in batch])
+        self.assertEqual([0, 1], shards.retained_dependencies(batches))
+        self.assertIn(neighbor, batches)
+        for row in observations:
+            with self.subTest(method=row['fqn']):
+                batch = next(batch for batch in batches if row in batch)
+                self.assertEqual([row], batch)
+                self.assertEqual('FullyQualifiedName=' + row['fqn'], shards.test_filter(batch))
+                self.assertEqual({row['id']}, self.verify(trx(batch), batch))
+                with self.assertRaises(ValueError):
+                    self.verify(trx(observations), batch)
+
     def test_slow_methods_start_early_without_merging_retained_phases_or_large_datarows(self):
         fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
         large = [case(f'large-{i}', fixture, 'Large', f'Large({i})') for i in range(38)]
