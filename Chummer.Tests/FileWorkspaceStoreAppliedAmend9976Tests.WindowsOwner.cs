@@ -29,7 +29,8 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         DateTime timestamp = File.GetLastWriteTimeUtc(path);
         string stem = ".rule-update-branches/" + f.Id.Value + "/" + review.OperationId.ToString("N");
         var files = new Dictionary<string, byte[]>();
-        foreach (string suffix in new[] { ".json", ".closure", ".attempt" })
+        // Authored updates retain both the original and the chosen closure.
+        foreach (string suffix in new[] { ".json", ".closure", ".attempt", ".chosen" })
             files.Add(stem + suffix, File.ReadAllBytes(Path.Combine(workspace, stem + suffix)));
         var manifest = JsonNode.Parse(record)!["RetainedRuleSources"]!;
         foreach (var reference in manifest["References"]!.AsArray())
@@ -58,6 +59,19 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         object decoded = Decode(owner, path, encoded);
         // The persisted schema and strict canonical-byte decoder remain unchanged.
         CollectionAssert.AreEqual(encoded, JsonSerializer.SerializeToUtf8Bytes(decoded, decoded.GetType()));
+        byte[] chosen = files[stem + ".chosen"];
+        files.Remove(stem + ".chosen");
+        Refused(owner, path, Encode(record));
+        files[stem + ".chosen"] = [];
+        Refused(owner, path, Encode(record));
+        files[stem + ".chosen"] = (byte[])chosen.Clone();
+        files[stem + ".chosen"][0] ^= 1;
+        Refused(owner, path, Encode(record));
+        files[stem + ".chosen"] = chosen;
+        byte[] originalProof = files[stem + ".json"];
+        files[stem + ".json"] = new byte[32 * 1024 + 1];
+        Refused(owner, path, Encode(record));
+        files[stem + ".json"] = originalProof;
         Refused(default, path, encoded);
         Refused(new OwnerScope("local-single-user"), path, encoded);
         Refused(new OwnerScope("install-account-v1:" + new string('b', 64)), path, encoded);
@@ -71,6 +85,11 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         proof["OwnerId"] = "install-account-v1:" + new string('b', 64);
         files[stem + ".json"] = JsonSerializer.SerializeToUtf8Bytes(proof);
         Refused(owner, path, Encode(record));
+        files[stem + ".json"] = originalProof;
+        decoded = Decode(owner, path, Encode(record));
+        CollectionAssert.AreEqual(encoded, JsonSerializer.SerializeToUtf8Bytes(decoded, decoded.GetType()));
+        foreach (var file in files)
+            CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(Path.Combine(workspace, file.Key)));
         CollectionAssert.AreEqual(record, File.ReadAllBytes(path));
         Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(path));
     }

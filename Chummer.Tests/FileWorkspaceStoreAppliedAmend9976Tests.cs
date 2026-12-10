@@ -984,13 +984,17 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                     JsonSerializer.Serialize(doc.AuxiliaryState), CharacterCareerMartialAcquisitionTransaction.SourceDigest(doc),
                     WorkspaceDocumentAuxiliaryStateDigest.Compute(doc.AuxiliaryState), CharacterCareerMartialAcquisitionTransaction.Hash(doc.Content));
                 var trust = new FileWorkspaceStore.OriginTrustDomain(Trust);
-                var observation = new WorkspaceHistoricalObservation(1, trust.OriginId, Owners.Current.NormalizedValue, true,
+                var observation = new WorkspaceHistoricalObservation(1, trust.OriginId, Owners.Current.NormalizedValue, Owners.Current.IsLocalSingleUser,
                     Id.Value, Guid.NewGuid().ToString("N"), "", snapshot.ContentRevision, snapshot.ContentRevision,
                     snapshot.SavedRevision, snapshot.SavedRevision, state, state,
                     d.CurrentEnvironment!.CaptureDigest, d.CurrentEnvironment.CaptureDigest, null);
+                var signed = trust.Sign(observation);
+                Assert.IsTrue(trust.Verify(Owners.Current, signed));
+                Assert.IsFalse(trust.Verify(Owners.Current,
+                    trust.Sign(observation with { LocalSingleUser = !Owners.Current.IsLocalSingleUser })));
                 closure = WorkspacePrivateRuleSourceClosure.Create(d.Snapshot, d.Captures.Values.Select(c => c.ExportPrivateInputs()).ToArray(),
                     d.Campaigns, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, default, d.CurrentEnvironment,
-                    new([trust.Sign(observation)]));
+                    new([signed]));
                 Directory.Delete(State, true); Reopen();
                 using var imported = Service.Review(Owners.Capture(), closure.ExportPrivateBytes(), closure.Binding);
                 Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, imported.Result.Outcome,
