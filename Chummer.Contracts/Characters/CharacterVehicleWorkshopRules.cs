@@ -31,6 +31,8 @@ public static class CharacterVehicleWorkshopRules
     public const int MaximumIdempotencyKeyLength = 200;
     public const int MaximumCustomNameLength = 200;
 
+    private static readonly string[] NullChassisCatalogLines = ["null-chassis"];
+
     public static CharacterVehicleWorkshopQuote Quote(
         CharacterVehicleWorkshopPreparation preparation,
         CharacterVehicleWorkshopSelection selection)
@@ -313,7 +315,7 @@ public static class CharacterVehicleWorkshopRules
             binding.Exact.ToString(CultureInfo.InvariantCulture)
         };
         lines = lines.Concat((catalog.Chassis ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
-            .SelectMany(item => item is null ? new[] { "null-chassis" } : CanonicalChassis(item, includeSourceSlots, includeSourceVariants, includeCategorySlots)));
+            .SelectMany(item => item is null ? NullChassisCatalogLines : CanonicalChassis(item, includeSourceSlots, includeSourceVariants, includeCategorySlots)));
         lines = lines.Concat((catalog.Modifications ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
             .Select(item => item is null ? "null-modification" : CanonicalModification(item)));
         lines = lines.Concat((catalog.WeaponMountComponents ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
