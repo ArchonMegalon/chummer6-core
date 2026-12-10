@@ -52,7 +52,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         if (!CanOwnOperationInputs3287(capture, queries) || !HasIsolatedOperationEnvironment3287
             || !MatchesOperationInputs3287(capture, archive))
             throw RetainedCharacterRuleSourceInputs.Rejected();
-        var inputs = RetainedCharacterRuleSourceInputs.Import(archive, capture.IntegrityDigest);
+        var inputs = RetainedCharacterRuleSourceInputs.Import(archive, capture.IntegrityDigest,
+            retainCanonicalEncoding: true);
         RuleSourceCapture? owned = null;
         try
         {
@@ -77,6 +78,8 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
 {
     internal void RetireOwnedOperationBytes3287()
     {
+        if (_verifiedCanonicalEncoding is { } archive) CryptographicOperations.ZeroMemory(archive);
+        _verifiedCanonicalEncoding = null;
         foreach (var bytes in _files.Values) CryptographicOperations.ZeroMemory(bytes);
         _files.Clear(); _existence.Clear(); _inventories.Clear();
         Array.Clear(_selection);

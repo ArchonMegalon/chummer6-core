@@ -31,6 +31,8 @@ public static class CharacterVehicleWorkshopRules
     public const int MaximumIdempotencyKeyLength = 200;
     public const int MaximumCustomNameLength = 200;
 
+    private static readonly string[] NullChassisCatalogLines = ["null-chassis"];
+
     public static CharacterVehicleWorkshopQuote Quote(
         CharacterVehicleWorkshopPreparation preparation,
         CharacterVehicleWorkshopSelection selection)
@@ -295,7 +297,7 @@ public static class CharacterVehicleWorkshopRules
             ?? new CharacterVehicleWorkshopSourceBinding(string.Empty, string.Empty, string.Empty,
                 string.Empty, string.Empty, string.Empty, string.Empty, string.Empty,
                 false, 0m, false, 0m, false);
-        var lines = new List<string>
+        IEnumerable<string> lines = new[]
         {
             "sr5-vehicle-workshop-catalog-v3",
             binding.RulesetId,
@@ -312,13 +314,13 @@ public static class CharacterVehicleWorkshopRules
             binding.ForbiddenCostMultiplier.ToString(CultureInfo.InvariantCulture),
             binding.Exact.ToString(CultureInfo.InvariantCulture)
         };
-        lines.AddRange((catalog.Chassis ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
-            .Select(item => item is null ? "null-chassis" : CanonicalChassis(item, includeSourceSlots, includeSourceVariants, includeCategorySlots)));
-        lines.AddRange((catalog.Modifications ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
+        lines = lines.Concat((catalog.Chassis ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
+            .SelectMany(item => item is null ? NullChassisCatalogLines : CanonicalChassis(item, includeSourceSlots, includeSourceVariants, includeCategorySlots)));
+        lines = lines.Concat((catalog.Modifications ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
             .Select(item => item is null ? "null-modification" : CanonicalModification(item)));
-        lines.AddRange((catalog.WeaponMountComponents ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
+        lines = lines.Concat((catalog.WeaponMountComponents ?? []).OrderBy(item => item?.SourceId.Value ?? Guid.Empty)
             .Select(item => item is null ? "null-mount-component" : CanonicalComponent(item)));
-        return Digest(string.Join("\n", lines));
+        return DigestCatalogLines(lines);
     }
 
     public static string ComputeCharacterDigest(string characterXml) => Digest(characterXml ?? string.Empty);
@@ -502,7 +504,7 @@ public static class CharacterVehicleWorkshopRules
         return Digest(string.Join("\n", lines));
     }
 
-    private static string CanonicalChassis(CharacterVehicleWorkshopChassisEntry item, bool includeSourceSlots, bool includeSourceVariants,
+    private static IEnumerable<string> CanonicalChassis(CharacterVehicleWorkshopChassisEntry item, bool includeSourceSlots, bool includeSourceVariants,
         bool includeCategorySlots)
     {
         if (!includeCategorySlots && includeSourceVariants && item.LegacyCategoryProjection is { } previous)
@@ -549,15 +551,13 @@ public static class CharacterVehicleWorkshopRules
                     + "|" + previousProjection.ProjectionStatus + "|" + previousProjection.UnsupportedReason
                 : "|unresolved-legacy-categories";
         }
-        return string.Join("\n", new[] { chassis }
-            .Concat((item.FactoryGears ?? [])
-                .OrderBy(gear => gear?.Ordinal ?? int.MinValue)
-                .Select(gear => gear is null ? "null-factory-gear" : CanonicalFactoryGear(gear)))
-            .Concat((item.FactoryModifications ?? [])
-                .OrderBy(modification => modification?.Ordinal ?? int.MinValue)
-                .Select(modification => modification is null
-                    ? "null-factory-modification"
-                    : CanonicalFactoryModification(modification))));
+        yield return chassis;
+        foreach (CharacterVehicleWorkshopFactoryGearEntry gear in (item.FactoryGears ?? [])
+            .OrderBy(gear => gear?.Ordinal ?? int.MinValue))
+            yield return gear is null ? "null-factory-gear" : CanonicalFactoryGear(gear);
+        foreach (CharacterVehicleWorkshopFactoryModificationEntry modification in (item.FactoryModifications ?? [])
+            .OrderBy(modification => modification?.Ordinal ?? int.MinValue))
+            yield return modification is null ? "null-factory-modification" : CanonicalFactoryModification(modification);
     }
 
     private static string CanonicalFactoryGear(CharacterVehicleWorkshopFactoryGearEntry item)
@@ -613,6 +613,36 @@ public static class CharacterVehicleWorkshopRules
             string.Join(",", (item.RequiredComponents ?? []).OrderBy(id => id.Value).Select(id => id.Value.ToString("D"))),
             string.Join(",", (item.ForbiddenComponents ?? []).OrderBy(id => id.Value).Select(id => id.Value.ToString("D"))),
             item.ProjectionStatus, item.UnsupportedReason);
+    }
+
+    // Preserve string.Join("\n", lines) + Encoding.UTF8 exactly, without retaining
+    // all canonical rows or allocating whole-catalog UTF-16 and UTF-8 copies.
+    // Sorting still buffers row references; canonical strings live one row at a time.
+    private static string DigestCatalogLines(IEnumerable<string> lines)
+    {
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Encoder encoder = Encoding.UTF8.GetEncoder();
+        Span<byte> buffer = stackalloc byte[4096];
+        bool first = true;
+        foreach (string line in lines)
+        {
+            if (!first)
+                hash.AppendData("\n"u8);
+            first = false;
+            ReadOnlySpan<char> remaining = line.AsSpan();
+            while (true)
+            {
+                // Flush each row: a trailing unpaired surrogate must be replaced
+                // before the separator, just as in the former joined payload.
+                encoder.Convert(remaining, buffer, flush: true,
+                    out int charsUsed, out int bytesUsed, out bool completed);
+                hash.AppendData(buffer[..bytesUsed]);
+                remaining = remaining[charsUsed..];
+                if (completed)
+                    break;
+            }
+        }
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 
     private static string Digest(string value)

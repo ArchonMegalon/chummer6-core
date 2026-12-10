@@ -198,14 +198,17 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
     // Decode the retained inputs without changing their externally committed byte identity.
     // Both private carrier boundaries use this before the full capture replay validation.
-    internal static RetainedCharacterRuleSourceInputs ImportCaptureInputs(ReadOnlySpan<byte> bytes, string digest)
+    internal static RetainedCharacterRuleSourceInputs ImportCaptureInputs(ReadOnlySpan<byte> bytes, string digest,
+        bool retainCanonicalEncoding = false)
     {
         if (!bytes.StartsWith(SourcebookEnvelope800))
-            return RetainedCharacterRuleSourceInputs.Import(bytes, digest);
+            return RetainedCharacterRuleSourceInputs.Import(bytes, digest, retainCanonicalEncoding: retainCanonicalEncoding);
         if (bytes.Length > RetainedCharacterRuleSourceInputs.MaximumArchiveBytes
             || RetainedCharacterRuleSourceInputs.Digest(bytes) != digest)
             throw RetainedCharacterRuleSourceInputs.Rejected();
         var payload = bytes[SourcebookEnvelope800.Length..];
+        // Envelope verification and payload construction keep their independent
+        // sourcebook path; the retained comparison buffer is for plain captures.
         return RetainedCharacterRuleSourceInputs.Import(payload, RetainedCharacterRuleSourceInputs.Digest(payload));
     }
 
@@ -217,7 +220,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         CancellationToken cancellationToken, out CharacterCreationRuleSourceCapture? capture, out bool portable)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var inputs = ImportCaptureInputs(bytes, digest);
+        var inputs = ImportCaptureInputs(bytes, digest, retainCanonicalEncoding: true);
         portable = inputs.IsPortable;
         capture = null;
         cancellationToken.ThrowIfCancellationRequested();
