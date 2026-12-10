@@ -29,7 +29,7 @@ public sealed partial class FileWorkspaceStore
         RequireRetainedRuleSourceStorage();
         if (!TrySecureExistingWorkspaceDirectory(owner.Owner, allowLegacyMigration: false, recoverStaleTempFiles: false))
             return ResumeUnresolved("restore-staged-record-unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(owner.Owner, path, recoverStaleTempFiles: false);
         void RequireOwner()
         {
             cancellation.ThrowIfCancellationRequested();

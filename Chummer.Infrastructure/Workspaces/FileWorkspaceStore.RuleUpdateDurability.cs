@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Chummer.Contracts.Owners;
 
 namespace Chummer.Infrastructure.Workspaces;
 
@@ -107,14 +108,14 @@ public sealed partial class FileWorkspaceStore
         stream.Flush(flushToDisk: true);
     }
 
-    private void FlushRuleUpdateRecordDirectory(string path)
+    private void FlushRuleUpdateRecordDirectory(OwnerScope owner, string path)
     {
         // Intentionally outside the diagnostic AfterTargetReplaced catch. This
         // hook represents a failed required post-rename durability operation.
         try
         {
             _faultInjector.OnStage(FileWorkspaceStoreFaultStage.BeforeRuleUpdateRecordDirectorySync, path, path);
-            if (OperatingSystem.IsWindows()) SealWindowsRuleUpdatePublication(path);
+            if (OperatingSystem.IsWindows()) SealWindowsRuleUpdatePublication(owner, path);
             else FlushRuleUpdateDirectory(Path.GetDirectoryName(path)!);
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)

@@ -44,7 +44,7 @@ public sealed partial class FileWorkspaceStore
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return new(Sr6CareerAttributeOutcome.Unavailable, Error: "sr6_attribute_workspace_unavailable");
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
                 return new(Sr6CareerAttributeOutcome.Unavailable, Error: "sr6_attribute_workspace_unavailable");

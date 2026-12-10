@@ -46,7 +46,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
         string digest = CharacterCareerGearSaleTransaction.CommandDigest(command);
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var prior = LookupGearSaleOriginalUnderLease(owner, command.Request.WorkspaceId, path, command.Request.OperationId,
                 digest, command.Binding.IncarnationId, command.Binding.SlotGeneration);
             if (prior.Outcome != CharacterCareerGearSaleOutcome.NotFound) return prior;
@@ -341,7 +341,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
             string? path = TryGetPath(owner, workspace);
             if (!CareerGearSaleGuardsInstalled || path is null || (!owner.IsLocalSingleUser && IsInvalidScopedOwner(owner)))
                 return new(CharacterCareerGearSaleOutcome.Unavailable);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, workspace, path, ownerContext, ownerLease, ownerStamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearSale(saved))
@@ -367,7 +367,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
             string? path = TryGetPath(owner, request.WorkspaceId);
             if (!CareerGearSaleGuardsInstalled || path is null || !CharacterCareerGearSaleTransaction.MatchesOwner(owner, displayed))
                 return new(CharacterCareerGearSaleOutcome.Unavailable);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, request.WorkspaceId, path, ownerContext, ownerLease, ownerStamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearSale(saved)
@@ -413,7 +413,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
                 return new(CharacterCareerGearSaleOutcome.Unavailable);
             string digest = CharacterCareerGearSaleTransaction.CommandDigest(command);
             // Same process gate and cross-process file lease as Commit/Lookup. Never re-enter it.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             CharacterCareerGearSaleResult Observe() => LookupGearSaleOriginalUnderLease(owner,
                 command.Request.WorkspaceId, path, command.Request.OperationId, digest,
                 command.Binding.IncarnationId, command.Binding.SlotGeneration);
@@ -474,7 +474,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
             if (path is null || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return new(CharacterCareerGearSaleOutcome.Unavailable);
             // No Get/migration, temp cleanup, slot rotation, archive repair or execution in lookup.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             return LookupGearSaleOriginalUnderLease(owner, workspace, path, operationId, commandDigest, incarnationId, slotGeneration);
         }
         catch (Exception e) when (GearSaleStorageFailure(e)) { return new(CharacterCareerGearSaleOutcome.Unavailable); }

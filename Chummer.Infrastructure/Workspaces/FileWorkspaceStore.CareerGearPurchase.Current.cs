@@ -55,7 +55,7 @@ public sealed partial class FileWorkspaceStore
             PurchaseOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, query.WorkspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterCareerGearPurchaseOutcome.Missing, null, null, []);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = PurchaseCurrentBinding(path, lease);
             var read = ReadPurchaseUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment);
             using var current = environment;
@@ -85,7 +85,7 @@ public sealed partial class FileWorkspaceStore
             PurchaseOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, request.WorkspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterCareerGearPurchaseOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = PurchaseCurrentBinding(path, lease);
             var read = ReadPurchaseUnderLease(path, request.WorkspaceId, owners, lease, out _, out var environment);
             using var current = environment;
@@ -142,7 +142,7 @@ public sealed partial class FileWorkspaceStore
             PurchaseOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, id);
             if (path is null || !File.Exists(path)) return new(CharacterCareerGearPurchaseOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             var result = LookupPurchaseUnderLease(path, lease, id, operationId, digest);
             PurchaseOwner(owners, lease); return result;
         }
@@ -172,7 +172,7 @@ public sealed partial class FileWorkspaceStore
         published = false; PurchaseOwner(owners, lease);
         string? path = TryGetPath(lease.Stamp.Owner, command.Request.WorkspaceId);
         if (path is null || !File.Exists(path)) return new(CharacterCareerGearPurchaseOutcome.Missing);
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
         var prior = LookupPurchaseUnderLease(path, lease, command.Request.WorkspaceId, command.Request.OperationId, Purchase.CommandDigest(command));
         PurchaseOwner(owners, lease);
         if (prior.Outcome != CharacterCareerGearPurchaseOutcome.NotFound) return prior;

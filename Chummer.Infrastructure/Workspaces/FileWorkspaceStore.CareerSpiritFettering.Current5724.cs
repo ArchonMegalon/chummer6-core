@@ -17,7 +17,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpiritFettering
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return read;
@@ -60,7 +60,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpiritFettering
         {
             string? path = TryGetPath(owner, request.WorkspaceId);
             if (path is null) return new(CharacterCareerSpiritFetteringOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, request.WorkspaceId, path, owners, lease, stamp,
                 out _, out var environment);
             using var current = environment;

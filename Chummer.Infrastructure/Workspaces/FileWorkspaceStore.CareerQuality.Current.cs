@@ -20,7 +20,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
             throw new InvalidOperationException("quality_owner_changed");
         // Preview and receipt recovery share this path. Neither may delete an
         // interrupted writer's temporary record while observing its outcome.
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out var ledger, out var environment);
         using var current = environment;
         if (!read.Success || read.Value is not { } saved)

@@ -18,7 +18,7 @@ public sealed partial class FileWorkspaceStore
         token.ThrowIfCancellationRequested();
         if (!IsCurrentSaveOwner(owners, expected, lease) || TryGetPath(expected.Owner, id) is not { } path
             || !File.Exists(path) || !TrySecureExistingWorkspaceDirectory(expected.Owner, allowLegacyMigration: false)) return null;
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
         if (ReadPrivateRecord(path).RetainedRuleSources is not null) return null;
         var read = ReadWorkspaceUnderLease(expected.Owner, id, path, out _);
         if (!read.Success || read.Value is not { } saved || saved.ContentRevision != revision

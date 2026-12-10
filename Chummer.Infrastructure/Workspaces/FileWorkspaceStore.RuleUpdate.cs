@@ -305,7 +305,7 @@ public sealed partial class FileWorkspaceStore
         ValidateChosenAlternativeUnderLease(owner, id, admission);
         // After the attempt fence, only exact receipt and durability reconciliation resolve uncertainty.
         if (OperatingSystem.IsWindows())
-            PrepareWindowsRuleUpdatePublication(path, stagedRecord, proof);
+            PrepareWindowsRuleUpdatePublication(owner, path, stagedRecord, proof);
         admission.ValidateFinalFence();
         if (CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)) != admission.TargetRecordDigest
             || ReadContinuationSlotUnderLease(path) != admission.Target.SlotGeneration
@@ -356,7 +356,7 @@ public sealed partial class FileWorkspaceStore
         FlushRuleUpdateDirectory(directory);
         FlushRuleUpdateFile(path);
         if (slot is not null) FlushRuleUpdateFile(path + ".slot");
-        FlushRuleUpdateRecordDirectory(path);
+        FlushRuleUpdateRecordDirectory(owner, path);
         // No replacement or logical timestamp mutation occurs during recovery.
         // Later saves are permitted, but this exact observation must stay stable.
         if (CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)) != recordDigest
@@ -393,7 +393,7 @@ public sealed partial class FileWorkspaceStore
                 if (current.Result.Target != proof.Target || current.RecordDigest != proof.TargetRecordDigest) return Unknown();
                 FlushRuleUpdateFile(path);
                 if (proof.Target.SlotGeneration is not null) FlushRuleUpdateFile(path + ".slot");
-                FlushRuleUpdateRecordDirectory(path);
+                FlushRuleUpdateRecordDirectory(owner, path);
                 var verified = ReadPrivateClosureTargetUnderLease(owner, id, path, out _);
                 if (verified.Result.Target != proof.Target || verified.RecordDigest != proof.TargetRecordDigest) return Unknown();
                 return new(operation, admissionDigest, proof.Decision, WorkspaceRuleUpdateState.NoMutation);
@@ -420,7 +420,7 @@ public sealed partial class FileWorkspaceStore
             || !DelegatedGmCharacterEditLedgerValidator.IsSha256(admissionDigest)) return null;
         try
         {
-            using var lease = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var lease = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             return RecoverRuleUpdateProgressUnderLease(owner, id, path, operation, admissionDigest,
                 File.Exists(path) ? ReadPrivateRecord(path) : null);
         }
@@ -433,7 +433,7 @@ public sealed partial class FileWorkspaceStore
     internal IReadOnlyList<WorkspaceRuleUpdateAlternative> ListRuleUpdateAlternatives(OwnerScope owner, CharacterWorkspaceId id)
     {
         if (TryGetPath(owner, id) is not { } path) throw RetainedRuleSourceRejected();
-        using var lease = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var lease = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
         string directory = RuleUpdateDirectory(owner, id, create: false);
         return ReadRuleUpdateProofs(directory, owner, id).OrderByDescending(proof => proof.PreservedAtUtc)
             .Select(proof => new WorkspaceRuleUpdateAlternative(proof.OperationId, proof.Original, proof.PreservedAtUtc)).ToArray();
@@ -443,7 +443,7 @@ public sealed partial class FileWorkspaceStore
         OwnerScope owner, CharacterWorkspaceId id, Guid operation)
     {
         if (TryGetPath(owner, id) is not { } path) throw RetainedRuleSourceRejected();
-        using var lease = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var lease = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
         string directory = RuleUpdateDirectory(owner, id, create: false);
         var proof = ReadRuleUpdateProof(directory, owner, id, operation);
         ValidateRuleUpdateChosen(directory, proof);

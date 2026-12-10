@@ -26,7 +26,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return failure(new(WorkspaceOperationOutcome.Missing));
             // Read, preview and receipt recovery must not delete interrupted-write evidence.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return failure(read);
@@ -130,7 +130,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(CharacterCareerReputationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out var ledger, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved)

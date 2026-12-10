@@ -46,7 +46,7 @@ public sealed partial class FileWorkspaceStore
                 return IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(owner))
                     ? new(MissingRestoreTarget(owner, id), CharacterCreationFinalizationDigest.Compute<object?>(null))
                     : new(RestoreUnavailable());
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             return ReadPrivateClosureTargetUnderLease(owner, id, path, out _);
         }
         catch (Exception e) when (WorkspacePrivateRuleSourceClosure.IsFailure(e)) { return new(RestoreUnavailable()); }
@@ -106,7 +106,7 @@ public sealed partial class FileWorkspaceStore
             if (admission.UpdateOriginal is not null && !CanUseRuleUpdateDurability())
                 return new(WorkspaceContinuationRestoreOutcome.Rejected, Blockers: ["rule-update-durability-unavailable"]);
             EnsureRestoreWorkspaceDirectory(owner);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var observed = ReadPrivateClosureTargetUnderLease(owner, id, path, out var previous);
             if (observed.Result.Outcome != WorkspaceContinuationRestoreOutcome.Available) return observed.Result;
             if (observed.Result.Target != admission.Target || observed.RecordDigest != admission.TargetRecordDigest
@@ -248,7 +248,7 @@ public sealed partial class FileWorkspaceStore
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false, recoverStaleTempFiles: false))
                 return IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(owner))
                     ? OriginalImportProofMissing("restore-staged-record-unavailable") : RestoreUnavailable();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             // File.Exists also returns false for access and I/O failures. Only an
             // explicit missing path proves that no receipt is available here.
             try { _ = File.GetAttributes(path); }
@@ -348,7 +348,7 @@ public sealed partial class FileWorkspaceStore
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(owner))
                     ? new(WorkspaceContinuationRestoreOutcome.RecoveryProofMissing) : RestoreUnavailable();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var record = File.Exists(path) ? ReadPrivateRecord(path) : null;
             if (record is not null) ValidatePrivateClosureCustody(record, owner, id);
             var progress = RecoverRuleUpdateProgressUnderLease(owner, id, path, operationId, admissionDigest, record);

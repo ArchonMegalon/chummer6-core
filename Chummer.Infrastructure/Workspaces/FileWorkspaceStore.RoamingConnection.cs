@@ -84,7 +84,7 @@ public sealed partial class FileWorkspaceStore
                 if (IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(normalized))) return null;
                 throw RoamingConnectionUnavailable();
             }
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(normalized, path, recoverStaleTempFiles: false);
             return ReadRoamingConnectionUnderLease(path, owner, id);
         }
     }
@@ -103,7 +103,7 @@ public sealed partial class FileWorkspaceStore
             var normalized = new OwnerScope(owner.Owner.NormalizedValue);
             EnsureRestoreWorkspaceDirectory(normalized);
             string path = RoamingConnectionPath(normalized, id);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(normalized, path, recoverStaleTempFiles: false);
             var previous = ReadRoamingConnectionUnderLease(path, owner, id);
             if ((previous?.Version ?? 0) != expectedVersion) return false;
             // An old authority's pending work cannot be transferred by signing in again.
@@ -153,7 +153,7 @@ public sealed partial class FileWorkspaceStore
         var normalized = new OwnerScope(owner.Owner.NormalizedValue);
         if (!TrySecureExistingWorkspaceDirectory(normalized, allowLegacyMigration: false)) return null;
         string path = RoamingConnectionPath(normalized, id);
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(normalized, path, recoverStaleTempFiles: false);
         return ReadRoamingConnectionUnderLease(path, owner, id);
     }
 

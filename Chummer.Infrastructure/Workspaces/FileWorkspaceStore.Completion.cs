@@ -51,7 +51,7 @@ public sealed partial class FileWorkspaceStore
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return CharacterCreationCompletionTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             cancellationToken.ThrowIfCancellationRequested();
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
@@ -121,7 +121,7 @@ public sealed partial class FileWorkspaceStore
         CharacterCreationCompletionCost3340.Log.Checkpoint(857709);
         try
         {
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var observed = ReadWorkspaceUnderLease(owner, id, path, out _);
             if (observed.Success && observed.Value is { } workspace)
             {

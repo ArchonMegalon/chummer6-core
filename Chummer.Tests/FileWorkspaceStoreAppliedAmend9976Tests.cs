@@ -252,9 +252,17 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
 
     [TestMethod]
     public void OrdinaryWindows9981_Durable_journal_repairs_lost_rename_and_dependencies_without_new_history()
+        => AssertDurableWindowsJournal9981(linkedOwner: false);
+
+    [TestMethod]
+    public void OrdinaryWindows9981_Linked_owner_durable_journal_repairs_without_new_history()
+        => AssertDurableWindowsJournal9981(linkedOwner: true);
+
+    private static void AssertDurableWindowsJournal9981(bool linkedOwner)
     {
         RequireOrdinaryWindows9981();
-        using var f = new SavedRunner(false, authenticatedHistory: true);
+        using var f = new SavedRunner(false, authenticatedHistory: true,
+            owner: linkedOwner ? new OwnerScope("install-account-v1:" + new string('a', 64)) : OwnerScope.LocalSingleUser);
         string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
         byte[] before = File.ReadAllBytes(path);
         DateTime beforeTime = File.GetLastWriteTimeUtc(path);
@@ -895,9 +903,10 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         internal string Trust => Path.Combine(_root, "trust");
 
         internal SavedRunner(bool reverse, bool authenticatedHistory = false, Func<string, string>? createImport = null,
-            bool nativeDisplayEnvelope = false)
+            bool nativeDisplayEnvelope = false, OwnerScope? owner = null)
         {
             if (OperatingSystem.IsWindows()) RequireOrdinaryWindows9981();
+            if (owner is { } scope) Owners.Set(scope);
             string source = AppliedAmendFixtureData.BaseSourcesRoot;
             Directory.CreateDirectory(_root);
             if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(_root, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
@@ -925,13 +934,16 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             var document = nativeDisplayEnvelope
                 ? new WorkspaceDocument(new WorkspacePayloadEnvelope("sr5", 1, "sr5/chum5-xml", xml))
                 : new WorkspaceDocument(xml, "sr5");
-            var created = Store.CreateWorkspaceDocument(document);
+            var created = Owners.Current.IsLocalSingleUser ? Store.CreateWorkspaceDocument(document)
+                : Store.CreateWorkspaceDocument(Owners.Current, document);
             Assert.IsTrue(created.Success, created.Error); Id = created.Entry!.Value.Id;
-            Assert.IsTrue(Store.SaveCheckpoint(Id, created.Entry.Value.ContentRevision).Success);
+            var checkpoint = Owners.Current.IsLocalSingleUser ? Store.SaveCheckpoint(Id, created.Entry.Value.ContentRevision)
+                : Store.SaveCheckpoint(Owners.Current, Id, created.Entry.Value.ContentRevision);
+            Assert.IsTrue(checkpoint.Success, checkpoint.Error);
             // Generic creation deliberately rejects auxiliary state. Seed the unknown
             // portable field through the supported full-continuation review/restore,
             // which validates the owner, complete history, source and target fences.
-            var read = Store.ReadContinuation(Id);
+            var read = Owners.Current.IsLocalSingleUser ? Store.ReadContinuation(Id) : Store.ReadContinuation(Owners.Current, Id);
             Assert.IsTrue(read.Success, read.Error);
             var snapshotWithAux = read.Value! with
             {
@@ -958,7 +970,8 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                 Assert.AreEqual(WorkspaceContinuationRestoreOutcome.ReviewConsumed, bootstrap.Confirm(bootstrapReview, true).Outcome);
             }
             finally { CryptographicOperations.ZeroMemory(bootstrapBytes); }
-            Assert.AreEqual(JsonSerializer.Serialize(aux), JsonSerializer.Serialize(Store.Get(Id).Value!.Document.AuxiliaryState));
+            var restored = Owners.Current.IsLocalSingleUser ? Store.Get(Id) : Store.Get(Owners.Current, Id);
+            Assert.AreEqual(JsonSerializer.Serialize(aux), JsonSerializer.Serialize(restored.Value!.Document.AuxiliaryState));
             var closure = Export();
             // A test-owned, genuinely signed history prefix is installed through
             // Core's normal import in a fresh store; no persisted record is edited.

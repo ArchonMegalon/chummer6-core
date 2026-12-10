@@ -53,7 +53,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerContactsAtomicC
         bool completed = false, canceled = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, id, path, owners, lease, stamp,
                 out var delegatedLedger, out var environment);
             using var current = environment;
@@ -196,7 +196,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerContactsAtomicC
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return read;
@@ -220,7 +220,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerContactsAtomicC
         {
             string? path = TryGetPath(stamp.Owner, request.WorkspaceId);
             if (path is null) return new(CharacterCareerContactsOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, request.WorkspaceId, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved)

@@ -32,7 +32,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerImplantCommerce
         bool replaced = false, canceled = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegated);
             if (!read.Success || read.Value is not { } saved)
                 return new(CharacterCareerImplantCommerceOutcome.ReconciliationRequired, Error: "implant_workspace_unavailable");
@@ -90,7 +90,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerImplantCommerce
         if (path is null) return new(CharacterCareerImplantCommerceOutcome.Missing);
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegated);
             if (!read.Success || read.Value is not { } saved)
                 return new(CharacterCareerImplantCommerceOutcome.ReconciliationRequired, Error: "implant_workspace_unavailable");

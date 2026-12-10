@@ -40,7 +40,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpiritFettering
         string digest = CharacterCareerSpiritFetteringTransaction.CommandDigest(command); bool completed = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, id, path, owners, lease, stamp, out var delegated, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return CharacterCareerSpiritFetteringService.MapReadFailure(read);

@@ -19,7 +19,7 @@ public sealed partial class FileWorkspaceStore
             if (!IsCurrentSaveOwner(owners, expectedOwner, lease) || TryGetPath(expectedOwner.Owner, id) is not { } path
                 || !File.Exists(path) || !TrySecureExistingWorkspaceDirectory(expectedOwner.Owner, allowLegacyMigration: false))
                 return Refused();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(expectedOwner.Owner, path, recoverStaleTempFiles: false);
             var record = ReadPrivateRecord(path);
             var read = ReadGearWorkspaceCoreUnderLease(expectedOwner.Owner, id, path, owners, lease, expectedOwner,
                 deferFreeSpriteReadObservation: false, out _, out var environment,

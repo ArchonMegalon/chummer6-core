@@ -270,7 +270,7 @@ public sealed partial class FileWorkspaceStore :
         try
         {
             EnsureWorkspaceDirectory(owner);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             ThrowIfLinkOrReparsePoint(path, "workspace target");
             if (File.Exists(path))
             {
@@ -538,7 +538,7 @@ public sealed partial class FileWorkspaceStore :
         try
         {
             EnsureWorkspaceDirectory(owner);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(
                 owner,
                 id,
@@ -635,7 +635,7 @@ public sealed partial class FileWorkspaceStore :
         try
         {
             EnsureWorkspaceDirectory(owner);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(
                 owner,
                 id,
@@ -744,7 +744,7 @@ public sealed partial class FileWorkspaceStore :
         try
         {
             EnsureWorkspaceDirectory(owner);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(
                 owner,
                 id,
@@ -858,7 +858,7 @@ public sealed partial class FileWorkspaceStore :
         try
         {
             EnsureWorkspaceDirectory(owner);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceForCheckpointUnderLease(
                 owner,
                 id,
@@ -1123,7 +1123,7 @@ public sealed partial class FileWorkspaceStore :
             }
 
             if (closureAdmission?.UpdateOriginal is not null)
-                FlushRuleUpdateRecordDirectory(normalizedPath);
+                FlushRuleUpdateRecordDirectory(closureAdmission.Owner.Owner, normalizedPath);
             else if (record.RetainedRuleSources is not null)
                 _ = FlushRetainedDirectoryChain(Path.GetDirectoryName(normalizedPath)!);
             // Flush(true) above persists the file contents before the atomic same-directory rename.
@@ -1214,7 +1214,7 @@ public sealed partial class FileWorkspaceStore :
                 return DelegatedEditWorkspaceMissing();
             }
 
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(
                 owner,
                 id,
@@ -1273,7 +1273,7 @@ public sealed partial class FileWorkspaceStore :
         try
         {
             EnsureWorkspaceDirectory(owner);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(
                 owner,
                 id,
@@ -1386,7 +1386,7 @@ public sealed partial class FileWorkspaceStore :
                 return new WorkspaceStoreMutationResult(WorkspaceOperationOutcome.Missing);
             }
 
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(owner, id, path);
             if (!read.Success || read.Value is not WorkspaceStoredDocument current)
             {
@@ -2983,7 +2983,7 @@ public sealed partial class FileWorkspaceStore :
         string ownersDirectory = Path.GetFullPath(Path.Combine(_stateDirectory, "owners"));
         EnsurePathContained(_stateDirectory, ownersDirectory, "workspace owners directory");
         EnsureSecureDirectory(ownersDirectory, "workspace owners directory");
-        using WorkspaceOperationLease migration = AcquireOwnerMigrationOperation(ownerDirectory);
+        using WorkspaceOperationLease migration = AcquireOwnerMigrationOperation(owner, ownerDirectory);
         MigrateLegacyWorkspaceDirectoryUnderLease(owner, ownerDirectory);
         EnsureSecureDirectory(ownerDirectory, "workspace owner directory");
         return ownerDirectory;
@@ -3005,7 +3005,7 @@ public sealed partial class FileWorkspaceStore :
             return null;
         }
 
-        using WorkspaceOperationLease migration = AcquireOwnerMigrationOperation(ownerDirectory,
+        using WorkspaceOperationLease migration = AcquireOwnerMigrationOperation(owner, ownerDirectory,
             recoverStaleTempFiles: allowLegacyMigration && recoverStaleTempFiles);
         if (allowLegacyMigration)
             MigrateLegacyWorkspaceDirectoryUnderLease(owner, ownerDirectory);
@@ -3016,14 +3016,14 @@ public sealed partial class FileWorkspaceStore :
             : null;
     }
 
-    private WorkspaceOperationLease AcquireOwnerMigrationOperation(string ownerDirectory, bool recoverStaleTempFiles = true)
+    private WorkspaceOperationLease AcquireOwnerMigrationOperation(OwnerScope owner, string ownerDirectory, bool recoverStaleTempFiles = true)
     {
         string migrationKey = Path.GetFullPath(ownerDirectory + ".owner-migration");
         EnsurePathContained(
             Path.Combine(_stateDirectory, "owners"),
             migrationKey,
             "workspace owner migration key");
-        return AcquireWorkspaceOperation(migrationKey, recoverStaleTempFiles);
+        return AcquireWorkspaceOperation(owner, migrationKey, recoverStaleTempFiles);
     }
 
     private void MigrateLegacyWorkspaceDirectoryUnderLease(OwnerScope owner, string ownerDirectory)
@@ -3102,7 +3102,7 @@ public sealed partial class FileWorkspaceStore :
         SetSecureDirectoryMode(workspaceDirectory);
     }
 
-    private WorkspaceOperationLease AcquireWorkspaceOperation(string path, bool recoverStaleTempFiles = true,
+    private WorkspaceOperationLease AcquireWorkspaceOperation(OwnerScope owner, string path, bool recoverStaleTempFiles = true,
         CancellationToken cancellationToken = default, bool sharedRead = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -3131,7 +3131,7 @@ public sealed partial class FileWorkspaceStore :
                     if (sharedRead)
                         RefuseSharedWindowsRuleUpdateRecovery(normalizedPath);
                     else
-                        RecoverWindowsRuleUpdatePublicationUnderLease(normalizedPath);
+                        RecoverWindowsRuleUpdatePublicationUnderLease(owner, normalizedPath);
                 }
                 if (!sharedRead && recoverStaleTempFiles)
                     RemoveStaleTempFiles(normalizedPath);

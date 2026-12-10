@@ -43,7 +43,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFreeSpriteConve
         string digest = CharacterCareerFreeSpriteConversionTransaction.CommandDigest(command); bool completed = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             try
             {
                 IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> delegated;

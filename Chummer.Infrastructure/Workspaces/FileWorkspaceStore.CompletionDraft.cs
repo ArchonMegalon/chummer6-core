@@ -57,7 +57,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCompletionDra
             || TryGetPath(expectedOwner.Owner, workspaceId) is not { } path) return unavailable;
         try
         {
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(expectedOwner.Owner, path, recoverStaleTempFiles: false);
             var observed = ReadGearWorkspaceUnderLease(expectedOwner.Owner, workspaceId, path, owners, lease, expectedOwner,
                 out _, out var admitted);
             using var current = admitted;
@@ -89,7 +89,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCompletionDra
         var lookup = CharacterCreationCompletionDraftTransaction.LookupRequest(request);
         try
         {
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             _faultInjector.OnStage(FileWorkspaceStoreFaultStage.BeforeCompletionDraftRead, path, path);
             var observed = ReadGearWorkspaceUnderLease(owner, id, path, owners, lease, expectedOwner,
                 out var ledger, out var admitted);
@@ -191,7 +191,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCompletionDra
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return CharacterCreationCompletionDraftTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             cancellationToken.ThrowIfCancellationRequested();
             // Internal fault seam under the real operation lease, before the persisted read.
             _faultInjector.OnStage(FileWorkspaceStoreFaultStage.BeforeCompletionDraftRead, path, path);
@@ -248,7 +248,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCompletionDra
         }
         try
         {
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var observed = ReadWorkspaceUnderLease(owner, id, path);
             if (observed.Success && observed.Value is { } workspace)
             {

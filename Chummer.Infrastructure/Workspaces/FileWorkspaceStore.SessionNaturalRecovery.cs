@@ -30,7 +30,7 @@ public sealed partial class FileWorkspaceStore
     {
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, request.WorkspaceId) ?? throw new IOException("recovery_workspace_unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var saved = ReadRecoveryUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment);
         using var current = environment;
         var binding = RecoverySessionBinding(path, saved, current, stamp, project);
@@ -58,7 +58,7 @@ public sealed partial class FileWorkspaceStore
         {
             var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
             string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var result = LookupRecoveryOriginal5472(path, id, stamp.Owner.NormalizedValue, operationId, digest);
             RecoveryOwner(owners, lease, stamp); return result;
         }
@@ -70,7 +70,7 @@ public sealed partial class FileWorkspaceStore
     {
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         return ReadRecoveryContinuationUnderLease5472(path, owners, lease, intent, original, project);
     }
     private SessionNaturalRecoveryReceipt ReadRecoveryContinuationUnderLease5472(string path, IOwnerContextLeaseAccessor owners,

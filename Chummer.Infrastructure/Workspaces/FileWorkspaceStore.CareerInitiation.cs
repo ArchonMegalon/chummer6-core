@@ -25,7 +25,7 @@ public sealed partial class FileWorkspaceStore
         {
             if (!TrySecureExistingWorkspaceDirectory(owner.Owner))
                 return new(WorkspaceOperationOutcome.Missing);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner.Owner, path);
             var read = ReadWorkspaceUnderLease(owner.Owner, workspace, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return read;
             return HasCareerInitiationCampaignAuthority(saved, delegatedLedger)
@@ -69,7 +69,7 @@ public sealed partial class FileWorkspaceStore
         bool wrote = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner.Owner, path);
             var read = ReadGearWorkspaceUnderLease(owner.Owner, id, path, owners, lease, owner,
                 out var delegatedLedger, out var environment);
             using var current = environment;

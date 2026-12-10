@@ -95,7 +95,7 @@ public sealed partial class FileWorkspaceStore
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
         WorkspaceStoredDocument saved;
-        using (var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false))
+        using (var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false))
         {
             var record = ReadPrivateRecord(path);
             // Existing retained environments use the normal fresh admission below.
@@ -134,7 +134,7 @@ public sealed partial class FileWorkspaceStore
             throw WorkspacePrivateRuleSourceClosure.Rejected();
         PrivateClosureRestoreTarget observed;
         PersistedWorkspaceRecord previous;
-        using (var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false))
+        using (var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false))
         {
             observed = ReadPrivateClosureTargetUnderLease(owner, saved.Id, path, out var record);
             if (record is null || record.RetainedRuleSources is not null
@@ -357,7 +357,7 @@ public sealed partial class FileWorkspaceStore
         CheckOwner();
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        IDisposable? operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        IDisposable? operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
         SessionPlayReadScope? sessionRead = null;
         GearCurrentEnvironment? current = null;
         try

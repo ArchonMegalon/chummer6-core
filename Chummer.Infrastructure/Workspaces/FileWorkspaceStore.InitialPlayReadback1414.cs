@@ -34,7 +34,7 @@ public sealed partial class FileWorkspaceStore
             if (!semantics.BeginNativeReadback1414()) return;
             string path = store.TryGetPath(expected.Owner, id)
                 ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-            using var operation = store.AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = store.AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
             var record = store.ReadPrivateRecord(path);
             Conflict(record.LocalHistory?.LastRestore == receipt
                 && record.RetainedRuleSources is { PrivateClosureBinding: null, CurrentEnvironment: not null },

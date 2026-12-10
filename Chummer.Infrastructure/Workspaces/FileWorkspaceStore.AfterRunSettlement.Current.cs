@@ -60,7 +60,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAfterRunSettlementCur
         var stamp = lease.Stamp; SettlementOwner(owners, lease, stamp);
         string? path = TryGetPath(stamp.Owner, id);
         if (path is null || !File.Exists(path)) throw new FileNotFoundException("after_run_workspace_missing");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var record = ReadPrivateRecord(path);
         // One private record under this workspace lease supplies both the
         // initial binding and migration classification. The admitted reader and

@@ -19,7 +19,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceContinuationRestoreCa
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(owner))
                     ? MissingRestoreTarget(owner, id) : RestoreUnavailable();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             return ReadRestoreTargetUnderLease(owner, id, path, out _, out _);
         }
         catch (Exception e) when (RestoreStorageFailure(e)) { return RestoreUnavailable(); }
@@ -42,7 +42,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceContinuationRestoreCa
 
             // Never migrate a legacy owner or record as an incidental restore effect.
             EnsureRestoreWorkspaceDirectory(owner);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var observed = ReadRestoreTargetUnderLease(owner, id, path, out _, out _);
             if (observed.Outcome != WorkspaceContinuationRestoreOutcome.Available || observed.Target is null)
                 return observed;
@@ -121,7 +121,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceContinuationRestoreCa
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(owner))
                     ? new(WorkspaceContinuationRestoreOutcome.RecoveryProofMissing) : RestoreUnavailable();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var observed = ReadRestoreTargetUnderLease(owner, id, path, out var stored, out _);
             if (observed.Outcome != WorkspaceContinuationRestoreOutcome.Available) return observed;
             var receipt = stored?.LocalHistory?.LastRestore;
@@ -162,7 +162,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceContinuationRestoreCa
             string ownersDirectory = Path.Combine(_stateDirectory, "owners");
             EnsurePathContained(_stateDirectory, ownersDirectory, "workspace owners directory");
             EnsureSecureDirectory(ownersDirectory, "workspace owners directory");
-            using var migration = AcquireOwnerMigrationOperation(ownerDirectory, recoverStaleTempFiles: false);
+            using var migration = AcquireOwnerMigrationOperation(owner, ownerDirectory, recoverStaleTempFiles: false);
             RefuseLegacyContinuationDirectory(owner, ownerDirectory);
             EnsureSecureDirectory(ownerDirectory, "workspace owner directory");
         }

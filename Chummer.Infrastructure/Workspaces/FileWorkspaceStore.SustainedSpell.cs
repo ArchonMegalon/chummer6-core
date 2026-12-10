@@ -36,7 +36,7 @@ public sealed partial class FileWorkspaceStore
         CheckSustainedOwner(owner, owners, lease);
         string? path = TryGetPath(owner.Owner, id);
         if (path is null) return new(CharacterSustainedSpellOutcome.Unavailable);
-        using var operation = AcquireWorkspaceOperation(path);
+        using var operation = AcquireWorkspaceOperation(owner.Owner, path);
         // Read and preview own one synchronous workspace lease. Reuse its complete
         // private-record observation through the existing immutable-query path;
         // the final read fence below and Confirm's fresh admission remain intact.
@@ -74,7 +74,7 @@ public sealed partial class FileWorkspaceStore
             return new(CharacterSustainedSpellOutcome.Unavailable);
         // This path performs no Get, migration, source recapture, temp cleanup,
         // slot rotation, repair, or dispatch. Receipt validation is historical.
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
         return LookupSustainedUnderLease(owner, path, original);
     }
     private CharacterSustainedSpellResult LookupSustainedUnderLease(OwnerScope owner, string path, CharacterSustainedSpellLookup original)
@@ -165,7 +165,7 @@ public sealed partial class FileWorkspaceStore
             return new(CharacterSustainedSpellOutcome.Unavailable);
         // Exactly the same process/cross-process lease as Confirm, with no Get, migration,
         // rule recapture, cleanup or original-command redispatch. First terminal publication wins.
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(currentOwner.Owner, path, recoverStaleTempFiles: false);
         var original = Tx.Original(command);
         var prior = LookupSustainedUnderLease(currentOwner.Owner, path, original);
         if (prior.Outcome != CharacterSustainedSpellOutcome.NotFound) return prior;
@@ -226,7 +226,7 @@ public sealed partial class FileWorkspaceStore
         var id = command.Binding.Preparation.WorkspaceId;
         string? path = TryGetPath(owner.Owner, id);
         if (path is null) return new(CharacterSustainedSpellOutcome.Unavailable);
-        using var operation = AcquireWorkspaceOperation(path);
+        using var operation = AcquireWorkspaceOperation(owner.Owner, path);
         var prior = LookupSustainedUnderLease(owner.Owner, path, Tx.Original(command));
         if (prior.Outcome != CharacterSustainedSpellOutcome.NotFound) return prior;
         token.ThrowIfCancellationRequested();

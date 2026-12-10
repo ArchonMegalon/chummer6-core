@@ -17,7 +17,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerInitiationCurre
         {
             string? path = TryGetPath(stamp.Owner, workspace);
             if (path is null) return new(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, workspace, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             current?.ValidateReadObservation();
@@ -50,7 +50,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerInitiationCurre
         {
             string? path = TryGetPath(stamp.Owner, workspace);
             if (path is null) return null;
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, workspace, path, owners, lease, stamp,
                 out var ledger, out var environment);
             using var current = environment;
@@ -96,7 +96,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerInitiationCurre
         {
             string? path = TryGetPath(stamp.Owner, workspace);
             if (path is null) return true;
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, workspace, path, owners, lease, stamp,
                 out var ledger, out var environment);
             using var current = environment;

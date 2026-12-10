@@ -29,7 +29,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationAugmentationC
     {
         if (!owner.IsLocalSingleUser && IsInvalidScopedOwner(owner)) throw new IOException("Invalid Create owner.");
         string path = TryGetPath(owner, workspaceId) ?? throw new IOException("Saved runner unavailable.");
-        using var operation = AcquireWorkspaceOperation(path);
+        using var operation = AcquireWorkspaceOperation(owner, path);
         var intent = ReadCreationAugmentationIntent(path);
         if (intent is null) return null;
         var read = ReadWorkspaceUnderLease(owner, workspaceId, path, out _);
@@ -57,7 +57,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationAugmentationC
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return CharacterCreationAugmentationService.Reject<CharacterCreationAugmentationReceipt>("Saved runner unavailable.");
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
                 return CharacterCreationAugmentationService.Reject<CharacterCreationAugmentationReceipt>("Saved runner unavailable.");

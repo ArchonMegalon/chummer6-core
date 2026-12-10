@@ -53,7 +53,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpellLearningAt
         bool completed = false, canceled = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, id, path, owners, lease, stamp,
                 out var delegatedLedger, out var environment);
             using var current = environment;

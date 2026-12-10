@@ -17,7 +17,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFreeSpriteConve
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadFreeSpriteConversionUnderLease(owners, lease, stamp, id, path, out _, out var environment);
             using var current = environment;
             return read;
@@ -68,7 +68,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFreeSpriteConve
         {
             string? path = TryGetPath(owner, request.WorkspaceId);
             if (path is null) return new(CharacterCareerFreeSpriteConversionOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, request.WorkspaceId, path, owners, lease, stamp,
                 out _, out var environment);
             using var current = environment;

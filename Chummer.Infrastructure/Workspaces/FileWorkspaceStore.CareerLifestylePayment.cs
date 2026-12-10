@@ -29,7 +29,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerLifestylePaymen
         bool completed = false, canceled = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return CharacterCareerLifestylePaymentService.MapReadFailure(read);
             var prior = CharacterCareerLifestylePaymentTransaction.Lookup(owner, saved, command.Request.OperationId, digest);

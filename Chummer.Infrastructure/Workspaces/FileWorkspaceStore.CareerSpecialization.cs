@@ -46,7 +46,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
         string digest = CharacterCareerSpecializationTransaction.CommandDigest(command);
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var prior = LookupSpecializationOriginalUnderLease(owner, command.Request.WorkspaceId, path, command.Request.OperationId,
                 digest, command.Binding.IncarnationId, command.Binding.SlotGeneration);
             if (prior.Outcome != CharacterCareerSpecializationOutcome.NotFound) return prior;
@@ -347,7 +347,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
             string? path = TryGetPath(owner, workspace);
             if (!CareerSpecializationGuardsInstalled || path is null || (!owner.IsLocalSingleUser && IsInvalidScopedOwner(owner)))
                 return new(CharacterCareerSpecializationOutcome.Unavailable);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, workspace, path, ownerContext, ownerLease, ownerStamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingSpecialization(saved))
@@ -373,7 +373,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
             string? path = TryGetPath(owner, request.WorkspaceId);
             if (!CareerSpecializationGuardsInstalled || path is null || !CharacterCareerSpecializationTransaction.MatchesOwner(owner, displayed))
                 return new(CharacterCareerSpecializationOutcome.Unavailable);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, request.WorkspaceId, path, ownerContext, ownerLease, ownerStamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingSpecialization(saved)
@@ -419,7 +419,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
                 return new(CharacterCareerSpecializationOutcome.Unavailable);
             string digest = CharacterCareerSpecializationTransaction.CommandDigest(command);
             // Same process gate and cross-process file lease as Commit/Lookup. Never re-enter it.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             CharacterCareerSpecializationResult Observe() => LookupSpecializationOriginalUnderLease(owner,
                 command.Request.WorkspaceId, path, command.Request.OperationId, digest,
                 command.Binding.IncarnationId, command.Binding.SlotGeneration);
@@ -483,7 +483,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
             if (path is null || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return new(CharacterCareerSpecializationOutcome.Unavailable);
             // No Get/migration, temp cleanup, slot rotation, archive repair or execution in lookup.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             return LookupSpecializationOriginalUnderLease(owner, workspace, path, operationId, commandDigest, incarnationId, slotGeneration);
         }
         catch (Exception e) when (SpecializationStorageFailure(e)) { return new(CharacterCareerSpecializationOutcome.Unavailable); }

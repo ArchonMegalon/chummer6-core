@@ -24,7 +24,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAugmentationPurchaseC
             return new(true, "The purchase does not belong to this runner and owner.");
         string? path = TryGetPath(owner, workspaceId);
         if (path is null) throw new IOException("The saved runner is unavailable.");
-        using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+        using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
         var read = ReadWorkspaceUnderLease(owner, workspaceId, path, out var delegatedEditLedger);
         if (!read.Success || read.Value is not { } saved)
             throw new IOException("The saved runner could not be verified.");

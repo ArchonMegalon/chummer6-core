@@ -21,7 +21,7 @@ public sealed partial class FileWorkspaceStore
             throw new SessionPlayException(SessionPlayFailures.Unavailable("rcc-workspace-guards-unavailable"));
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
         var record = ReadPrivateRecord(path);
         // Do not repair/migrate a record or replace a missing retained current
         // closure with ambient source bytes at this new mechanical read boundary.

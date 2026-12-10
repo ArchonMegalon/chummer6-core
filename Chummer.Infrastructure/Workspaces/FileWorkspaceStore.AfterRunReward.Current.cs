@@ -65,7 +65,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAfterRunRewardCurrent
             var stamp = lease.Stamp; RewardOwner(owners, lease, stamp);
             string? path = TryGetPath(stamp.Owner, workspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterAfterRunRewardOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = RewardBinding(path, stamp);
             var read = ReadRewardUnderLease(path, workspaceId, owners, lease, stamp, out _, out var environment, completeReadObservation: true);
             using var current = environment;
@@ -88,7 +88,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAfterRunRewardCurrent
             var stamp = lease.Stamp; RewardOwner(owners, lease, stamp);
             string? path = TryGetPath(stamp.Owner, request.WorkspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterAfterRunRewardOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = RewardBinding(path, stamp);
             var read = ReadRewardUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment, completeReadObservation: true);
             using var current = environment;
@@ -128,7 +128,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAfterRunRewardCurrent
             var stamp = lease.Stamp; RewardOwner(owners, lease, stamp);
             string? path = TryGetPath(stamp.Owner, workspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterAfterRunRewardOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var result = LookupRewardUnderLease(path, workspaceId, operationId, commandDigest);
             RewardOwner(owners, lease, stamp);
             return result;
@@ -180,7 +180,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAfterRunRewardCurrent
         var stamp = lease.Stamp; RewardOwner(owners, lease, stamp);
         string? path = TryGetPath(stamp.Owner, command.WorkspaceId);
         if (path is null || !File.Exists(path)) return new(CharacterAfterRunRewardOutcome.Missing);
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var prior = LookupRewardUnderLease(path, command.WorkspaceId, command.OperationId, command.CommandDigest());
         if (prior.Outcome != CharacterAfterRunRewardOutcome.NotFound) return prior;
         string binding = RewardBinding(path, stamp);

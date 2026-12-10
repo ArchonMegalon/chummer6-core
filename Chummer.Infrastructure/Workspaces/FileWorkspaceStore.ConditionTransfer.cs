@@ -50,7 +50,7 @@ public sealed partial class FileWorkspaceStore
         CheckConditionOwner(owners, expected, lease); SessionPlayEncoding.Identity(operationId, "operation-id-required");
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
         var original = LookupConditionOriginalUnderLease(path, id, expected.Owner.NormalizedValue, operationId);
         CheckConditionOwner(owners, expected, lease); return original;
     }
@@ -110,7 +110,7 @@ public sealed partial class FileWorkspaceStore
         CheckConditionOwner(owners, expected, lease);
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
         if (committed is not null)
             SessionPlayEncoding.Conflict(SessionPlayEncoding.Digest(LookupConditionOriginalUnderLease(path, id, expected.Owner.NormalizedValue, committed.Intent.Review.OperationId))
                 == SessionPlayEncoding.Digest(committed), "condition-transfer-original-divergence");
@@ -146,7 +146,7 @@ public sealed partial class FileWorkspaceStore
         SessionConditionTransferRules.ValidateReview(intent.Review, expected.Owner, id.Value);
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
         var original = LookupConditionOriginalUnderLease(path, id, expected.Owner.NormalizedValue, intent.Review.OperationId);
         // A new publication grant cannot adopt an unrelated previously committed identity.
         // Recovery uses Lookup and never reaches this mutation entry point.

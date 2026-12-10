@@ -42,7 +42,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerMartialAcquisit
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return MissingRead();
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             current?.ValidateReadObservation();
@@ -64,7 +64,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerMartialAcquisit
         {
             string? path = TryGetPath(stamp.Owner, expected.Id);
             if (path is null) return conflict;
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, expected.Id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             // Only the store's validated private restore/current-source custody can recover
@@ -109,7 +109,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerMartialAcquisit
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(CharacterCareerMartialAcquisitionOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return new(CharacterCareerMartialAcquisitionService.MapReadFailure(read).Outcome);
@@ -138,7 +138,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerMartialAcquisit
         {
             string? path = TryGetPath(stamp.Owner, request.WorkspaceId);
             if (path is null) return new(CharacterCareerMartialAcquisitionOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, request.WorkspaceId, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return new(CharacterCareerMartialAcquisitionService.MapReadFailure(read).Outcome);
@@ -181,7 +181,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerMartialAcquisit
         string digest = CharacterCareerMartialAcquisitionTransaction.CommandDigest(command); bool completed = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, id, path, owners, lease, stamp, out var delegated, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return CharacterCareerMartialAcquisitionService.MapReadFailure(read);

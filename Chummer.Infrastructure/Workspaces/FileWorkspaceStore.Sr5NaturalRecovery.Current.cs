@@ -93,7 +93,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         if (!SupportsRetainedNaturalRecovery) throw new IOException("recovery_retained_guards_unavailable");
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, workspace) ?? throw new IOException("recovery_workspace_unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var saved = ReadRecoveryUnderLease(path, workspace, owners, lease, stamp, out _, out var environment,
             completeReadObservation: true);
         using var current = environment;
@@ -119,7 +119,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         {
             var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
             string path = TryGetPath(stamp.Owner, workspace) ?? throw new IOException("recovery_workspace_unavailable");
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var result = LookupRecoveryOriginal5472(path, workspace, stamp.Owner.NormalizedValue, operationId, digest);
             RecoveryOwner(owners, lease, stamp);
             return result;
@@ -134,7 +134,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     {
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, workspace) ?? throw new IOException("recovery_workspace_unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var record = ReadPrivateRecord(path);
         if (!TryMaterializeRecord(record, out var document, out long revision, out long savedRevision, out bool migration)
             || migration || revision != expectedSavedRevision || savedRevision != expectedSavedRevision
@@ -169,7 +169,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             RecoveryOwner(owners, lease, stamp);
             var id = command.Request.WorkspaceId;
             string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             (WorkspaceDocument Document, Sr5RecoveryOperation Operation) next;
             {
                 var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out var ledger, out var environment);

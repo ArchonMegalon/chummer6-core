@@ -41,7 +41,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFocusBondingAto
         string digest = CharacterCareerFocusBondingTransaction.CommandDigest(command); bool completed = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             if (owners is not null)
             {
                 var historical = LookupFocusBondingUnderLease6495(path, owner, id, command.Request.OperationId, digest);

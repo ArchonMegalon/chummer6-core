@@ -17,7 +17,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSkillGroupCurre
         token.ThrowIfCancellationRequested();
         ValidateLifestyleOwner(owners, stamp, lease);
         if (TryGetPath(stamp.Owner, id) is not { } path) throw new InvalidOperationException("skill_group_owner_unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out var ledger, out var environment);
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || saved.ContentRevision <= 0

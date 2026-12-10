@@ -142,7 +142,7 @@ public sealed partial class FileWorkspaceStore
             || receipt.Operation.Activity.Phase is not (Sr5RecoveryPhase.Completed or Sr5RecoveryPhase.Cancelled))
             throw new IOException("recovery_acknowledgement_identity_changed");
         string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
         var archive = ReadRecoveryContinuationArchive5472(path);
         var original = archive.Entries.SingleOrDefault(x => x.Receipt.Digest == receipt.Digest);
         if (original is null || SessionPlayEncoding.Digest(original.Receipt) != SessionPlayEncoding.Digest(receipt))

@@ -41,7 +41,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         string digest = CharacterCareerGearEquipmentTransaction.CommandDigest(command);
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var prior = LookupGearOriginalUnderLease(owner, command.Request.WorkspaceId, path, command.Request.OperationId,
                 digest, command.Binding.IncarnationId, command.Binding.SlotGeneration);
             if (prior.Outcome != CharacterCareerGearEquipmentOutcome.NotFound) return prior;
@@ -509,7 +509,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             string? path = TryGetPath(owner, workspace);
             if (!CareerGearEquipmentGuardsInstalled || path is null || (!owner.IsLocalSingleUser && IsInvalidScopedOwner(owner)))
                 return new(CharacterCareerGearEquipmentOutcome.Unavailable);
-            using var operation = AcquireWorkspaceOperation(path, cancellationToken: cancellationToken);
+            using var operation = AcquireWorkspaceOperation(owner, path, cancellationToken: cancellationToken);
             // This catalog is a display read. Reuse only the complete admitted
             // observation under this lease; previews and writes stay fresh.
             var read = ReadGearWorkspaceCoreUnderLease(owner, workspace, path, ownerContext, ownerLease, ownerStamp,
@@ -541,7 +541,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             string? path = TryGetPath(owner, request.WorkspaceId);
             if (!CareerGearEquipmentGuardsInstalled || path is null || !CharacterCareerGearEquipmentTransaction.MatchesOwner(owner, displayed))
                 return new(CharacterCareerGearEquipmentOutcome.Unavailable);
-            using var operation = AcquireWorkspaceOperation(path);
+            using var operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadGearWorkspaceUnderLease(owner, request.WorkspaceId, path, ownerContext, ownerLease, ownerStamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)
@@ -579,7 +579,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
                 return new(CharacterCareerGearEquipmentOutcome.Unavailable);
             string digest = CharacterCareerGearEquipmentTransaction.CommandDigest(command);
             // Same process gate and cross-process file lease as Commit/Lookup. Never re-enter it.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             CharacterCareerGearEquipmentResult Observe() => LookupGearOriginalUnderLease(owner,
                 command.Request.WorkspaceId, path, command.Request.OperationId, digest,
                 command.Binding.IncarnationId, command.Binding.SlotGeneration);
@@ -640,7 +640,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             if (path is null || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return new(CharacterCareerGearEquipmentOutcome.Unavailable);
             // No Get/migration, temp cleanup, slot rotation, archive repair or execution in lookup.
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             return LookupGearOriginalUnderLease(owner, workspace, path, operationId, commandDigest, incarnationId, slotGeneration);
         }
         catch (Exception e) when (GearStorageFailure(e)) { return new(CharacterCareerGearEquipmentOutcome.Unavailable); }

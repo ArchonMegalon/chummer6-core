@@ -55,7 +55,7 @@ public sealed partial class FileWorkspaceStore
             CustomDrugOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, query.WorkspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterCareerCustomDrugPurchaseOutcome.Missing, null, null, []);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = CustomDrugCurrentBinding(path, lease);
             var read = ReadCustomDrugUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment);
             using var current = environment;
@@ -85,7 +85,7 @@ public sealed partial class FileWorkspaceStore
             CustomDrugOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, request.WorkspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterCareerCustomDrugPurchaseOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = CustomDrugCurrentBinding(path, lease);
             var read = ReadCustomDrugUnderLease(path, request.WorkspaceId, owners, lease, out _, out var environment);
             using var current = environment;
@@ -140,7 +140,7 @@ public sealed partial class FileWorkspaceStore
             CustomDrugOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, id);
             if (path is null || !File.Exists(path)) return new(CharacterCareerCustomDrugPurchaseOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             var result = LookupCustomDrugUnderLease(path, lease, id, operationId, digest);
             CustomDrugOwner(owners, lease); return result;
         }
@@ -170,7 +170,7 @@ public sealed partial class FileWorkspaceStore
         published = false; CustomDrugOwner(owners, lease);
         string? path = TryGetPath(lease.Stamp.Owner, command.Request.WorkspaceId);
         if (path is null || !File.Exists(path)) return new(CharacterCareerCustomDrugPurchaseOutcome.Missing);
-        using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
         var prior = LookupCustomDrugUnderLease(path, lease, command.Request.WorkspaceId, command.Request.OperationId, Purchase.CommandDigest(command));
         CustomDrugOwner(owners, lease);
         if (prior.Outcome != CharacterCareerCustomDrugPurchaseOutcome.NotFound) return prior;

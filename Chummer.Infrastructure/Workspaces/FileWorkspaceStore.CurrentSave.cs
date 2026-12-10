@@ -23,7 +23,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentSaveStoreCapab
             var owner = expectedOwner.Owner;
             if (TryGetPath(owner, id) is not { } path || !TrySecureExistingWorkspaceDirectory(owner))
                 return CurrentSaveRefused(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             if (File.Exists(path) && ReadPrivateRecord(path).RetainedRuleSources is null)
                 RemoveStaleTempFiles(path);
             // This existing mutation admission holds the exact owner, record, slot and

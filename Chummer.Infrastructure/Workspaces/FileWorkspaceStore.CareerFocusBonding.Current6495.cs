@@ -22,7 +22,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFocusBondingCur
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null || !File.Exists(path)) return new(CharacterCareerFocusBondingOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var result = LookupFocusBondingUnderLease6495(path, stamp.Owner, id, operationId, commandDigest);
             return LearningOwnerCurrent5703(owners, lease, stamp) ? result : new(CharacterCareerFocusBondingOutcome.Conflict);
         }
@@ -58,7 +58,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFocusBondingCur
         {
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return read;
@@ -101,7 +101,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFocusBondingCur
         {
             string? path = TryGetPath(owner, request.WorkspaceId);
             if (path is null) return new(CharacterCareerFocusBondingOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var read = ReadGearWorkspaceUnderLease(owner, request.WorkspaceId, path, owners, lease, stamp,
                 out _, out var environment);
             using var current = environment;

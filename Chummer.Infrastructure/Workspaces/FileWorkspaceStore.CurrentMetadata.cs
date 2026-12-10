@@ -24,7 +24,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentMetadataStoreC
             if (!IsCurrentSaveOwner(owners, expectedOwner, ownerLease)) return Refused();
             if (TryGetPath(expectedOwner.Owner, id) is not { } path
                 || !TrySecureExistingWorkspaceDirectory(expectedOwner.Owner)) return Refused(WorkspaceOperationOutcome.Missing);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(expectedOwner.Owner, path, recoverStaleTempFiles: false);
             var read = ReadGearWorkspaceUnderLease(expectedOwner.Owner, id, path, owners, ownerLease,
                 expectedOwner, out var ledger, out var environment);
             using var current = environment;

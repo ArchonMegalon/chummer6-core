@@ -54,7 +54,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             var owner = expectedOwner.Owner;
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false)
                 || TryGetPath(owner, workspaceId) is not { } path || !File.Exists(path)) return null;
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var record = ReadPrivateRecord(path);
             if (record.RetainedRuleSources?.PrivateClosureBinding is not null) return null;
             if (record.RetainedRuleSources?.CurrentEnvironment is not null)
@@ -121,7 +121,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return CharacterCreationLifeModuleFinalizationTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
                 return CharacterCreationLifeModuleFinalizationTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
@@ -172,7 +172,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             if (!TrySecureExistingWorkspaceDirectory(expectedOwner.Owner, allowLegacyMigration: false)
                 || TryGetPath(expectedOwner.Owner, id) is not { } path || !File.Exists(path))
                 return CurrentLifeModuleFinalizationDisposition.Refused;
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(expectedOwner.Owner, path, recoverStaleTempFiles: false);
             if (ReadPrivateRecord(path).RetainedRuleSources?.CurrentEnvironment is null)
                 return CurrentLifeModuleFinalizationDisposition.Refused;
             var read = ReadGearWorkspaceUnderLease(expectedOwner.Owner, id, path, owners, lease, expectedOwner, out _, out var admitted);
@@ -247,7 +247,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             var id = request.Binding.WorkspaceId;
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false)
                 || TryGetPath(owner, id) is not { } path || !File.Exists(path)) return LifeModuleRefused();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             // Receipt/archive integrity is historical authority. It requires no
             // new source recovery or current business-rule admission.
             var originalResult = LookupLifeModuleOriginalUnderLease(path, owners, lease, expectedOwner, request, review);

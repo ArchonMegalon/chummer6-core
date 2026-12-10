@@ -38,7 +38,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                 var id = new CharacterWorkspaceId(Path.GetFileNameWithoutExtension(path));
                 if (TryGetPath(owner, id) is not { } canonical
                     || !PathComparer.Equals(Path.GetFullPath(path), canonical)) return Failure();
-                using var operation = AcquireWorkspaceOperation(canonical, recoverStaleTempFiles: false);
+                using var operation = AcquireWorkspaceOperation(owner, canonical, recoverStaleTempFiles: false);
                 byte[] before = ReadRosterBytes(canonical);
                 using var json = JsonDocument.Parse(before);
                 var record = json.RootElement;

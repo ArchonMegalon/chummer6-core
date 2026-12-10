@@ -28,7 +28,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerLifestyleMainte
         bool completed = false, canceled = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return CharacterCareerLifestyleMaintenanceService.MapReadFailure(read);
             var prior = CharacterCareerLifestyleMaintenanceTransaction.Lookup(owner, saved, command);

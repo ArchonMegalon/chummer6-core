@@ -84,7 +84,7 @@ public sealed partial class FileWorkspaceStore
             || TryGetPath(owner, id) is not { } path
             || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
             throw RetainedRuleSourceRejected();
-        using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+        using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
         var read = ReadWorkspaceUnderLease(owner, id, path);
         if (!read.Success || read.Value?.LocalHistory is not { } history)
             throw RetainedRuleSourceRejected();

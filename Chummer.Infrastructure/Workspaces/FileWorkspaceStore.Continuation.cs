@@ -61,7 +61,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceContinuationReadCapab
                 return ContinuationFailure(IsConfirmedMissingInventoryDirectory(GetWorkspaceDirectory(owner))
                     ? WorkspaceOperationOutcome.Missing : WorkspaceOperationOutcome.Unavailable);
 
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             WorkspaceStoreReadResult read = ReadWorkspaceUnderLease(
                 owner, id, path, out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger,
                 continuationRead: true);

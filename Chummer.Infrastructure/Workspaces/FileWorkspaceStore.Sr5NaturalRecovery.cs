@@ -35,7 +35,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoverySto
         bool written = false;
         try
         {
-            using WorkspaceOperationLease lease = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease lease = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return new(Sr5RecoveryOutcome.Unavailable);
             var prior = Tx.Lookup(owner, saved, command.Request.OperationId, Tx.Digest(command));

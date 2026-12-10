@@ -12,7 +12,7 @@ public sealed partial class FileWorkspaceStore
         try
         {
             using WorkspaceOperationLease operation = AcquireWorkspaceOperation(
-                path, recoverStaleTempFiles: false, sharedRead: true);
+                owner, path, recoverStaleTempFiles: false, sharedRead: true);
             return ReadWorkspaceUnderLease(owner, id, path, out _,
                 reuseReadValidation: true, sharedRead: true);
         }
@@ -23,7 +23,7 @@ public sealed partial class FileWorkspaceStore
         }
 
         using WorkspaceOperationLease exclusive = AcquireWorkspaceOperation(
-            path, recoverStaleTempFiles: false);
+            owner, path, recoverStaleTempFiles: false);
         return ReadWorkspaceUnderLease(owner, id, path, out _, reuseReadValidation: true);
     }
 

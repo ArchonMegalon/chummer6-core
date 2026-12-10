@@ -190,7 +190,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                     ? WorkspaceOperationOutcome.Missing : WorkspaceOperationOutcome.Unavailable);
             exceptionStage = RecoveryPhase.DisplayExceptionLease;
             using var leaseTiming = StartupActivities8910.StartActivity("workspace-lease");
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             leaseTiming?.Stop();
             if (!File.Exists(path))
                 return Refuse(RecoveryPhase.DisplayMissingRecord, WorkspaceOperationOutcome.Missing);
@@ -589,7 +589,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                     || _retainedCharacterQueries is null || TryGetPath(owner, id) is not { } path
                     || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                     throw WorkspacePrivateRuleSourceClosure.Rejected();
-                using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+                using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
                 using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
                 var before = ReadPrivateRecord(path);
                 RequireSettledSessionPlay5712(playReader5712, before.AuxiliaryState);
@@ -839,7 +839,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             RequireRetainedRuleSourceStorage();
             if (!ValidRestoreOwner(owner) || TryGetPath(owner, id) is not { } path
                 || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false)) throw WorkspacePrivateRuleSourceClosure.Rejected();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var record = ReadPrivateRecord(path);
             string before = CharacterCreationFinalizationDigest.Compute(record);
             var environment = record.RetainedRuleSources?.CurrentEnvironment
@@ -914,7 +914,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                 if (!ValidRestoreOwner(owner) || TryGetPath(owner, id) is not { } path
                     || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                     return CurrentLifeModulePreviewDisposition.Refused;
-                using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+                using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
                 var record = ReadPrivateRecord(path);
                 string before = CharacterCreationFinalizationDigest.Compute(record);
                 // The restore observation mode validates the actual envelope/history

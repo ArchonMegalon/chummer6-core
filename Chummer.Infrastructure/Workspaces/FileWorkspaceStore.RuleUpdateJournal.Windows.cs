@@ -33,14 +33,15 @@ public sealed partial class FileWorkspaceStore
         return bytes;
     }
 
-    private void PrepareWindowsRuleUpdatePublication(string path, string stagedRecord, RuleUpdateProof proof,
+    private void PrepareWindowsRuleUpdatePublication(OwnerScope owner, string path, string stagedRecord, RuleUpdateProof proof,
         bool legacyObservation = false)
     {
+        var id = proof.Target.WorkspaceId;
+        ValidateWindowsRuleUpdateOwner(owner, id, path);
+        ValidateRuleUpdateProof(proof, owner, id, proof.OperationId);
         byte[] bytes = ReadWindowsRuleUpdateBytes(stagedRecord, MaximumRetainedWorkspaceRecordBytes);
         var record = JsonSerializer.Deserialize(bytes, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
             ?? throw RetainedRuleSourceRejected();
-        var owner = new OwnerScope(proof.OwnerId);
-        var id = proof.Target.WorkspaceId;
         ValidatePrivateClosureCustody(record, owner, id);
         var manifest = record.RetainedRuleSources ?? throw RetainedRuleSourceRejected();
         string workspaceDirectory = GetWorkspaceDirectory(owner);
@@ -62,7 +63,7 @@ public sealed partial class FileWorkspaceStore
         if (slot is not null) files.Add(id.Value + ".json.slot", ReadWindowsRuleUpdateBytes(path + ".slot", 4096));
         var journal = new WindowsRuleUpdateJournal("chummer.windows-rule-update-journal/v1", proof.OperationId,
             bytes, File.GetLastWriteTimeUtc(stagedRecord), legacyObservation ? null : File.GetLastWriteTimeUtc(path), slot, files);
-        ValidateWindowsRuleUpdateJournal(path, journal, out _, out _, out _);
+        ValidateWindowsRuleUpdateJournal(owner, path, journal, out _, out _);
         byte[] encoded = JsonSerializer.SerializeToUtf8Bytes(journal);
         var inventory = ReadRuleUpdateInventory(directory);
         if (encoded.LongLength + inventory.Bytes + 1024 > MaximumRuleUpdateBranchBytes) throw RetainedRuleSourceRejected();
@@ -73,8 +74,10 @@ public sealed partial class FileWorkspaceStore
         _faultInjector.OnStage(FileWorkspaceStoreFaultStage.AfterWindowsRuleUpdateJournalPublished, path, ready);
     }
 
-    private void SealWindowsRuleUpdatePublication(string path)
+    private void SealWindowsRuleUpdatePublication(OwnerScope owner, string path)
     {
+        var id = new CharacterWorkspaceId(Path.GetFileNameWithoutExtension(path));
+        ValidateWindowsRuleUpdateOwner(owner, id, path);
         using var pinned = PinWindowsRuleUpdateDirectory(Path.GetDirectoryName(path)!);
         byte[] recordBytes = ReadWindowsRuleUpdateBytes(path, MaximumRetainedWorkspaceRecordBytes);
         var record = JsonSerializer.Deserialize(recordBytes, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
@@ -87,8 +90,7 @@ public sealed partial class FileWorkspaceStore
             FlushRuleUpdateFile(path);
             return;
         }
-        var owner = new OwnerScope(manifest!.OwnerId);
-        var id = new CharacterWorkspaceId(manifest.WorkspaceId);
+        ValidatePrivateClosureCustody(record, owner, id);
         string directory = RuleUpdateDirectory(owner, id, create: false);
         using var journalDirectoryLease = PinWindowsRuleUpdateDirectory(directory);
         var proof = ReadRuleUpdateProof(directory, owner, id, last.Receipt.OperationId);
@@ -99,10 +101,10 @@ public sealed partial class FileWorkspaceStore
             // Legacy volume-flushed operations can be sealed from the verified
             // current record. They have no recorded original timestamp and cannot
             // authorize rolling an old target forward. No state is discarded.
-            PrepareWindowsRuleUpdatePublication(path, path, proof, legacyObservation: true);
+            PrepareWindowsRuleUpdatePublication(owner, path, path, proof, legacyObservation: true);
         }
         byte[] encoded = ReadWindowsRuleUpdateBytes(ready, MaximumRuleUpdateBranchBytes);
-        var journal = DecodeWindowsRuleUpdateJournal(path, encoded);
+        var journal = DecodeWindowsRuleUpdateJournal(owner, path, encoded);
         byte[] marker = Encoding.ASCII.GetBytes(Convert.ToHexStringLower(SHA256.HashData(encoded)));
         if (File.Exists(commit))
         {
@@ -124,12 +126,12 @@ public sealed partial class FileWorkspaceStore
         {
             // Original-operation recovery after a later legitimate save: prove the
             // receipt/history without replacing or rewinding that later record.
-            ValidateWindowsRuleUpdateJournal(path, journal, out var prior, out _, out _);
+            ValidateWindowsRuleUpdateJournal(owner, path, journal, out var prior, out _);
             ValidatePrivateClosureCustody(record, owner, id);
             if (record.ContentRevision <= prior.ContentRevision || record.LocalHistory?.IncarnationId != prior.LocalHistory?.IncarnationId
                 || record.RetainedRuleSources?.RestoreReceipts?.Contains(prior.LocalHistory!.LastRestore!) != true)
                 throw RetainedRuleSourceRejected();
-            using var archives = new RetainedRuleSourceWorkspace(this, owner, id, manifest.IncarnationId,
+            using var archives = new RetainedRuleSourceWorkspace(this, owner, id, manifest!.IncarnationId,
                 _retainedCharacterQueries!, manifest.References, observationOnly: true);
             if (!archives.ValidateRetainedRuleSources() || !TryMaterializeRecord(record, out var document, out var revision, out var saved, out _))
                 throw RetainedRuleSourceRejected();
@@ -169,20 +171,28 @@ public sealed partial class FileWorkspaceStore
         WriteRuleUpdateFile(path, bytes);
     }
 
-    private WindowsRuleUpdateJournal DecodeWindowsRuleUpdateJournal(string path, byte[] bytes)
+    private WindowsRuleUpdateJournal DecodeWindowsRuleUpdateJournal(OwnerScope owner, string path, byte[] bytes)
     {
         try
         {
             var journal = JsonSerializer.Deserialize<WindowsRuleUpdateJournal>(bytes) ?? throw RetainedRuleSourceRejected();
-            ValidateWindowsRuleUpdateJournal(path, journal, out _, out _, out _);
+            ValidateWindowsRuleUpdateJournal(owner, path, journal, out _, out _);
             if (!JsonSerializer.SerializeToUtf8Bytes(journal).AsSpan().SequenceEqual(bytes)) throw RetainedRuleSourceRejected();
             return journal;
         }
         catch (JsonException) { throw RetainedRuleSourceRejected(); }
     }
 
-    private void ValidateWindowsRuleUpdateJournal(string path, WindowsRuleUpdateJournal journal,
-        out PersistedWorkspaceRecord record, out RuleUpdateProof proof, out OwnerScope owner)
+    // The operation supplies authority. Persisted owner text is only a binding to
+    // check; reconstructing a scope loses LocalSingleUser's non-serializable trust.
+    private void ValidateWindowsRuleUpdateOwner(OwnerScope owner, CharacterWorkspaceId id, string path)
+    {
+        if (!ValidRestoreOwner(owner) || TryGetPath(owner, id) is not { } expected || !PathComparer.Equals(path, expected))
+            throw RetainedRuleSourceRejected();
+    }
+
+    private void ValidateWindowsRuleUpdateJournal(OwnerScope owner, string path, WindowsRuleUpdateJournal journal,
+        out PersistedWorkspaceRecord record, out RuleUpdateProof proof)
     {
         if (journal.Schema != "chummer.windows-rule-update-journal/v1" || journal.OperationId == Guid.Empty
             || journal.Record is not { Length: > 0 } || journal.Record.Length > MaximumRetainedWorkspaceRecordBytes
@@ -192,10 +202,8 @@ public sealed partial class FileWorkspaceStore
         record = JsonSerializer.Deserialize(journal.Record, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
             ?? throw RetainedRuleSourceRejected();
         var manifest = record.RetainedRuleSources ?? throw RetainedRuleSourceRejected();
-        owner = new OwnerScope(manifest.OwnerId);
         var id = new CharacterWorkspaceId(manifest.WorkspaceId);
-        if (!ValidRestoreOwner(owner) || TryGetPath(owner, id) is not { } expected || !PathComparer.Equals(path, expected))
-            throw RetainedRuleSourceRejected();
+        ValidateWindowsRuleUpdateOwner(owner, id, path);
         ValidatePrivateClosureCustody(record, owner, id);
         string stem = ".rule-update-branches/" + id.Value + "/" + journal.OperationId.ToString("N");
         byte[] Part(string suffix, long maximum)
@@ -249,25 +257,26 @@ public sealed partial class FileWorkspaceStore
             throw RetainedRuleSourceRejected();
     }
 
-    private void RecoverWindowsRuleUpdatePublicationUnderLease(string path)
+    private void RecoverWindowsRuleUpdatePublicationUnderLease(OwnerScope owner, string path)
     {
-        try { RecoverWindowsRuleUpdatePublicationCore(path); }
+        try { RecoverWindowsRuleUpdatePublicationCore(owner, path); }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException or OverflowException)
         { throw new IOException("Windows rule update journal is invalid.", error); }
     }
 
-    private void RecoverWindowsRuleUpdatePublicationCore(string path)
+    private void RecoverWindowsRuleUpdatePublicationCore(OwnerScope owner, string path)
     {
         // This runs inside the existing cross-process workspace lease, before any
         // read or mutation. Do not reinterpret missing/deleted workspaces as create.
         if (_retainedCharacterQueries is null || !path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return;
+        ValidateWindowsRuleUpdateOwner(owner, new CharacterWorkspaceId(Path.GetFileNameWithoutExtension(path)), path);
         string parent = Path.GetDirectoryName(path)!;
         string directory = Path.Combine(parent, ".rule-update-branches", Path.GetFileNameWithoutExtension(path));
         ThrowIfLinkOrReparsePoint(directory, "Windows rule journal directory");
         if (!Directory.Exists(directory)) return;
         using var pins = PinWindowsRuleUpdateDirectory(directory);
         var inventory = ReadRuleUpdateInventory(directory);
-        var committed = new List<(WindowsRuleUpdateJournal Journal, RuleUpdateProof Proof, OwnerScope Owner, bool HasMarker)>();
+        var committed = new List<(WindowsRuleUpdateJournal Journal, RuleUpdateProof Proof, bool HasMarker)>();
         foreach (Guid operation in inventory.Operations)
         {
             string commit = RuleUpdatePath(directory, operation, ".commit");
@@ -286,12 +295,12 @@ public sealed partial class FileWorkspaceStore
             byte[] encoded = ReadWindowsRuleUpdateBytes(RuleUpdatePath(directory, operation, ".ready"), MaximumRuleUpdateBranchBytes);
             if (hasMarker && !ReadWindowsRuleUpdateBytes(commit, 64).AsSpan().SequenceEqual(
                 Encoding.ASCII.GetBytes(Convert.ToHexStringLower(SHA256.HashData(encoded))))) throw RetainedRuleSourceRejected();
-            var journal = DecodeWindowsRuleUpdateJournal(path, encoded);
-            ValidateWindowsRuleUpdateJournal(path, journal, out _, out var proof, out var owner);
+            var journal = DecodeWindowsRuleUpdateJournal(owner, path, encoded);
+            ValidateWindowsRuleUpdateJournal(owner, path, journal, out _, out var proof);
             if (journal.OperationId != operation) throw RetainedRuleSourceRejected();
             if (!hasMarker && (!observed!.AsSpan().SequenceEqual(journal.Record)
                 || File.GetLastWriteTimeUtc(path) != journal.TimestampUtc || ReadContinuationSlotUnderLease(path) != journal.Slot)) continue;
-            committed.Add((journal, proof, owner, hasMarker));
+            committed.Add((journal, proof, hasMarker));
         }
         foreach (var item in committed.OrderBy(value => value.Proof.Incoming.ContentRevision))
         {
@@ -305,7 +314,7 @@ public sealed partial class FileWorkspaceStore
                 && File.GetLastWriteTimeUtc(path) == originalTimestamp;
             var currentManifest = record.RetainedRuleSources;
             var publishedRecord = JsonSerializer.Deserialize(journal.Record, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)!;
-            bool descendant = item.HasMarker && currentManifest?.OwnerId == item.Owner.NormalizedValue
+            bool descendant = item.HasMarker && currentManifest?.OwnerId == owner.NormalizedValue
                 && currentManifest.WorkspaceId == item.Proof.Target.WorkspaceId.Value
                 && currentManifest.IncarnationId == publishedRecord.RetainedRuleSources!.IncarnationId
                 && record.ContentRevision > publishedRecord.ContentRevision
@@ -313,13 +322,13 @@ public sealed partial class FileWorkspaceStore
             // A later legitimate edit may still need the immutable dependencies.
             // It is never overwritten with the older journal record.
             if (!isPublished && !isOriginal && !descendant) continue;
-            ValidatePrivateClosureCustody(record, item.Owner, item.Proof.Target.WorkspaceId);
+            ValidatePrivateClosureCustody(record, owner, item.Proof.Target.WorkspaceId);
             string? existingSlot = ReadContinuationSlotUnderLease(path);
             if (existingSlot != journal.Slot && !(isPublished && existingSlot is null))
                 throw RetainedRuleSourceRejected(); // missing/changed generation cannot authorize redo of an old target
             RestoreWindowsRuleUpdateDependencies(parent, journal);
             if (ReadContinuationSlotUnderLease(path) != journal.Slot) throw RetainedRuleSourceRejected();
-            ValidateWindowsRuleUpdateJournal(path, journal, out var adopted, out _, out var owner);
+            ValidateWindowsRuleUpdateJournal(owner, path, journal, out var adopted, out _);
             var manifest = adopted.RetainedRuleSources!;
             using var archives = new RetainedRuleSourceWorkspace(this, owner, item.Proof.Target.WorkspaceId,
                 manifest.IncarnationId, _retainedCharacterQueries!, manifest.References, observationOnly: true);

@@ -36,7 +36,7 @@ public sealed partial class FileWorkspaceStore
         {
             // The same cross-process/path lease as all generic, creation,
             // reward and delegated edits. No separate check-then-write lock.
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(OwnerScope.LocalSingleUser, path);
             var read = ReadWorkspaceUnderLease(OwnerScope.LocalSingleUser, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
                 return WorkspaceCharacterCareerReputationService.MapReadFailure(read);

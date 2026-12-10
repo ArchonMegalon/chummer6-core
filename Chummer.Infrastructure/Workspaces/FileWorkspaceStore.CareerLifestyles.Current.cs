@@ -23,7 +23,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerLifestyleCurren
         if (!stamp.IsValid || owners is not IOwnerContextLeaseAccessor authority || authority.Capture() != stamp
             || lease.Stamp != stamp || !CharacterCareerLifestyleMaintenanceTransaction.IsValidOwner(stamp.Owner)
             || TryGetPath(stamp.Owner, id) is not { } path) throw new InvalidOperationException("lifestyle_owner_changed");
-        using var operation = AcquireWorkspaceOperation(path);
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
         // Existing store-local owner-lease/current-capture admission, also used by other Career lanes.
         // It observes the actual record before selecting the resolver. No ambient retry on refusal.
         var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out var ledger, out var environment);

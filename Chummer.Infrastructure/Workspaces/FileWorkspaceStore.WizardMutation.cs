@@ -25,7 +25,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
         {
             if (!IsCurrentSaveOwner(owners,expected,lease) || TryGetPath(expected.Owner,id) is not { } path
                 || !File.Exists(path) || !TrySecureExistingWorkspaceDirectory(expected.Owner, allowLegacyMigration:false)) return Failed();
-            using var operation = AcquireWorkspaceOperation(path,recoverStaleTempFiles:false);
+            using var operation = AcquireWorkspaceOperation(expected.Owner, path,recoverStaleTempFiles:false);
             // Bind the validated private history before admitting this read. The
             // ordinary reader must still match the complete record; this avoids
             // evaluating the same retained rules again just to add that history.
@@ -68,7 +68,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // legacy directory or discard interrupted owner-migration evidence.
             if (path is null || !File.Exists(path)
                 || !TrySecureExistingWorkspaceDirectory(expected.Owner, allowLegacyMigration:false)) return WizardRefused();
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
             // Preparation is a read observation, never write authority. Bind the
             // complete record once; proposed-state admission and the live pair
             // immediately before publication remain mandatory below.
