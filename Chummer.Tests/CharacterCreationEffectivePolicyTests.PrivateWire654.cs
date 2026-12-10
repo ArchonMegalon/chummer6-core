@@ -157,7 +157,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     private static (CharacterCreationCompletionReviewRequest Proposal, CampaignAuthority518 Authority,
         WorkspacePrivateRuleSourceClosureBinding Binding) ObservePrivate654(
         ReadyContext654 context, FileWorkspaceStore store, AllocationOwners654 owners,
-        int maximumBytes = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes)
+        int maximumBytes = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes,
+        string schema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2)
     {
         CharacterCreationCompletionReviewInputs? detached = null;
         CharacterCreationRuleSourceExecutionContext? detachedSources = null;
@@ -166,7 +167,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsFalse(System.Text.Encoding.UTF8.GetString(wire).Contains(context.Directory, StringComparison.Ordinal));
         var imported = WorkspacePrivateRuleSourceClosure.Import(wire, exported.Binding, maximumBytes, context.Queries);
         var result = imported.EvaluateCompletionInputs(owners, owners.Capture(), context.Resolver,
-            context.Queries, LifeModules654(), CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
+            context.Queries, LifeModules654(), schema,
             (fresh, sources, binding) =>
             {
                 Assert.IsTrue(fresh.Success, string.Join(",", fresh.AuthorityBlockers));
@@ -209,7 +210,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             },
             CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
             OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
-            RuleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
+            RuleSourceExecutionSchema = inputs.RuleSourceExecutionSchema,
             RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
             CampaignAuthority = campaignBinding
         };
