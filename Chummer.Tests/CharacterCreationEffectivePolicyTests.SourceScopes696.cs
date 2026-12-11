@@ -44,7 +44,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     {
         const string changedDrain = "{WIL} + {INT}";
         using var context = Ready696.Create(includeGearReview: true,
-            talentValue: CharacterCreationMagicResonanceKinds.Magician, prepareSource: root =>
+            talentValue: "Magician", prepareSource: root =>
             {
                 string path = Path.Combine(root, "data", "traditions.xml");
                 var document = XDocument.Load(path);
@@ -118,7 +118,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void SourceScopes696_Unknown_active_tradition_payload_is_rejected_by_the_real_compiler()
     {
         using var context = Ready696.Create(includeGearReview: true,
-            talentValue: CharacterCreationMagicResonanceKinds.Magician, prepareSource: _ => { });
+            talentValue: "Magician", prepareSource: _ => { });
         var prepared = PrepareSources696(context);
         var request = SourceRequest696(prepared.Inputs);
         // Change live source after legitimate confirmations. Fresh input
