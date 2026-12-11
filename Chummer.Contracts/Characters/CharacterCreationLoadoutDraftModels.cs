@@ -4,6 +4,11 @@ namespace Chummer.Contracts.Characters;
 
 public sealed record CharacterCreationLoadoutInstance(string OptionId, IReadOnlyList<Guid> InstanceIds);
 
+/// <summary>Review binding for correcting only an exact, receipt-owned manual draft.
+/// It is not a deletion grant for character XML, imported gear or Career inventory.</summary>
+public sealed record CharacterCreationLoadoutCorrectionBinding(
+    string DraftDigest, string ReceiptDigest, IReadOnlyList<CharacterCreationLoadoutInstance> Instances);
+
 /// <summary>Confirmed, source-priced purchases awaiting the single finalization boundary.</summary>
 public sealed record CharacterCreationLoadoutDraft(
     string Schema, CharacterWorkspaceId WorkspaceId, long DraftRevision, long BaseContentRevision,
@@ -13,6 +18,8 @@ public sealed record CharacterCreationLoadoutDraft(
     decimal PurchaseCost, string DraftDigest)
 {
     public const string SchemaV1 = "chummer.creation-loadout-draft.v1";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLoadoutCorrectionBinding? Correction { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationCompositePurchaseBinding? CompositePurchase { get; init; }
 }
@@ -32,10 +39,16 @@ public sealed record CharacterCreationLoadoutState(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationLoadoutSelections? CompositeSelections { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLoadoutCorrectionBinding? Correction { get; init; }
 }
 
 public sealed record CharacterCreationLoadoutPreviewRequest(
-    CharacterCreationLoadoutBinding Binding, string SnapshotDigest, CharacterCreationLoadoutSelections Selections);
+    CharacterCreationLoadoutBinding Binding, string SnapshotDigest, CharacterCreationLoadoutSelections Selections)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationLoadoutCorrectionBinding? Correction { get; init; }
+}
 
 public sealed record CharacterCreationLoadoutPreview(
     CharacterCreationLoadoutPreviewRequest Request, CharacterCreationLoadoutCompletionProjection Projection,

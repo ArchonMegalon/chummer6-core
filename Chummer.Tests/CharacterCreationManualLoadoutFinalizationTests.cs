@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
@@ -107,6 +108,181 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
         Assert.AreEqual(1, writes.Replacements);
         Assert.AreEqual(career.ContentRevision, cold.Get(context.WorkspaceId).Value!.ContentRevision);
         if (buyLifestyle) AssertRestoredArchive(context, cold, career, command, first.Command);
+    }
+
+    [TestMethod]
+    public void Corrected_manual_instances_finalize_once_with_original_receipts_archived()
+    {
+        using var context = ReadyContext.Create(true, includeNonEmptyPurchases: true);
+        var manual = new CharacterCreationLoadoutService(context.Store, context.Resolver);
+        var state = manual.Prepare(context.WorkspaceId).Value!;
+        var weapon = Cheapest(state.Inputs, CharacterCreationLoadoutKinds.Weapon);
+        var armor = Cheapest(state.Inputs, CharacterCreationLoadoutKinds.Armor);
+        var original = Purchase(manual, state, new([new(weapon.OptionId, 2)], [new(armor.OptionId)]), "final-original");
+        state = manual.Prepare(context.WorkspaceId).Value!;
+        var other = state.Inputs.Authority.Options.Where(row => row.Kind == CharacterCreationLoadoutKinds.Armor
+            && row.IsSelectable && row.OptionId != armor.OptionId && row.UnitCost > 0).OrderBy(row => row.UnitCost).First();
+        var preview = manual.Preview(new(state.Inputs.Binding, state.Inputs.SnapshotDigest,
+            new([new(weapon.OptionId)], [new(other.OptionId)])) { Correction = state.Correction });
+        Assert.IsNotNull(preview.Value, string.Join(",", preview.Blockers));
+        var correction = new CharacterCreationLoadoutConfirmRequest(preview.Value.Request, preview.Value.PreviewDigest, "final-correction", true);
+        var corrected = manual.Confirm(correction).Value!;
+        Assert.IsNotNull(corrected);
+        var store = new FileWorkspaceStore(context.Directory);
+        var before = store.Get(context.WorkspaceId).Value!;
+        var finalizer = ReadyContext.BuildFinalizer(store, context.Queries, context.Resolver);
+        var (review, command) = Review(finalizer, context.WorkspaceId);
+        Assert.AreEqual(preview.Value.RemainingNuyen.ToString(CultureInfo.InvariantCulture),
+            review.OrderedDeltas.Single(row => row.DeltaId == "resources:remaining-nuyen").AfterValue);
+        var result = finalizer.Confirm(command);
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied, result.Outcome, string.Join(",", result.Blockers));
+        var cold = new FileWorkspaceStore(context.Directory);
+        var career = cold.Get(context.WorkspaceId).Value!;
+        var archive = career.Document.AuxiliaryState.CharacterCreationFinalizationArchive!.State;
+        Assert.AreEqual(2, archive.CharacterCreationLoadoutReceipts!.Count);
+        Assert.AreEqual(original.Receipt.ReceiptDigest, archive.CharacterCreationLoadoutReceipts[0].ReceiptDigest);
+        Assert.AreEqual(corrected.ReceiptDigest, archive.CharacterCreationLoadoutReceipts[1].ReceiptDigest);
+        Assert.AreEqual(before.ContentRevision + 1, career.ContentRevision);
+        AssertSavedGraph(XElement.Parse(career.Document.Content), corrected.Draft);
+        var replay = new CharacterCreationLoadoutService(cold, new UnavailableResolver());
+        Assert.AreEqual(corrected.ReceiptDigest, replay.Confirm(correction).Value!.ReceiptDigest);
+        Assert.AreEqual(original.Receipt.ReceiptDigest, replay.Confirm(original.Command).Value!.ReceiptDigest);
+        Assert.AreEqual(career.ContentRevision, cold.Get(context.WorkspaceId).Value!.ContentRevision);
+        Assert.IsNull(replay.Prepare(context.WorkspaceId).Value, "Career stock must never gain creation correction authority.");
+    }
+
+    [TestMethod]
+    public void Initial_resources_refuses_same_source_imported_stock_without_removal_refund_or_draft_mutation()
+    {
+        using var context = ReadyContext.CreateUnprepared(CharacterCreationBuildMethods.Priority);
+        var unprepared = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.IsTrue(context.Resolver.TryCreateContext(unprepared.Document.Content)!
+            .TryResolveCreationLoadoutAuthority(out var authority));
+        var weapon = authority.Options.Where(row => row.Kind == CharacterCreationLoadoutKinds.Weapon
+                && row.IsSelectable && row.UnitCost > 0m).OrderBy(row => row.UnitCost).First();
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectBasket(new([new(weapon.OptionId)], []), authority,
+            out var lines, out _, out _));
+        var importedId = Guid.NewGuid();
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryBuildGraph(lines,
+            CharacterCreationLoadoutRules.Compute("existing-stock-fixture"), out var weapons, out _, [new(weapon.OptionId, [importedId])]));
+
+        // Bind the imported shape before any drafts. A source-exact item is not
+        // evidence that its historical cost is exempt from the starting budget.
+        var root = XElement.Parse(unprepared.Document.Content);
+        root.Element("weapons")?.Remove();
+        root.Add(new XElement("weapons", weapons.Select(row => new XElement(row))));
+        var workspaceId = new CharacterWorkspaceId(Guid.NewGuid().ToString("N"));
+        var document = new WorkspaceDocument(new WorkspacePayloadEnvelope("sr5", 1,
+            "sr5/chum5-xml", root.ToString(SaveOptions.DisableFormatting)));
+        Assert.IsTrue(CharacterCreationBootstrapAuthority.TryPrepareBinding(workspaceId, document, context.Resolver,
+            out var binding, out _, out var bootstrapBlockers), string.Join(",", bootstrapBlockers));
+        document = document with { State = document.State with
+        {
+            AuxiliaryState = new WorkspaceDocumentAuxiliaryState(CharacterCreationBootstrapBinding: binding)
+        } };
+        var created = ((ICharacterCreationBootstrapAtomicCreateCapability)context.Store)
+            .CreateCharacterCreationBootstrapWorkspaceDocument(workspaceId, document);
+        Assert.IsTrue(created.Success, created.Error);
+
+        var prerequisites = new CharacterCreationPrerequisiteService(context.Store, context.Queries, context.Resolver);
+        var prerequisite = prerequisites.Load(new(workspaceId)).Value!;
+        Assert.IsNotNull(prerequisite);
+        var ranks = CharacterCreationPrerequisiteServiceTests.Assign("A", "E", "B", "C", "D");
+        var heritage = prerequisite.Authority.Options.Single(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Heritage
+            && row.Rank == "A").HeritageOptions.First(row => row.IsEnabled && row.MetavariantSourceId is null && row.MetatypeName == "Human");
+        var talent = prerequisite.Authority.Options.Single(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Talent
+            && row.Rank == "E").TalentOptions.First(row => row.IsEnabled
+                && string.Equals(row.Value, CharacterCreationMagicResonanceKinds.Mundane, StringComparison.OrdinalIgnoreCase)
+                && row.Magic is null && row.Resonance is null && row.Depth is null
+                && row.ActiveSkillGrant is null && row.SkillGroupGrant is null);
+        var foundation = prerequisites.Preview(new(prerequisite.Binding, ranks)
+        { HeritageSelectionId = heritage.SelectionId, TalentSelectionId = talent.SelectionId }).Value!;
+        Assert.IsNotNull(foundation);
+        var foundationReceipt = prerequisites.Confirm(new(foundation.Binding, ranks, foundation.PreviewDigest, ExplicitlyConfirmed: true)
+        { HeritageSelectionId = heritage.SelectionId, TalentSelectionId = talent.SelectionId });
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, foundationReceipt.Outcome, string.Join(",", foundationReceipt.Blockers));
+
+        var before = context.Store.Get(workspaceId).Value!;
+        Assert.IsTrue(context.Resolver.TryCreateContext(before.Document.Content)!
+            .TryResolveCreationLoadoutAuthority(out var importedAuthority));
+        var sameSource = importedAuthority.Options.Single(row => row.OptionId == weapon.OptionId);
+        Assert.IsTrue(sameSource.IsSelectable);
+        Assert.AreEqual(weapon.SourceId, sameSource.SourceId);
+        Assert.AreEqual(weapon.UnitCost, sameSource.UnitCost);
+        Assert.AreEqual(weapon.SourceNodeDigest, sameSource.SourceNodeDigest);
+        var original = XElement.Parse(before.Document.Content).Element("weapons")!.Elements("weapon").Single();
+        Assert.AreEqual(importedId.ToString("D"), original.Element("guid")!.Value);
+        Assert.AreEqual(sameSource.SourceId.ToString("D"), original.Element("sourceid")!.Value);
+        Assert.AreEqual(sameSource.UnitCost, decimal.Parse(original.Element("cost")!.Value, CultureInfo.InvariantCulture));
+        Assert.IsNull(before.Document.AuxiliaryState.CharacterCreationResourcesDraft);
+        Assert.IsNull(before.Document.AuxiliaryState.CharacterCreationResourcesReceipts);
+        Assert.IsNull(before.Document.AuxiliaryState.CharacterCreationLoadoutDraft);
+        Assert.IsNull(before.Document.AuxiliaryState.CharacterCreationLoadoutReceipts);
+
+        var resources = new CharacterCreationResourcesService(context.Store, context.Resolver);
+        var loaded = resources.Load(new(workspaceId));
+        Assert.AreEqual(CharacterCreationResourcesOutcomes.Available, loaded.Outcome);
+        Assert.IsNotNull(loaded.Value);
+        Assert.IsFalse(loaded.Value.CanEdit);
+        Assert.IsFalse(loaded.Value.Budget.IsExact);
+        CollectionAssert.AreEqual(new[] { CharacterCreationResourcesBlockers.PurchaseCostAuthorityRequired }, loaded.Blockers.ToArray());
+        AssertUnchanged(before, context.Store.Get(workspaceId).Value!);
+        var zeroKarma = loaded.Value.Options.Single(row => row.IsEnabled && row.KarmaInvestment == 0);
+        var preview = resources.Preview(new(loaded.Value.Binding, zeroKarma.OptionId));
+        Assert.AreEqual(CharacterCreationResourcesOutcomes.Blocked, preview.Outcome);
+        Assert.IsNotNull(preview.Value);
+        Assert.IsFalse(preview.Value.CanConfirm);
+        CollectionAssert.Contains(preview.Blockers.ToArray(), CharacterCreationResourcesBlockers.PurchaseCostAuthorityRequired);
+        AssertUnchanged(before, context.Store.Get(workspaceId).Value!);
+        var refused = resources.Confirm(new(preview.Value.Binding, zeroKarma.OptionId, preview.Value.PreviewDigest,
+            "refuse-initial-resources-beside-import", ExplicitlyConfirmed: true));
+        Assert.AreEqual(CharacterCreationResourcesOutcomes.Blocked, refused.Outcome);
+        Assert.IsNull(refused.Value);
+        CollectionAssert.Contains(refused.Blockers.ToArray(), CharacterCreationResourcesBlockers.PurchaseCostAuthorityRequired);
+
+        // No purchase/correction was admitted: preserve cash, original stock and
+        // every draft/receipt, including after a real FileWorkspaceStore reopen.
+        AssertUnchanged(before, context.Store.Get(workspaceId).Value!);
+        var cold = new FileWorkspaceStore(context.Directory).Get(workspaceId).Value!;
+        AssertUnchanged(before, cold);
+        Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState), JsonSerializer.Serialize(cold.Document.AuxiliaryState));
+        var retained = XElement.Parse(cold.Document.Content);
+        Assert.IsTrue(XNode.DeepEquals(original, retained.Element("weapons")!.Elements("weapon").Single()));
+        Assert.AreEqual(importedId.ToString("D"), retained.Element("weapons")!.Element("weapon")!.Element("guid")!.Value);
+        Assert.AreEqual(root.Element("nuyen")!.Value, retained.Element("nuyen")!.Value, "Refusal must not refund original stock or grant funding.");
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Imported_or_advanced_inventory_does_not_gain_draft_correction_authority(bool advanced)
+    {
+        using var context = ReadyContext.Create(true);
+        var manual = new CharacterCreationLoadoutService(context.Store, context.Resolver);
+        var state = manual.Prepare(context.WorkspaceId).Value!;
+        var weapon = Cheapest(state.Inputs, CharacterCreationLoadoutKinds.Weapon);
+        var purchased = Purchase(manual, state, new([new(weapon.OptionId)], []), "import-boundary-original");
+        var before = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryBuildGraph(purchased.Receipt.Draft.Lines,
+            purchased.Receipt.Draft.DraftDigest, out var weapons, out _, purchased.Receipt.Draft.Instances));
+        var root = XElement.Parse(before.Document.Content);
+        root.Element("weapons")?.Remove();
+        if (advanced) weapons[0].Add(new XElement("accessories", new XElement("accessory", new XElement("name", "Foreign attachment"))));
+        root.Add(new XElement("weapons", weapons));
+        // A hostile observation claiming an imported instance with the same source
+        // and GUID is not evidence that the draft owns it. Never write this fixture.
+        var observed = before with { Document = before.Document with { State = before.Document.State with
+        { Payload = root.ToString(SaveOptions.DisableFormatting) } } };
+        var proxy = DispatchProxy.Create<IWorkspaceStore, ReadProxy>();
+        ((ReadProxy)(object)proxy).Inner = context.Store;
+        ((ReadProxy)(object)proxy).Observation = observed;
+        var guarded = new CharacterCreationLoadoutService(proxy, context.Resolver);
+        Assert.IsNull(guarded.Prepare(context.WorkspaceId).Value);
+        var current = manual.Prepare(context.WorkspaceId).Value!;
+        var remove = new CharacterCreationLoadoutPreviewRequest(current.Inputs.Binding, current.Inputs.SnapshotDigest,
+            CharacterCreationLoadoutSelections.Empty) { Correction = current.Correction };
+        Assert.IsNull(guarded.Preview(remove).Value);
+        AssertUnchanged(before, context.Store.Get(context.WorkspaceId).Value!);
     }
 
     [TestMethod]

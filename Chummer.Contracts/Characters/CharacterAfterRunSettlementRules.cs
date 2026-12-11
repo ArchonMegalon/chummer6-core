@@ -678,7 +678,7 @@ public static class CharacterAfterRunSettlementRules
                 == plan.ContactKarmaCost
             && plan.ExpenseAmount == -plan.ContactKarmaCost
             && (plan.ContactKarmaCost == 0
-                ? plan.ExpenseId == Guid.Empty && plan.ExpenseReason.Length == 0
+                ? plan.ExpenseId == Guid.Empty && plan.ExpenseReason is { Length: 0 }
                 : plan.ExpenseId == plan.TransactionId
                     && plan.ExpenseReason is { Length: > 0 and <= MaximumTextLength })
             && IsCanonicalDigest(plan.GmReviewDigest)
@@ -712,7 +712,7 @@ public static class CharacterAfterRunSettlementRules
                 == receipt.ContactKarmaCost
             && receipt.ExpenseAmount == -receipt.ContactKarmaCost
             && (receipt.ContactKarmaCost == 0
-                ? receipt.ExpenseId == Guid.Empty && receipt.ExpenseReason.Length == 0
+                ? receipt.ExpenseId == Guid.Empty && receipt.ExpenseReason is { Length: 0 }
                 : receipt.ExpenseId == receipt.TransactionId
                     && receipt.ExpenseReason
                         is { Length: > 0 and <= MaximumTextLength })
@@ -972,8 +972,8 @@ public static class CharacterAfterRunSettlementRules
             return observed.MatchingEntryCount == 0
                 && observed.ExpenseId == Guid.Empty
                 && observed.Amount == 0
-                && observed.Reason.Length == 0
-                && observed.ExpenseType.Length == 0
+                && observed.Reason is { Length: 0 }
+                && observed.ExpenseType is { Length: 0 }
                 && !observed.Refund;
         }
         return observed.MatchingEntryCount == 1

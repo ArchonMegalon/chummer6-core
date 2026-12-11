@@ -1504,7 +1504,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
         foreach (bool unsupported in new[] { false, true })
         {
             // Streams use <tradition> rows too. Preserve each real source
-            // element so this digest test also exercises valid admission.
+            // element while retaining deliberately unsupported digest payloads.
             string element = kind switch
             {
                 "tradition" or "stream" => "tradition",
@@ -1540,13 +1540,49 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             Assert.AreEqual(kind, option.Identity.Kind);
             Assert.AreEqual(id, option.Identity.SourceId);
             Assert.AreEqual("Zoë & 東京 😀", option.Name);
-            Assert.AreEqual(bookEnabled && !unsupported, option.IsEnabled);
+            // Namespace metadata and non-power fields in this shared digest
+            // fixture are outside the supported adept-power grammar.
+            bool semanticsUnsupported = unsupported || kind == "adept-power";
+            Assert.AreEqual(bookEnabled && !semanticsUnsupported, option.IsEnabled);
             var expected = new System.Collections.Generic.List<string>();
             if (!bookEnabled) expected.Add(CharacterCreationMagicResonanceBlockers.OptionDisabled);
-            if (unsupported) expected.Add(CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
+            if (semanticsUnsupported) expected.Add(CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
             CollectionAssert.AreEquivalent(expected.ToArray(), option.Blockers.ToArray());
             CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog([row, row], kind, inputs, ["SR5"], blockers);
             CollectionAssert.Contains(blockers, CharacterCreationMagicResonanceBlockers.AuthorityUnavailable);
+
+            if (kind == "adept-power" && space.Length == 0 && !unsupported)
+            {
+                // Exercise supported power admission with both enabled and
+                // disabled books, alongside every original digest fixture.
+                string powerRaw = $"<power>\n  <id>{id}</id>\n"
+                    + "  <name>Zoë &amp; 東京 😀</name>\n  <!-- retained -->\n"
+                    + "  <source>SR5</source>\n  <page>123</page>\n"
+                    + "  <points>0.5</points><levels>False</levels>\n</power>";
+                XElement powerRow = XElement.Parse(powerRaw, LoadOptions.PreserveWhitespace);
+                string powerSerialized = powerRow.ToString(SaveOptions.DisableFormatting);
+                string powerCanonical = XElement.Parse(powerSerialized, LoadOptions.None).ToString(SaveOptions.DisableFormatting);
+                var powerBlockers = new System.Collections.Generic.List<string>();
+                var powers = CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog(
+                    [powerRow], kind, inputs, bookEnabled ? ["sr5"] : [], powerBlockers);
+                Assert.HasCount(0, powerBlockers);
+                Assert.HasCount(1, powers);
+                var power = powers[0];
+                Assert.AreEqual(kind, power.Identity.Kind);
+                Assert.AreEqual(id, power.Identity.SourceId);
+                Assert.AreEqual("Zoë & 東京 😀", power.Name);
+                Assert.AreEqual(bookEnabled, power.IsEnabled);
+                CollectionAssert.AreEquivalent(bookEnabled ? System.Array.Empty<string>()
+                    : new[] { CharacterCreationMagicResonanceBlockers.OptionDisabled }, power.Blockers.ToArray());
+                Assert.AreEqual(CharacterCreationMagicResonanceDigest.Compute(new
+                {
+                    Schema = $"chummer.sr5.standard_priority_magic_resonance_{kind}_source.v1",
+                    EffectiveInputsDigest = inputs, SourceId = id, RawNode = powerSerialized
+                }), power.SourceNodeDigest);
+                Assert.AreNotEqual(powerSerialized, powerCanonical);
+                Assert.AreEqual(powerCanonical, power.CanonicalSourceXml);
+                Assert.AreEqual(CharacterCreationMagicResonanceDigest.ComputeUtf8(powerCanonical), power.CanonicalSourceXmlDigest);
+            }
         }
     }
 
@@ -2195,6 +2231,64 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     }
 
     [TestMethod]
+    [DataRow("", true)]
+    [DataRow("<rating /><minrating />", true)]
+    [DataRow("<minrating>0</minrating>", true)]
+    [DataRow("<rating>0</rating><minrating>0</minrating>", true)]
+    [DataRow("<rating>0</rating>", true)]
+    [DataRow("<rating>1</rating>", false)]
+    [DataRow("<minrating>1</minrating>", false)]
+    [DataRow("<rating>Rating</rating>", false)]
+    [DataRow("<rating>0</rating><rating>0</rating>", false)]
+    [DataRow("<rating value=\"0\" />", false)]
+    [DataRow("<minrating><value>0</value></minrating>", false)]
+    [DataRow("<rating> 0 </rating>", false)]
+    public void Creation_unrated_gear_keeps_legacy_bounds_without_admitting_rated_or_malformed_sources(
+        string bounds, bool selectable)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteBaseContent(root, string.Empty,
+                "<buildmethod>Priority</buildmethod><buildpoints>25</buildpoints><availability>12</availability>");
+            const string sourceId = "a264a738-e447-4565-8156-82c83f3323c6";
+            string sourceXml = $"<gear><id>{sourceId}</id><name>Unrated gear</name><category>General</category>"
+                + bounds + "<avail>0</avail><cost>25</cost><source>SR5</source><page>450</page></gear>";
+            File.WriteAllText(Path.Combine(root, "data", "gear.xml"),
+                "<chummer><gears>" + sourceXml + "</gears></chummer>");
+            var context = CreateContext(root, CharacterXml())!;
+            Assert.IsNotNull(context);
+            Assert.IsTrue(context.TryResolveCreationGearAuthority(out var authority));
+            var option = authority.Options.Single();
+            Assert.AreEqual(selectable, option.IsSelectable, string.Join(',', option.Blockers));
+            Assert.AreEqual(XElement.Parse(sourceXml).ToString(SaveOptions.DisableFormatting), option.SourceNodeXml);
+            Assert.AreEqual(selectable, CharacterCreationLegacySourceProjector.IsGearSourceProjectable(option.SourceNodeXml));
+            if (!selectable)
+            {
+                CollectionAssert.Contains(option.Blockers.ToArray(), CharacterCreationGearBlockers.UnsupportedSemantics);
+                return;
+            }
+
+            Assert.IsTrue(CharacterCreationGearRules.TryProjectBasket(
+                [new(option.OptionId, 2)], authority, 100m, out var lines, out var budget, out var blockers),
+                string.Join(',', blockers));
+            Assert.AreEqual(50m, budget.BasketCost);
+            var line = lines.Single();
+            string digest = new('a', 64);
+            Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildGear(line, digest, out var saved));
+            Assert.AreEqual(sourceId, saved.Element("sourceid")!.Value);
+            Assert.AreEqual("0", saved.Element("rating")!.Value);
+            Assert.AreEqual("2", saved.Element("qty")!.Value);
+            Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildGear(line, digest, out var replay));
+            Assert.IsTrue(XNode.DeepEquals(saved, replay));
+            Assert.IsFalse(CharacterCreationLegacySourceProjector.TryBuildGear(
+                line with { SourceNodeXml = line.SourceNodeXml.Replace("<cost>25</cost>", "<cost>1</cost>") },
+                digest, out _), "Source mutation must still fail the original digest check.");
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
     public void Creation_gear_cache_reuses_immutable_xml_but_detaches_every_collection()
     {
         string root = FindCoreRoot();
@@ -2294,7 +2388,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     [TestMethod]
     [DataRow(SettingsId, 3)]
     [DataRow(CanonicalSumToTenSettingsId, 3)]
-    [DataRow(CanonicalLifeModuleSettingsId, 3)]
+    [DataRow(CanonicalLifeModuleSettingsId, 5)]
     [DataRow("fe7bb0d9-3cd9-4a75-825e-135b95a4f3ef", 5)]
     public void Metatype_catalog_cache_preserves_profiles_and_karma_base_bonuses(string profile, int options)
     {
@@ -2302,8 +2396,39 @@ public sealed class FileSystemCharacterSourceDataResolverTests
         var first = (CharacterCreationMetatypeCatalogAuthority)ReadCompletionProjection(context, "metatypes");
         Assert.HasCount(options, first.Options);
         string expected = System.Text.Json.JsonSerializer.Serialize(first);
+        (string Id, string Label)[] legacyMetatypes =
+        [
+            ("a53d885d-a4a4-443d-b6a6-b0a55b0a96c7", "Human"),
+            ("b3259991-b315-4dbe-ae3c-51f71a1116e2", "Elf"),
+            ("8ed6892f-88e6-42d0-a704-b805778ec13e", "Ork")
+        ];
+        (string Id, string Label)[] expectedMetatypes = options == 5
+            ? [.. legacyMetatypes,
+                ("08f2c9cc-f9f8-4f1a-9efb-63555af71788", "Dwarf"),
+                ("77fa1ed8-f4e6-4763-9f0b-f125318b9782", "Troll")]
+            : legacyMetatypes;
+        CollectionAssert.AreEquivalent(expectedMetatypes,
+            first.Options.Select(option => (option.OptionId, option.Label)).ToArray());
+        foreach (var option in first.Options)
+        {
+            Assert.IsTrue(option.IsEnabled);
+            Assert.HasCount(0, option.Blockers);
+            if (legacyMetatypes.Any(metatype => metatype.Id == option.OptionId))
+                Assert.IsNull(option.BaseBonuses);
+        }
         if (options == 5)
-            Assert.IsNotNull(first.Options.Single(option => option.Label == "Troll").BaseBonuses);
+        {
+            var dwarf = first.Options.Single(option => option.OptionId == "08f2c9cc-f9f8-4f1a-9efb-63555af71788").BaseBonuses;
+            var troll = first.Options.Single(option => option.OptionId == "77fa1ed8-f4e6-4763-9f0b-f125318b9782").BaseBonuses;
+            Assert.IsNotNull(dwarf);
+            Assert.IsNotNull(troll);
+            Assert.AreEqual(0, dwarf.Armor);
+            Assert.AreEqual(0, dwarf.Reach);
+            Assert.AreEqual(20, dwarf.LifestyleCostPercent);
+            Assert.AreEqual(1, troll.Armor);
+            Assert.AreEqual(1, troll.Reach);
+            Assert.AreEqual(100, troll.LifestyleCostPercent);
+        }
         Assert.IsTrue(PoisonCompletionProjection(first));
         var second = (CharacterCreationMetatypeCatalogAuthority)ReadCompletionProjection(context, "metatypes");
         Assert.AreEqual(expected, System.Text.Json.JsonSerializer.Serialize(second));
@@ -3842,6 +3967,54 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     }
 
     [TestMethod]
+    [DataRow("rewrite")]
+    [DataRow("delete")]
+    public void Newly_observed_quality_read_drift_poisoning_survives_restore(string mutation)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteBaseContent(root, string.Empty);
+            WriteQualityCatalog(root, QualityRow("<source>SR5</source><page>123</page>"));
+            string path = Path.GetFullPath(Path.Combine(root, "data", "qualities.xml"));
+            byte[] original = File.ReadAllBytes(path);
+            bool armed = false;
+            bool triggered = false;
+            var resolver = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(root, root, null), observed =>
+                {
+                    if (!armed || triggered || observed != path) return;
+                    triggered = true;
+                    if (mutation == "delete") File.Delete(path);
+                    else File.AppendAllText(path, "\n<!-- changed during first read -->");
+                }, useStrongChangeIdentity: false);
+            using var operation = resolver.CreateOperationScope();
+            var context = operation.TryCreateContext(CharacterXml());
+            Assert.IsNotNull(context);
+            armed = true;
+
+            Assert.IsFalse(context.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out _));
+            Assert.IsTrue(triggered, "The quality catalog must be first read after context admission.");
+            Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics!.SourceDriftDetected,
+                "A failed first read must poison the snapshot before that file enters its cache.");
+
+            File.WriteAllBytes(path, original);
+            Assert.IsNull(operation.TryCreateContext(CharacterXml()),
+                "Restoring an uncached file must not revive the same operation.");
+            Assert.IsFalse(context.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out _));
+
+            using var freshOperation = resolver.CreateOperationScope();
+            var fresh = freshOperation.TryCreateContext(CharacterXml());
+            Assert.IsNotNull(fresh);
+            Assert.IsTrue(fresh.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out var recovered));
+            Assert.IsTrue(recovered.SourceCitationResolved);
+            Assert.AreEqual("SR5", recovered.SourceBook);
+            Assert.AreEqual(123, recovered.SourcePage);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
     public void Quality_level_source_accepts_one_row_per_ordered_global_merge_layer()
     {
         string root = CreateTempDirectory();
@@ -4007,64 +4180,6 @@ public sealed class FileSystemCharacterSourceDataResolverTests
         {
             DeleteTempDirectory(root);
         }
-    }
-
-    [TestMethod]
-    [DataRow("rewrite")]
-    [DataRow("delete")]
-    public void Newly_observed_quality_read_drift_poisoning_survives_restore(string mutation)
-    {
-        string root = CreateTempDirectory();
-        try
-        {
-            WriteBaseContent(root, string.Empty);
-            WriteQualityCatalog(root, QualityRow("<source>SR5</source><page>123</page>"));
-            string path = Path.GetFullPath(Path.Combine(root, "data", "qualities.xml"));
-            byte[] original = File.ReadAllBytes(path);
-            bool armed = false;
-            bool triggered = false;
-            var resolver = new FileSystemCharacterSourceDataResolver(
-                new FileSystemContentOverlayCatalogService(root, root, null), observed =>
-                {
-                    if (!armed || triggered || observed != path) return;
-                    triggered = true;
-                    if (mutation == "delete") File.Delete(path);
-                    else File.AppendAllText(path, "\n<!-- changed during first read -->");
-                }, useStrongChangeIdentity: false);
-            using var operation = resolver.CreateOperationScope();
-            var context = operation.TryCreateContext(CharacterXml());
-            Assert.IsNotNull(context);
-            armed = true;
-
-            bool initialResolutionSucceeded = false;
-            try
-            {
-                initialResolutionSucceeded = context.TryResolveQualityLevelSource(
-                    QualityLevelId, "Grounded Quality", out _);
-            }
-            catch (IOException)
-            {
-                // An uncached read can surface I/O failure before returning a result.
-            }
-            Assert.IsFalse(initialResolutionSucceeded);
-            Assert.IsTrue(triggered, "The quality catalog must be first read after context admission.");
-            Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics!.SourceDriftDetected,
-                "A failed first read must poison the snapshot before that file enters its cache.");
-
-            File.WriteAllBytes(path, original);
-            Assert.IsNull(operation.TryCreateContext(CharacterXml()),
-                "Restoring an uncached file must not revive the same operation.");
-            Assert.IsFalse(context.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out _));
-
-            using var freshOperation = resolver.CreateOperationScope();
-            var fresh = freshOperation.TryCreateContext(CharacterXml());
-            Assert.IsNotNull(fresh);
-            Assert.IsTrue(fresh.TryResolveQualityLevelSource(QualityLevelId, "Grounded Quality", out var recovered));
-            Assert.IsTrue(recovered.SourceCitationResolved);
-            Assert.AreEqual("SR5", recovered.SourceBook);
-            Assert.AreEqual(123, recovered.SourcePage);
-        }
-        finally { DeleteTempDirectory(root); }
     }
 
     [TestMethod]
@@ -6228,8 +6343,8 @@ public sealed class FileSystemCharacterSourceDataResolverTests
                 int validations = resolver.LastSourceInputSnapshotDiagnostics.ValidationReadCount;
                 Assert.IsTrue(context.TryResolveCreationPrerequisiteAuthority(out var detached));
                 Assert.AreEqual(expected, System.Text.Json.JsonSerializer.Serialize(detached));
-                Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics.ValidationReadCount > validations,
-                    "Explicit projection reuse checks must not be bypassed by the ambient operation.");
+                Assert.AreEqual(validations, resolver.LastSourceInputSnapshotDiagnostics.ValidationReadCount,
+                    "Cached projection reads use the admitted operation's entry/exit fences without rescanning.");
                 before = resolver.LastSourceInputSnapshotDiagnostics;
             }
             var exited = resolver.LastSourceInputSnapshotDiagnostics!;
@@ -6240,6 +6355,11 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             Assert.IsTrue(context.TryResolveMaxNuyenDecimals(out _));
             Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics!.ValidationReadCount > exited.ValidationReadCount,
                 "Disposal restores ordinary per-method validation.");
+            int outsideValidations = resolver.LastSourceInputSnapshotDiagnostics.ValidationReadCount;
+            Assert.IsTrue(context.TryResolveCreationPrerequisiteAuthority(out var outside));
+            Assert.AreEqual(expected, System.Text.Json.JsonSerializer.Serialize(outside));
+            Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics.ValidationReadCount > outsideValidations,
+                "Cached projection reuse outside the operation still validates live bytes.");
         }
         finally { DeleteTempDirectory(root); }
     }

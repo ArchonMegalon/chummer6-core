@@ -31,7 +31,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var first = PrepareDraft550(context, store, owners);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
-        var export = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        var export = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         byte[] original = export.ExportPrivateBytes(), record = File.ReadAllBytes(Record418(context));
         var parts = ReadWire654(original);
         if (damage == "missing-source") parts.Archives.Clear();
@@ -67,13 +67,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         };
         if (damage == "old-format")
             Assert.ThrowsExactly<WorkspacePrivateRuleSourceClosureLegacyFormatException>(() => WorkspacePrivateRuleSourceClosure.Import(
-                bytes, expected, 4 * 1024 * 1024, context.Queries));
+                bytes, expected, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries));
         else
             Assert.ThrowsExactly<InvalidOperationException>(() => WorkspacePrivateRuleSourceClosure.Import(
-                bytes, expected, 4 * 1024 * 1024, context.Queries));
+                bytes, expected, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries));
         CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
         Assert.AreEqual(export.Binding, WorkspacePrivateRuleSourceClosure.Import(
-            original, export.Binding, 4 * 1024 * 1024, context.Queries).Binding);
+            original, export.Binding, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries).Binding);
         Assert.IsTrue(store.Get(context.WorkspaceId).Success);
     }
 
@@ -86,7 +86,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var first = PrepareDraft550(context, store, owners);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
-        var closure = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        var closure = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         byte[] bytes = closure.ExportPrivateBytes(), record = File.ReadAllBytes(Record418(context));
         Assert.ThrowsExactly<InvalidOperationException>(() => WorkspacePrivateRuleSourceClosure.Import(bytes,
             closure.Binding with { ContentRevision = closure.Binding.ContentRevision + 1 }, bytes.Length, context.Queries));
@@ -123,7 +123,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
         // Cold observation custody is still recoverable; no current source is substituted.
         Assert.AreEqual(closure.Binding, WorkspacePrivateRuleSourceClosure.Import(
-            closure.ExportPrivateBytes(), closure.Binding, 4 * 1024 * 1024, context.Queries).Binding);
+            closure.ExportPrivateBytes(), closure.Binding, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries).Binding);
     }
 
     [TestMethod]
@@ -137,9 +137,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         owners.Set(new OwnerScope("  " + owners.Capture().Owner.NormalizedValue.ToUpperInvariant() + "  "));
-        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), id, 4 * 1024 * 1024);
+        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), id, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         var imported = WorkspacePrivateRuleSourceClosure.Import(exported.ExportPrivateBytes(), exported.Binding,
-            4 * 1024 * 1024, context.Queries);
+            WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Queries);
         string observedOwner = imported.EvaluateCompletionInputs(owners, owners.Capture(), context.Resolver,
             context.Queries, LifeModules654(), CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
             (fresh, sources, binding) =>

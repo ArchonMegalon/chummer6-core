@@ -307,6 +307,148 @@ public sealed class CharacterCareerQualityGraphTests
             plan.TransactionId, out _, out _));
     }
 
+    [TestMethod]
+    [DataRow("EDG", 1, false)]
+    [DataRow("BOD", 2, false)]
+    [DataRow("REA", -1, false)]
+    [DataRow("EDG", 1, true)]
+    [DataRow("BOD", 2, true)]
+    [DataRow("REA", -1, true)]
+    [DataRow("AGI", 0, true)]
+    [DataRow("CHA", 100, true)]
+    [DataRow("INT", -100, false)]
+    public void Career_quality_literal_attribute_is_owned_paid_and_native_serialized(string attribute, int value, bool affectBase)
+    {
+        var source = LiteralAttributeSource($"<name>{attribute}</name><val>{value}</val>" + (affectBase ? "<affectbase/>" : ""));
+        Assert.IsFalse(CharacterCreationLegacySourceProjector.IsQualitySourceProjectable(source.RawSourceXml, null),
+            "This Career support must not expand Creation's selectable-quality surface.");
+        var graph = Project(Empty, source, InstanceId);
+        var (quote, plan) = Plan(graph);
+        Assert.AreEqual(8, quote.RuleKarmaCost);
+        Assert.IsTrue(CharacterCareerQualityGraph.TryApply(Empty, graph, quote, plan, out var payload));
+        var saved = XElement.Parse(payload!);
+        Assert.AreEqual("92", saved.Element("karma")!.Value);
+        var effect = saved.Element("improvements")!.Elements().Single();
+        Assert.AreEqual("Attribute", effect.Element("improvementttype")!.Value);
+        Assert.AreEqual(attribute + (affectBase ? "Base" : ""), effect.Element("improvedname")!.Value);
+        Assert.AreEqual(InstanceId.ToString("D"), effect.Element("sourcename")!.Value);
+        Assert.AreEqual("Quality", effect.Element("improvementsource")!.Value);
+        Assert.AreEqual(value.ToString(CultureInfo.InvariantCulture), effect.Element("aug")!.Value);
+        foreach (string field in new[] { "val", "min", "max", "augmax" })
+            Assert.AreEqual("0", effect.Element(field)!.Value, field);
+        Assert.AreEqual("1", effect.Element("rating")!.Value);
+        Assert.AreEqual("1", effect.Element("enabled")!.Value);
+        var removed = XElement.Parse(Apply(payload!, source, InstanceId, CharacterCareerQualityOperation.RemoveLevel));
+        Assert.IsFalse(removed.Element("qualities")!.HasElements);
+        Assert.IsFalse(removed.Element("improvements")!.HasElements);
+        effect.Element("aug")!.Value = "99";
+        Assert.IsFalse(CharacterCareerQualityGraph.TryProject(saved.ToString(), source, new(InstanceId, source.SourceId),
+            CharacterCareerQualityOperation.RemoveLevel, null, out _), "A changed saved effect cannot become source authority.");
+    }
+
+    [TestMethod]
+    [DataRow("<name>MAG</name><val>1</val>")]
+    [DataRow("<name>EDG</name><val>Rating</val>")]
+    [DataRow("<name>EDG</name><val>1.5</val>")]
+    [DataRow("<name>EDG</name><val>101</val>")]
+    [DataRow("<name>EDG</name><val>-101</val>")]
+    [DataRow("<name>EDG</name><val>1</val><min>1</min>")]
+    [DataRow("<name>EDG</name><val>1</val><max>1</max>")]
+    [DataRow("<name>EDG</name><val>1</val><aug>1</aug>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase/><affectbase/>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase>False</affectbase>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase>True</affectbase>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase enabled='1'/>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase><value/></affectbase>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase xmlns='urn:unknown'/>")]
+    [DataRow("<name>EDG</name><val>1</val><extra/>")]
+    [DataRow("<name>EDG</name><val>1</val><affectbase/><extra/>")]
+    [DataRow("<name>EDG</name><val>Rating</val><affectbase/>")]
+    [DataRow("<name>EDG</name><val>1+1</val><affectbase/>")]
+    [DataRow("<name>EDG</name><val>1.5</val><affectbase/>")]
+    [DataRow("<name>EDGBase</name><val>1</val>")]
+    [DataRow("<name>EDG</name><val>1</val><val>2</val>")]
+    [DataRow("<name>EDG</name><name>BOD</name><val>1</val>")]
+    [DataRow("<name>EDG</name>")]
+    [DataRow("<name precedence='0'>EDG</name><val>1</val>")]
+    [DataRow("<name xmlns='urn:unknown'>EDG</name><val>1</val>")]
+    [DataRow("<name>EDG</name><val><value>1</value></val>")]
+    [DataRow("unexpected<name>EDG</name><val>1</val>")]
+    public void Career_quality_literal_attribute_refuses_unconsumed_semantics(string children)
+    {
+        var source = LiteralAttributeSource(children);
+        Assert.IsFalse(CharacterCareerQualityGraph.TryProject(Empty, source, new(InstanceId, source.SourceId),
+            CharacterCareerQualityOperation.AcquireLevel, null, out _));
+    }
+
+    [TestMethod]
+    [DataRow("specificattribute precedence='0'")]
+    [DataRow("specificattribute xmlns='urn:unknown'")]
+    [DataRow("selectattribute")]
+    public void Career_quality_literal_attribute_refuses_effect_metadata_and_selectors(string opening)
+    {
+        var source = LiteralAttributeSource("<name>EDG</name><val>1</val>");
+        string name = opening.Split(' ')[0];
+        source = source with { RawSourceXml = source.RawSourceXml
+            .Replace("<specificattribute>", "<" + opening + ">", StringComparison.Ordinal)
+            .Replace("</specificattribute>", "</" + name + ">", StringComparison.Ordinal) };
+        Assert.IsFalse(CharacterCareerQualityGraph.TryProject(Empty, source, new(InstanceId, source.SourceId),
+            CharacterCareerQualityOperation.AcquireLevel, null, out _));
+    }
+
+    [TestMethod]
+    [DataRow(false, 0, 2)]
+    [DataRow(true, 0, 3)]
+    [DataRow(true, 5, 7)]
+    public void Career_quality_edge_bonus_keeps_the_native_augmentation_and_natural_clamps(bool affectBase, int allocated, int expected)
+    {
+        var source = LiteralAttributeSource("<name>EDG</name><val>1</val>" + (affectBase ? "<affectbase/>" : ""));
+        var saved = XElement.Parse(Apply(Empty, source, InstanceId));
+        var effect = saved.Element("improvements")!.Elements().Single();
+        decimal augmented = (decimal)effect.Element("aug")! * (int)effect.Element("rating")!;
+        // Human's stock EDG bounds are 2/7/7. This uses the shared native math,
+        // including the natural maximum for affectbase; it never widens the limit.
+        var value = CharacterCreationEssenceRules1222.Native(new("EDG", true, 2, 7, 7, allocated, 0, false,
+            ValueModifier: affectBase ? (int)augmented : 0, AugmentedModifier: affectBase ? 0 : augmented));
+        Assert.AreEqual(expected, value.Current);
+        Assert.AreEqual(7, value.Maximum);
+        Assert.AreEqual(7, value.AugmentedMaximum);
+    }
+
+    [TestMethod]
+    public void Career_quality_plain_body_bonus_uses_the_available_native_augmentation()
+    {
+        var source = LiteralAttributeSource("<name>BOD</name><val>1</val>");
+        var saved = XElement.Parse(Apply(Empty, source, InstanceId));
+        var effect = saved.Element("improvements")!.Elements().Single();
+        Assert.AreEqual("BOD", effect.Element("improvedname")!.Value);
+        var value = CharacterCreationEssenceRules1222.Native(new("BOD", true, 1, 6, 10, 0, 0, false,
+            AugmentedModifier: (decimal)effect.Element("aug")! * (int)effect.Element("rating")!));
+        Assert.AreEqual(1, value.Value);
+        Assert.AreEqual(2, value.Current);
+    }
+
+    [TestMethod]
+    public void Career_quality_existing_scalar_improvement_serialization_is_unchanged()
+    {
+        var saved = XElement.Parse(Apply(Empty, Source(), InstanceId));
+        string actual = saved.Element("improvements")!.Elements().Single().ToString(SaveOptions.DisableFormatting);
+        string expected = "<improvement><target></target><improvedname></improvedname><sourcename>" + InstanceId.ToString("D")
+            + "</sourcename><min>0</min><max>0</max><aug>0</aug><augmax>0</augmax><val>0</val><rating>1</rating>"
+            + "<exclude></exclude><condition></condition><improvementttype>Ambidextrous</improvementttype>"
+            + "<improvementsource>Quality</improvementsource><custom>False</custom><customname></customname>"
+            + "<customid></customid><customgroup></customgroup><addtorating>0</addtorating><enabled>1</enabled>"
+            + "<order>0</order><notes></notes><notesColor>#000000</notesColor></improvement>";
+        Assert.AreEqual(expected, actual);
+    }
+
+    private static CharacterCareerQualitySource LiteralAttributeSource(string children)
+    {
+        var source = Source();
+        return source with { RawSourceXml = source.RawSourceXml.Replace("<ambidextrous/>",
+            "<specificattribute>" + children + "</specificattribute>", StringComparison.Ordinal) };
+    }
+
     private static CharacterCareerQualitySource Source(bool negative = false, bool firstLevel = false, Guid? otherSource = null)
     {
         Guid id = otherSource ?? SourceId;

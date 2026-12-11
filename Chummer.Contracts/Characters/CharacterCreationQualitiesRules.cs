@@ -80,6 +80,8 @@ public sealed record CharacterCreationQualityCatalogOption(
     // historical fixed-limit options and their digests remain byte-compatible.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResolvedArmCount { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationOwnedQualityPrerequisite? OwnedPrerequisite { get; init; }
     // Explicit source grammar, bound by the option/selection digest; never ambient authority.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceExecutionSchema { get; init; }
@@ -208,6 +210,8 @@ public sealed record CharacterCreationQualitySelection(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? ResolvedArmCount { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationOwnedQualityPrerequisite? OwnedPrerequisite { get; init; }
     // Explicit source grammar, bound by the option/selection digest; never ambient authority.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SourceExecutionSchema { get; init; }
@@ -275,7 +279,12 @@ public sealed record CharacterCreationQualitiesState(
     CharacterCreationQualitiesPreview Preview,
     IReadOnlyList<string> Blockers,
     bool CanEdit,
-    string SnapshotDigest);
+    string SnapshotDigest)
+{
+    /// <summary>Read-only edit admission; saved draft validation and finalization remain available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAugmentationContextLocked { get; init; }
+}
 
 /// <summary>
 /// A confirmed plan persists creation-draft state only. It must not write the canonical
@@ -674,7 +683,28 @@ public static class CharacterCreationQualitiesRules
                 blockers.Add(CharacterCreationQualitiesBlockers.EligibilityUnresolved);
                 continue;
             }
+            if (!CharacterCreationForbiddenQualities.CanProject(option.SourceNodeXml, option.OwnedPrerequisite))
+            {
+                blockers.Add(CharacterCreationOwnedQualityPrerequisites.Unresolved);
+                continue;
+            }
             selected.Add(Project(option));
+        }
+
+        // Evaluate the complete selection plus Core-bound grants, in both
+        // directions. Never validate only the last added option or its UI label.
+        var identities = selected.Select(item => (item.SourceId, item.Name))
+            .Concat(grants.Select(item => (item.SourceId, item.Name))).ToArray();
+        foreach (var item in selected)
+            if (!CharacterCreationForbiddenQualities.Allows(item.SourceNodeXml, identities))
+                blockers.Add(CharacterCreationOwnedQualityPrerequisites.Unresolved);
+        foreach (var grant in grants)
+        {
+            var sources = catalog.Values.Where(option => option.SourceId == grant.SourceId)
+                .Select(option => option.SourceNodeXml).Distinct(StringComparer.Ordinal).ToArray();
+            if (sources.Length == 1 && CharacterCreationForbiddenQualities.IsSupported(sources[0])
+                && !CharacterCreationForbiddenQualities.Allows(sources[0], identities))
+                blockers.Add(CharacterCreationOwnedQualityPrerequisites.Unresolved);
         }
 
         foreach (IGrouping<string, CharacterCreationQualitySelection> group in selected.GroupBy(
@@ -971,6 +1001,8 @@ public static class CharacterCreationQualitiesRules
         if (binding.AttributesDraftRevision <= 0
             || !CharacterCreationQualitiesDigest.IsCanonical(binding.AttributesDraftDigest))
             blockers.Add(CharacterCreationQualitiesBlockers.AttributesDraftRequired);
+        if (authority.Options.Any(option => !CharacterCreationOwnedQualityPrerequisites.MatchesBinding(option.OwnedPrerequisite, binding)))
+            blockers.Add(CharacterCreationOwnedQualityPrerequisites.Unresolved);
         if (!IsValidAuthority(authority)
             || !CharacterCreationQualitiesDigest.EqualsFixedTime(binding.AuthorityDigest, authority.AuthorityDigest)
             || !CharacterCreationQualitiesDigest.EqualsFixedTime(binding.RuntimeDigest, authority.RuntimeDigest))
@@ -1015,6 +1047,7 @@ public static class CharacterCreationQualitiesRules
            && option.Rating > 0
            && (option.ResolvedArmCount is null or (>= 2 and <= 101))
            && (option.SourceExecutionSchema is null or CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
+           && (option.OwnedPrerequisite is null || CharacterCreationForbiddenQualities.CanProject(option.SourceNodeXml, option.OwnedPrerequisite))
            && option.MaximumSelections > 0
            && option.SourceAnchorIds.All(static item => !string.IsNullOrWhiteSpace(item))
            && option.SourceAnchorIds.Distinct(StringComparer.Ordinal).Count()
@@ -1071,6 +1104,7 @@ public static class CharacterCreationQualitiesRules
         option.OptionDigest)
     {
         ResolvedArmCount = option.ResolvedArmCount,
+        OwnedPrerequisite = option.OwnedPrerequisite,
         SourceExecutionSchema = option.SourceExecutionSchema
     };
 
@@ -1265,6 +1299,8 @@ internal static class CharacterCreationQualitiesDigest
         writer.WriteString(nameof(option.Name), option.Name);
         writer.WriteString(nameof(option.OptionDigest), digest);
         writer.WriteString(nameof(option.OptionId), option.OptionId);
+        if (option.OwnedPrerequisite is not null)
+            WriteProperty(writer, nameof(option.OwnedPrerequisite), option.OwnedPrerequisite);
         writer.WriteNumber(nameof(option.Rating), option.Rating);
         if (option.ResolvedArmCount is int arms)
             writer.WriteNumber(nameof(option.ResolvedArmCount), arms);

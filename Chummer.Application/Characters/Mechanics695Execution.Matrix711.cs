@@ -15,7 +15,7 @@ internal sealed partial class Mechanics695Execution
     // existing rating-expression consumer and the saved target parser. Unsupported
     // expression grammars and other matrix-owner kinds remain rejected.
     internal static bool TryMatrix711(XElement graph, IReadOnlyDictionary<string, int> attributes,
-        bool overclocker, out MatrixDevice711[] devices)
+        bool overclocker, out MatrixDevice711[] devices, Guid? observedAiHome10877 = null)
     {
         devices = [];
         try
@@ -48,8 +48,15 @@ internal sealed partial class Mechanics695Execution
                     if (node.Element(bonus) is { } container
                         && (container.HasAttributes || container.HasElements || !string.IsNullOrWhiteSpace(container.Value)))
                         throw new InvalidDataException();
-                if (node.Element("matrixcmfilled") is not null && Integer(node, "matrixcmfilled") != 0)
-                    throw new InvalidDataException();
+                if (node.Element("matrixcmfilled") is not null)
+                {
+                    int filled = Integer(node, "matrixcmfilled");
+                    // Read-only AI Home projection opts in for this exact owner.
+                    // Ordinary Matrix actions retain their original damage gate.
+                    if (filled < 0 || filled > 1000000 || filled != 0
+                        && (parent.Count != 0 || observedAiHome10877 != id))
+                        throw new InvalidDataException();
+                }
                 var path = parent.Append(id).ToArray();
                 if (!CharacterGearOverclockerRules.IsValidIdentity(new(path))) throw new InvalidDataException();
                 var childNodes = Rows(node, "children", "gear");

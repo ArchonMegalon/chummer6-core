@@ -70,6 +70,13 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             return Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Invalid,
                 CharacterCreationSkillsBlockers.IdempotencyKeyInvalid);
 
+        // Freeze the actual submitted choices before any grant normalization or
+        // command hashing. No normalized projection or caller origin flag is used.
+        request = request with
+        {
+            Allocations = (request.Allocations ?? []).ToArray(),
+            GroupAllocations = (request.GroupAllocations ?? []).ToArray()
+        };
         WorkspaceStoreReadResult initial = _store.Get(request.Binding.WorkspaceId);
         if (!initial.Success || initial.Value is not { } currentWorkspace)
             return Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Missing,
@@ -86,8 +93,11 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             });
         bool historyValid = CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(
             currentWorkspace, out var history, out long historyRevision);
+        if (!historyValid)
+            return Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Invalid,
+                CharacterCreationSkillsBlockers.ReceiptLedgerInvalid);
         IReadOnlyList<CharacterCreationSkillsReceipt>? ledger = history.CharacterCreationSkillsReceipts;
-        if (!historyValid || !CharacterCreationSkillsDraftIntegrity.IsValidReceiptLedger(
+        if (!CharacterCreationSkillsDraftIntegrity.IsValidReceiptLedger(
                 ledger,
                 currentWorkspace.Id,
                 historyRevision))
@@ -96,11 +106,16 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
         CharacterCreationSkillsReceipt? replay = ledger?.SingleOrDefault(receipt =>
             CharacterCreationSkillsDigest.EqualsFixedTime(receipt.IdempotencyKeyDigest, keyDigest));
         if (replay is not null)
+        {
+            if (!IsValidChoiceReplayHistory(currentWorkspace, history, historyRevision))
+                return Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Invalid,
+                    CharacterCreationSkillsBlockers.ReceiptLedgerInvalid);
             return currentWorkspace.CanReplayReceipt(replay.ContentRevision)
                 && CharacterCreationSkillsDigest.EqualsFixedTime(replay.CommandDigest, commandDigest)
                 ? new(CharacterCreationFoundationOutcomes.Success, replay, [])
                 : Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Conflict,
                     CharacterCreationSkillsBlockers.IdempotencyConflict);
+        }
 
         PreviewEvaluation evaluation = Evaluate(new CharacterCreationSkillsPreviewRequest(
             request.Binding,
@@ -124,6 +139,7 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
 
         draft = draft with
         {
+            ChoiceOrigins = reReview is null ? evaluation.Draft.ChoiceOrigins : null,
             LastIdempotencyKeyDigest = keyDigest,
             LastPreviewDigest = expectedPreviewDigest,
             LastCommandDigest = commandDigest,
@@ -160,7 +176,13 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             CharacterDocumentChanged: false,
             ReceiptDigest: string.Empty)
         {
-            AttributesSnapshot = evaluation.AttributesSnapshot
+            AttributesSnapshot = evaluation.AttributesSnapshot,
+            ChoiceCommand = reReview is null && draft.ChoiceOrigins is { } origins
+                ? new(request.Binding,
+                    (request.Allocations ?? []).OrderBy(row => row.Kind, StringComparer.Ordinal)
+                        .ThenBy(row => row.SourceSkillId, StringComparer.Ordinal).ToArray(),
+                    (request.GroupAllocations ?? []).OrderBy(row => row.GroupId, StringComparer.Ordinal).ToArray(),
+                    origins, CurrentCompositeDigest(workspace, request.Binding.ContentRevision)) : null
         };
         receipt = receipt with { ReceiptDigest = CharacterCreationSkillsDigest.ComputeReceipt(receipt) };
         CharacterCreationSkillsReceipt[] replacementLedger = [.. ledger ?? [], receipt];
@@ -197,6 +219,11 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
                     CharacterCreationSkillsReceipt? racedReplay = racedLedger?.SingleOrDefault(candidate =>
                         CharacterCreationSkillsDigest.EqualsFixedTime(candidate.IdempotencyKeyDigest, keyDigest));
                     if (racedReplay is not null)
+                    {
+                        if (!IsValidChoiceReplayHistory(racedWorkspace,
+                                racedWorkspace.Document.AuxiliaryState, racedWorkspace.ContentRevision))
+                            return Blocked<CharacterCreationSkillsReceipt>(CharacterCreationFoundationOutcomes.Invalid,
+                                CharacterCreationSkillsBlockers.ReceiptLedgerInvalid);
                         return racedWorkspace.CanReplayReceipt(racedReplay.ContentRevision)
                             && CharacterCreationSkillsDigest.EqualsFixedTime(
                                 racedReplay.CommandDigest,
@@ -205,6 +232,7 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
                             : Blocked<CharacterCreationSkillsReceipt>(
                                 CharacterCreationFoundationOutcomes.Conflict,
                                 CharacterCreationSkillsBlockers.IdempotencyConflict);
+                    }
                 }
             }
             return Blocked<CharacterCreationSkillsReceipt>(
@@ -275,6 +303,16 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
         CharacterCreationSkillsPreviewRequest request, List<string> blockers,
         CharacterCreationSkillsDraft? persistedDraft = null)
     {
+        if (state.IsAugmentationContextLocked)
+            return (Blocked<CharacterCreationSkillsPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked), null);
+        // Keep the pre-normalization command separate from the evaluated display
+        // rows throughout preview, draft construction and confirmation.
+        request = request with
+        {
+            Allocations = (request.Allocations ?? []).ToArray(),
+            GroupAllocations = (request.GroupAllocations ?? []).ToArray()
+        };
         if (state.CompositeInputs is not null)
             return EvaluateCompositeSkills(state, request, blockers, persistedDraft);
         SkillEvaluation projected = EvaluateAllocations(
@@ -288,7 +326,7 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             request.GroupAllocations,
             blockers);
         CharacterCreationSkillsDraft? draft = blockers.Count == 0
-            ? BuildDraft(state, projected, persistedDraft)
+            ? BuildDraft(state, projected, persistedDraft, request)
             : null;
         if (draft is not null && state.PendingDraft is { } current)
         {
@@ -311,7 +349,11 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             normalized,
             RequiresExplicitConfirmation: true,
             CanConfirm: normalized.Length == 0 && draft is not null,
-            PreviewDigest: string.Empty);
+            PreviewDigest: string.Empty)
+        {
+            ChoiceOriginsDigest = draft?.ChoiceOrigins is { } origins
+                ? CharacterCreationSkillsDigest.Compute(origins) : null
+        };
         preview = preview with
         {
             PreviewDigest = CharacterCreationSkillsDigest.Compute(preview with { PreviewDigest = string.Empty })
@@ -457,6 +499,8 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             authority.AuthorityDigest,
             authority.RuntimeDigest,
             contributionDigest);
+        if (!TryReadChoiceOrigins(workspace, prerequisite, authority, out var admittedOrigins))
+            blockers.Add(CharacterCreationSkillsBlockers.DraftInvalid);
         string[] normalized = Normalize(blockers.Concat(authority.Blockers));
         var state = new CharacterCreationSkillsState(
             CharacterCreationSkillsSchemas.SnapshotV1,
@@ -477,6 +521,8 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             CanEdit: prerequisite is not null && attributes is not null && normalized.Length == 0,
             SnapshotDigest: string.Empty)
         {
+            IsAugmentationContextLocked = CharacterCreationAugmentationContextLock.IsLocked(workspace),
+            AdmittedChoiceOrigins = admittedOrigins,
             SelectedActiveSkillPoints = activeTotal,
             SelectedSkillGroupPoints = groupTotal,
             MovementCapability = movementCapability
@@ -486,6 +532,34 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             SnapshotDigest = CharacterCreationSkillsDigest.Compute(state with { SnapshotDigest = string.Empty })
         };
         return new(CharacterCreationFoundationOutcomes.Success, state, normalized);
+    }
+
+    // Pure current-environment bridge. Inputs are actual persisted choices and current
+    // source authority; this path creates no completion request, draft, or receipt.
+    internal static (IReadOnlyList<CharacterCreationSkillProjection> Skills,
+        IReadOnlyList<CharacterCreationSkillGroupProjection> Groups,
+        CharacterCreationBudgetState ActiveBudget, CharacterCreationBudgetState GroupBudget,
+        CharacterCreationBudgetState KnowledgeBudget, int KnowledgeOverflow,
+        IReadOnlyList<string> Blockers) EvaluateCurrentAllocations1949(
+        CharacterCreationSkillsAuthority authority, CharacterCreationPrerequisiteDraft prerequisite,
+        CharacterCreationAttributesDraft attributes, int activePoints, int groupPoints,
+        IReadOnlyList<CharacterCreationSkillAllocation> allocations,
+        IReadOnlyList<CharacterCreationSkillGroupAllocation> groups,
+        IReadOnlyList<CharacterCreationKnowledgeCategoryEffect>? knowledgeEffects = null)
+    {
+        var blockers = new List<string>();
+        if (!CharacterCreationSkillsDraftIntegrity.IsValidAuthority(authority)
+            || prerequisite.DraftDigest != CharacterCreationPrerequisiteDraftIntegrity.ComputeDigest(prerequisite)
+            || attributes.DraftDigest != CharacterCreationAttributesDraftIntegrity.ComputeDigest(attributes)
+            || attributes.PrerequisiteDraftDigest != prerequisite.DraftDigest
+            || prerequisite.BuildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen)
+            || prerequisite.PriorityTable != "Standard")
+            blockers.Add(CharacterCreationSkillsBlockers.AuthorityUnavailable);
+        var evaluated = EvaluateAllocations(authority, prerequisite, activePoints, groupPoints,
+            attributes.Attributes, ResolveMovementCapability(prerequisite.HeritageSelection?.Movement),
+            allocations, groups, blockers, knowledgeEffects: knowledgeEffects);
+        return (evaluated.Skills, evaluated.Groups, evaluated.ActiveBudget, evaluated.GroupBudget,
+            evaluated.KnowledgeBudget, evaluated.KnowledgeOverflow, Normalize(blockers));
     }
 
     private static SkillEvaluation EvaluateAllocations(
@@ -649,7 +723,10 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
                     || allocation.SpecializationOptionId is not null)
                     local.Add(CharacterCreationSkillsBlockers.NativeLanguageInvalid);
             }
-            else if (allocation.Rating is not int rating || rating < 1 || personalBase < 0 || rating > max)
+            // A submitted zero is an explicit untrained choice. It cannot erase
+            // a grant/group/Karma floor or carry a specialization.
+            else if (allocation.Rating is not int rating || rating < 0 || personalBase < 0 || rating > max
+                || rating == 0 && allocation.SpecializationOptionId is not null)
                 local.Add(CharacterCreationSkillsBlockers.RatingInvalid);
             else completeTrace?.Checked(allocation.Kind == CharacterCreationSkillKinds.Active
                     ? CharacterCreationEffectivePolicyContext.ActiveLimit : CharacterCreationEffectivePolicyContext.KnowledgeLimit,
@@ -670,9 +747,10 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
                     && (personalBase > 0 || grantedRating > 0 || karmaLevels > 0 || specialization is not null)
                 || !authority.UsePointsOnBrokenGroups && personalBase > 0))
                 local.Add(CharacterCreationSkillsBlockers.GroupBroken);
-            if (specialization is not null && karmaSpecializations?.Contains(key) != true
-                && (groupRating > 0 && authority.SpecializationsBreakSkillGroups
-                    || karmaLevels > 0 && personalBase + grantedRating == 0 && !allowPointBuySpecializationsOnKarmaSkills))
+            if (karmaSpecializations?.Contains(key) != true
+                && CharacterCreationNativeContactSpecialtyRules.ForcedBuyWithKarma(false,
+                    specialization is not null, true, karmaLevels, personalBase, grantedRating,
+                    groupRating, allowPointBuySpecializationsOnKarmaSkills, authority.SpecializationsBreakSkillGroups))
                 local.Add(CharacterCreationSkillsBlockers.SpecializationInvalid);
 
             int cost = allocation.IsNativeLanguage
@@ -796,7 +874,8 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
 
     private static CharacterCreationSkillsDraft BuildDraft(
         CharacterCreationSkillsState state,
-        SkillEvaluation evaluation, CharacterCreationSkillsDraft? persistedDraft = null)
+        SkillEvaluation evaluation, CharacterCreationSkillsDraft? persistedDraft = null,
+        CharacterCreationSkillsPreviewRequest? submitted = null)
     {
         CharacterCreationSkillsDraft? current = persistedDraft ?? state.PendingDraft;
         CharacterCreationPrerequisiteDraft prerequisite = state.PrerequisiteDraft!;
@@ -846,11 +925,15 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
             LastIdempotencyKeyDigest: CharacterCreationSkillsDigest.ComputeUtf8("pending"),
             LastPreviewDigest: CharacterCreationSkillsDigest.ComputeUtf8("pending"),
             LastCommandDigest: CharacterCreationSkillsDigest.ComputeUtf8("pending"),
-            DraftDigest: string.Empty);
+            DraftDigest: string.Empty)
+        {
+            ChoiceOrigins = submitted is null ? current?.ChoiceOrigins
+                : AdvanceChoiceOrigins(state.AdmittedChoiceOrigins, submitted.Allocations, submitted.GroupAllocations)
+        };
         return draft with { DraftDigest = CharacterCreationSkillsDraftIntegrity.ComputeDigest(draft) };
     }
 
-    private static string ComputeCommandDigest(CharacterCreationSkillsConfirmRequest request) =>
+    internal static string ComputeCommandDigest(CharacterCreationSkillsConfirmRequest request) =>
         CharacterCreationSkillsDigest.Compute(new
         {
             Schema = "chummer.character_creation_skills_command.v1",

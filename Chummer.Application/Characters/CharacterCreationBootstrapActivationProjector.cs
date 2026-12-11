@@ -72,26 +72,73 @@ public sealed class CharacterCreationBootstrapActivationProjector :
             new FrozenLifeModulesCatalogService(lifeModules),
             _foundationApplyAuthority);
         var contactsService = new CharacterCreationContactsService(frozenStore);
-        var qualitiesService = new CharacterCreationQualitiesService(
-            frozenStore,
-            frozenResolver,
-            prerequisiteService,
-            attributesService);
         var magicService = new CharacterCreationMagicResonanceService(
             frozenStore,
             frozenResolver);
 
         CharacterCreationBootstrapSourceAuthorityBinding sourceAuthority =
             CreateSourceAuthorityBinding(sourceSnapshot, lifeModules);
+        var foundation = foundationService.Load(new(workspace.Id));
+        var initialDrafts = new FrozenCreationDrafts(workspace.Id,
+            prerequisiteService.Load(new(workspace.Id)), attributesService.Load(new(workspace.Id)));
+        var qualitiesService = new CharacterCreationQualitiesService(
+            frozenStore,
+            frozenResolver,
+            initialDrafts,
+            initialDrafts);
         return new CharacterCreationInitialProjection(
             CharacterCreationBootstrapActivationSchemas.InitialProjectionV1,
             sourceAuthority,
-            foundationService.Load(new(workspace.Id)),
-            prerequisiteService.Load(new(workspace.Id)),
-            attributesService.Load(new(workspace.Id)),
+            foundation,
+            initialDrafts.Prerequisite,
+            initialDrafts.Attributes,
             contactsService.Load(new(workspace.Id)),
             qualitiesService.Load(new(workspace.Id)),
             magicService.Load(new(workspace.Id)));
+    }
+
+    // Both the initial bundle and the qualities projection need these drafts.
+    // Reuse only within this Project call: their services see the same frozen
+    // workspace/source inputs and cannot write. Live activation validation and
+    // later wizard reads must still resolve their own current state.
+    private sealed class FrozenCreationDrafts :
+        ICharacterCreationPrerequisiteService, ICharacterCreationAttributesService
+    {
+        private readonly CharacterWorkspaceId _workspaceId;
+        public FrozenCreationDrafts(CharacterWorkspaceId workspaceId,
+            CharacterCreationFoundationResult<CharacterCreationPrerequisiteState> prerequisite,
+            CharacterCreationFoundationResult<CharacterCreationAttributesState> attributes)
+        {
+            _workspaceId = workspaceId;
+            Prerequisite = prerequisite;
+            Attributes = attributes;
+        }
+
+        public CharacterCreationFoundationResult<CharacterCreationPrerequisiteState> Prerequisite { get; }
+        public CharacterCreationFoundationResult<CharacterCreationAttributesState> Attributes { get; }
+
+        CharacterCreationFoundationResult<CharacterCreationPrerequisiteState> ICharacterCreationPrerequisiteService.Load(
+            CharacterCreationPrerequisiteLoadRequest request)
+            => request.WorkspaceId == _workspaceId ? Prerequisite : throw OutsideSnapshot();
+
+        CharacterCreationFoundationResult<CharacterCreationAttributesState> ICharacterCreationAttributesService.Load(
+            CharacterCreationAttributesLoadRequest request)
+            => request.WorkspaceId == _workspaceId ? Attributes : throw OutsideSnapshot();
+
+        CharacterCreationFoundationResult<CharacterCreationPrerequisitePreview> ICharacterCreationPrerequisiteService.Preview(
+            CharacterCreationPrerequisitePreviewRequest request) => throw OutsideSnapshot();
+
+        CharacterCreationFoundationResult<CharacterCreationPrerequisiteReceipt> ICharacterCreationPrerequisiteService.Confirm(
+            CharacterCreationPrerequisiteConfirmRequest request) => throw OutsideSnapshot();
+
+        CharacterCreationFoundationResult<CharacterCreationAttributesPreview> ICharacterCreationAttributesService.Preview(
+            CharacterCreationAttributesPreviewRequest request) => throw OutsideSnapshot();
+
+        CharacterCreationFoundationResult<CharacterCreationAttributesReceipt> ICharacterCreationAttributesService.Confirm(
+            CharacterCreationAttributesConfirmRequest request) => throw OutsideSnapshot();
+
+        private static InvalidOperationException OutsideSnapshot()
+            => new("Frozen creation drafts only support reads of their captured workspace.");
     }
 
     public bool IsCurrent(

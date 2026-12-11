@@ -184,7 +184,7 @@ internal static class WorkspaceContinuationHistoryIntegrity
                 || !HasDependencies(skills.BaseContentRevision, skills.PrerequisiteDraftRevision,
                     skills.PrerequisiteDraftDigest, skills.PrerequisiteAuthorityDigest,
                     skills.AttributesDraftRevision, skills.AttributesDraftDigest, prerequisite, attributes,
-                    historicalXmlDigest is not null)
+                    historicalXmlDigest is not null, state.CharacterCreationCompletionDrafts)
                 || !HasPointBudget(skills.ActivePointTotal, skills.ActivePointUsed)
                 || !HasPointBudget(skills.SkillGroupPointTotal, skills.SkillGroupPointUsed)
                 || !HasPointBudget(skills.KnowledgePointTotal, skills.KnowledgePointUsed)
@@ -199,7 +199,7 @@ internal static class WorkspaceContinuationHistoryIntegrity
             && HasDependencies(magic.BaseContentRevision, magic.PrerequisiteDraftRevision,
                 magic.PrerequisiteDraftDigest, magic.PrerequisiteAuthorityDigest,
                 magic.AttributesDraftRevision, magic.AttributesDraftDigest, prerequisite, attributes,
-                historicalXmlDigest is not null)
+                historicalXmlDigest is not null, state.CharacterCreationCompletionDrafts)
             && magic.AssignedMagic >= 0 && magic.AssignedResonance >= 0 && magic.AssignedDepth >= 0
             && HasMagicBudget(magic.TraditionBudget) && HasMagicBudget(magic.StreamBudget)
             && HasMagicBudget(magic.AdeptPowerPointBudget) && HasMagicBudget(magic.SpellBudget)
@@ -217,11 +217,23 @@ internal static class WorkspaceContinuationHistoryIntegrity
 
     private static bool HasDependencies(long baseRevision, long prerequisiteRevision,
         string prerequisiteDigest, string authorityDigest, long attributesRevision, string attributesDigest,
-        CharacterCreationPrerequisiteDraft prerequisite, CharacterCreationAttributesDraft attributes, bool archived) =>
+        CharacterCreationPrerequisiteDraft prerequisite, CharacterCreationAttributesDraft attributes, bool archived,
+        IReadOnlyList<CharacterCreationCompletionDraftEntry>? completionDrafts) =>
         HasPrerequisiteReference(baseRevision, prerequisiteRevision, prerequisiteDigest, authorityDigest,
             prerequisite, archived)
-        && HasReference(baseRevision, attributesRevision, attributesDigest,
-            attributes.BaseContentRevision, attributes.DraftRevision, attributes.DraftDigest, archived);
+        && (HasReference(baseRevision, attributesRevision, attributesDigest,
+                attributes.BaseContentRevision, attributes.DraftRevision, attributes.DraftDigest, archived)
+            // Shared shape validation has already replayed these exact completion
+            // baselines. A later attributes confirmation can leave Skills/Magic
+            // referring to an earlier draft that remains in that proven history.
+            // Require its exact identity and digest, not merely an older revision.
+            || archived && attributesRevision < attributes.DraftRevision
+                && completionDrafts?.Any(entry =>
+                    entry.Baseline.OriginalState.CharacterCreationAttributesDraft is { } retained
+                    && retained.DraftRevision == attributesRevision
+                    && HasReference(baseRevision, attributesRevision, attributesDigest,
+                        retained.BaseContentRevision, retained.DraftRevision, retained.DraftDigest,
+                        archived: true)) == true);
 
     private static bool HasPrerequisiteReference(long baseRevision, long prerequisiteRevision,
         string prerequisiteDigest, string authorityDigest, CharacterCreationPrerequisiteDraft prerequisite, bool archived) =>

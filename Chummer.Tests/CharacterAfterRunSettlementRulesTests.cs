@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Chummer.Contracts.Characters;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -202,6 +204,78 @@ public sealed class CharacterAfterRunSettlementRulesTests
     }
 
     [TestMethod]
+    [DataRow(true, true)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(false, false)]
+    public void Expense_reason_requires_explicit_strings_for_zero_and_nonzero_settlements(
+        bool zeroCost, bool omit)
+    {
+        Completed completed = Complete(zeroCost);
+        int cost = zeroCost ? 0 : 11;
+        Assert.AreEqual(cost, completed.Plan.ContactKarmaCost);
+        Assert.AreEqual(-cost, completed.Plan.ExpenseAmount);
+        Assert.AreEqual(-cost, completed.Receipt.ExpenseAmount);
+        Assert.AreEqual(zeroCost ? Guid.Empty : TransactionId, completed.Plan.ExpenseId);
+        Assert.AreEqual(completed.Plan.ExpenseId, completed.Receipt.ExpenseId);
+        if (zeroCost)
+        {
+            Assert.AreEqual(string.Empty, completed.Plan.ExpenseReason);
+            Assert.AreEqual(string.Empty, completed.Receipt.ExpenseReason);
+        }
+        Assert.IsTrue(CharacterAfterRunSettlementRules.IsCoherent(
+            JsonSerializer.Deserialize<CharacterAfterRunSettlementPlan>(
+                JsonSerializer.Serialize(completed.Plan))));
+        Assert.IsTrue(CharacterAfterRunSettlementRules.IsCoherent(
+            JsonSerializer.Deserialize<CharacterAfterRunSettlementReceipt>(
+                JsonSerializer.Serialize(completed.Receipt))));
+
+        Assert.IsFalse(CharacterAfterRunSettlementRules.IsCoherent(
+            WithoutExpenseString(completed.Plan,
+                nameof(CharacterAfterRunSettlementPlan.ExpenseReason), omit)));
+        Assert.IsFalse(CharacterAfterRunSettlementRules.IsCoherent(
+            WithoutExpenseString(completed.Receipt,
+                nameof(CharacterAfterRunSettlementReceipt.ExpenseReason), omit)));
+    }
+
+    [TestMethod]
+    [DataRow(true, true)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(false, false)]
+    public void Observed_expense_requires_explicit_strings_for_zero_and_nonzero_settlements(
+        bool zeroCost, bool omit)
+    {
+        Completed completed = Complete(zeroCost);
+        foreach (string property in new[]
+        {
+            nameof(CharacterAfterRunExpenseObservation.Reason),
+            nameof(CharacterAfterRunExpenseObservation.ExpenseType)
+        })
+        {
+            CharacterAfterRunSettlementObservation observation = completed.Observation with
+            {
+                Expense = WithoutExpenseString(completed.Observation.Expense, property, omit)
+            };
+            Assert.IsFalse(CharacterAfterRunSettlementRules.TryCreateReceipt(
+                TransactionId, completed.Quote, completed.Plan, observation, out _));
+            Assert.IsFalse(CharacterAfterRunSettlementRules.TryRecoverReceipt(
+                completed.Receipt, TransactionId, observation,
+                completed.Receipt.ReceiptDigest, out _));
+        }
+    }
+
+    private static T WithoutExpenseString<T>(T value, string property, bool omit)
+    {
+        JsonObject json = JsonSerializer.SerializeToNode(value)!.AsObject();
+        if (omit)
+            Assert.IsTrue(json.Remove(property));
+        else
+            json[property] = null;
+        return json.Deserialize<T>()!;
+    }
+
+    [TestMethod]
     public void Receipt_recovery_and_correction_are_digest_and_review_bound()
     {
         Completed completed = Complete();
@@ -340,9 +414,12 @@ public sealed class CharacterAfterRunSettlementRulesTests
         return quote;
     }
 
-    private static Completed Complete()
+    private static Completed Complete(bool zeroCost = false)
     {
-        CharacterAfterRunSettlementQuote quote = Quote(Input());
+        CharacterAfterRunSettlementInput input = Input();
+        if (zeroCost)
+            input = input with { ContactProposals = [input.ContactProposals[0]] };
+        CharacterAfterRunSettlementQuote quote = Quote(input);
         Assert.IsTrue(TryPlan(quote, true,
             out CharacterAfterRunSettlementPlan plan));
         CharacterAfterRunSettlementObservation observation = Observation(plan);

@@ -38,10 +38,9 @@ internal static class CharacterCreationPolicyConsumptionProjection
     internal static bool MatchesSource(CharacterCreationEffectivePolicyContext policy, CharacterCreationMysticAdeptPowerPointPolicy? source)
         => policy.SettingObservations is null || source is not null
             && source.SettingsProfileId == policy.SettingsProfileId
-            && CharacterCreationMysticAdeptPowerPointRules.IsValidPolicy(source)
-            && CharacterCreationSettingsObservation.TryCapture(source.CanonicalSourceXml, policy.ProfileInputsDigest,
-                policy.SettingObservations.Schema, out var expected)
-            && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(policy.SettingObservations, expected);
+            && CharacterCreationCompletionDraftTransaction.MatchesSettingsPolicy(source)
+            && CharacterCreationCompletionDraftTransaction.MatchesSettingsObservation(
+                source.CanonicalSourceXml, policy.ProfileInputsDigest, policy.SettingObservations);
 
     internal static bool HasValidObservation(CharacterCreationEffectivePolicyContext policy)
     {
@@ -106,7 +105,8 @@ internal static class CharacterCreationPolicyConsumptionProjection
             review.Blockers.Count == 0 ? CharacterCreationSelectedPolicyProjection.SkillGroupExecutions(
                 inputs.EffectivePolicy, inputs.Skills, review.Request.Selections, review.Skills,
                 review.UpstreamBudget?.Qualities.Qualities,
-                (inputs.Magic.SelectedTalent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml)) : null);
+                (inputs.Magic.SelectedTalent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
+                CharacterCreationSkillsService.ProjectFundedSkillGroups(review.Request.CompleteAssessmentSchema, review.Request.RuleSourceExecutionSchema)) : null);
     }
 
     internal static CharacterCreationPolicyConsumption? FromSelected(CharacterCreationSelectedCompletionWitness witness,
@@ -133,7 +133,8 @@ internal static class CharacterCreationPolicyConsumptionProjection
             witness.Lifestyles, witness.Magic.MysticAdeptPowerPointPolicy,
             CharacterCreationSelectedPolicyProjection.SkillGroupExecutions(witness.EffectivePolicy, witness.Skills,
                 request.Selections, result.Skills, result.Qualities,
-                (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml)));
+                (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
+                CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema)));
     }
 
     // The result fields here are the same common fields checked by MatchesFullReview.

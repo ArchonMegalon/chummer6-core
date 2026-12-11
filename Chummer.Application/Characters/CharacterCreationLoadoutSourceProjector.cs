@@ -8,7 +8,7 @@ namespace Chummer.Application.Characters;
 
 /// <summary>Source-faithful, prompt-free Weapon/Armor Create+Save subset.
 /// This does not add ammunition, attachments, improvements or implied loaded clips.</summary>
-public static class CharacterCreationLoadoutSourceProjector
+public static partial class CharacterCreationLoadoutSourceProjector
 {
     public static bool IsSourceProjectable(string kind, string sourceNodeXml, string sourceCategoryXml)
         => CharacterCreationLoadoutRules.IsSourceProjectable(kind, sourceNodeXml, sourceCategoryXml);
@@ -136,7 +136,7 @@ public static class CharacterCreationLoadoutSourceProjector
                 source.Element("accessorymounts")?.Elements("mount").Select(mount => mount.Value) ?? [])),
             new XElement("doubledcostweaponslots", string.Empty), new XElement("wirelessweaponbonus", string.Empty),
             new XElement("weapontype", Value(source, "weapontype") is { Length: > 0 } weaponType
-                ? weaponType : category.Attribute("type")!.Value));
+                ? weaponType : category.Attribute("type")?.Value ?? Value(source, "category").ToLowerInvariant()));
     }
 
     private static void AddArmorFields(XElement saved, XElement source)

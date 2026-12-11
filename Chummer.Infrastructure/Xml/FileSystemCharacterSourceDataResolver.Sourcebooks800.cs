@@ -12,14 +12,134 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     private bool _sourcebooks800;
     private static readonly byte[] SourcebookEnvelope800 = Encoding.ASCII.GetBytes("CHMR-SOURCEBOOKS-800\0");
 
+    // Only the owner/history/current-environment admitted, synchronous frozen
+    // operation can mint this evidence. It is never serialized as authority.
+    [ThreadStatic] private static FrozenSourcebookExecution11202? _frozenSourcebookExecution11202;
+
+    internal static IDisposable? BeginFrozenSourcebookExecution11202(CharacterCreationRuleSourceCapture capture,
+        string profile, string fingerprint, string schema, out string? blocker)
+    {
+        blocker = null;
+        if (capture is not RuleSourceCapture retained || retained.CompatibilityProfile is null) return null;
+        if (!retained.HasSourcebookRecipe11202)
+        {
+            blocker = "creation-sourcebooks-reexport-required";
+            return null;
+        }
+        if (schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            && !RetainedCharacterRuleSourceInputs.HasVehicleWorkshopRecipe2330(
+                retained.SourcebookExecutionInputs11202.DependencyRecipe1244))
+        {
+            blocker = "creation-vehicles-reexport-required";
+            return null;
+        }
+        if (retained.HasCompatibilityExecution11202) return null;
+        blocker = "creation-sourcebooks-execution-authority-required";
+        if (schema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4) return null;
+        try
+        {
+            var inputs = retained.SourcebookExecutionInputs11202;
+            if (CharacterRetainedSettingsFile.IsFileSelector(inputs.ProfileId)
+                || !VerifySourcebookInputs800(inputs, out var authority, out var payload)) return null;
+            var historical = ProjectFrozenSourcebooks11202(inputs, capture.IntegrityDigest, authority!, null, null);
+            var current = ProjectFrozenSourcebooks11202(inputs, capture.IntegrityDigest, authority!, profile, fingerprint);
+            // Complete per-domain equivalence, including catalogue, profile book
+            // list, every source-bearing row, filtering exceptions and eligibility.
+            // A changed/unsupported current interpretation must keep its refusal.
+            if (historical is null || current is null
+                || CharacterCreationFinalizationDigest.Compute(historical)
+                    != CharacterCreationFinalizationDigest.Compute(current)) return null;
+            var execution = new FrozenSourcebookExecution11202(
+                RetainedCharacterRuleSourceInputs.Digest(payload!), authority!, current);
+            _frozenSourcebookExecution11202 = execution;
+            blocker = null;
+            return execution;
+        }
+        catch (Exception error) when (IsCaptureRejection(error)) { return null; }
+    }
+
+    private static P.Result? ProjectFrozenSourcebooks11202(RetainedCharacterRuleSourceInputs inputs,
+        string captureDigest, CharacterCreationSourcebookSelectionAuthority authority,
+        string? profile, string? fingerprint)
+    {
+        var accounting = new RuleSourceAccounting(inputs, captureDigest, sourcebooks800: true,
+            sourceExecutionSchema: CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4);
+        if (profile is not null && !accounting.EnableCurrentEnvironmentSourceSemantics(profile, fingerprint!)) return null;
+        using var operation = ((ICharacterSourceDataResolverOperationScopeFactory)accounting.Resolver).CreateOperationScope();
+        if (operation.TryCreateContext(inputs.CharacterXml) is not SourceDataContext context
+            || !context.MatchesRetainedSelection(inputs)
+            || !context.TryResolveCreationEffectivePolicy(out var policy) || policy?.PolicyDigest != inputs.PolicyDigest)
+            return null;
+        string probe = CharacterCreationFinalizationDigest.Compute("frozen-sourcebook-execution11202");
+        var result = context.ProjectSourcebooks800(new(probe, policy.ProfileInputsDigest,
+            policy.BooksInputsDigest!, captureDigest, probe));
+        return context.SourcebookAuthority800() == authority ? result : null;
+    }
+
+    private sealed class FrozenSourcebookExecution11202(string payloadDigest,
+        CharacterCreationSourcebookSelectionAuthority authority, P.Result projection) : IDisposable
+    {
+        private readonly FrozenSourcebookExecution11202? previous = _frozenSourcebookExecution11202;
+        private bool retired;
+        internal bool IsActive => !retired && ReferenceEquals(_frozenSourcebookExecution11202, this);
+        internal bool Matches(ReadOnlySpan<byte> payload, CharacterCreationSourcebookSelectionAuthority selection)
+            => IsActive && payloadDigest == RetainedCharacterRuleSourceInputs.Digest(payload) && authority == selection;
+        internal CharacterCreationRuleSourceResolution? CreateResolution(RetainedCharacterRuleSourceInputs inputs,
+            string digest, string? schema)
+            => IsActive && schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                ? new FrozenSourcebookResolution11202(this,
+                    new RuleSourceAccounting(inputs, digest, sourcebooks800: true, sourceExecutionSchema: schema)) : null;
+        internal bool MatchesProjection(P.Result result)
+            => IsActive && result.Schema == projection.Schema
+                && result.CatalogueInputsDigest == projection.CatalogueInputsDigest
+                && result.CatalogueXmlDigest == projection.CatalogueXmlDigest
+                && CharacterCreationFinalizationDigest.Compute(result.EnabledBooks)
+                    == CharacterCreationFinalizationDigest.Compute(projection.EnabledBooks)
+                && CharacterCreationFinalizationDigest.Compute(result.Scopes)
+                    == CharacterCreationFinalizationDigest.Compute(projection.Scopes);
+        public void Dispose()
+        {
+            if (retired) return;
+            retired = true;
+            _frozenSourcebookExecution11202 = previous;
+        }
+    }
+
+    // This adapter grants only the executed domain. All other consumption,
+    // scope-report and Complete capabilities retain the base refusal. Merely
+    // reading a spell/lifestyle row does not execute its imported effects.
+    private sealed class FrozenSourcebookResolution11202(FrozenSourcebookExecution11202 evidence,
+        RuleSourceAccounting accounting) : CharacterCreationRuleSourceResolution
+    {
+        public override ICharacterSourceDataResolver Resolver => evidence.IsActive
+            ? accounting.Resolver : throw RetainedCharacterRuleSourceInputs.Rejected();
+        public override bool EnableCandidateSourcebookSelection()
+            => evidence.IsActive && accounting.EnableCandidateSourcebookSelection();
+        public override IReadOnlyDictionary<string, string> ConsumeSkillLimits(IReadOnlyDictionary<string, int> completedLimits)
+            => new Dictionary<string, string>(StringComparer.Ordinal);
+        public override P.Result? ConsumeSourcebookSelection(CharacterCreationCompletionReviewInputs current,
+            CharacterCreationCompletionReviewRequest request)
+        {
+            if (!evidence.IsActive) return null;
+            var result = accounting.ConsumeSourcebookSelection(current, request);
+            return result is not null && evidence.MatchesProjection(result) ? result : null;
+        }
+    }
+
     public bool TryCaptureSourcebookRuleSources(string characterXml, out CharacterCreationRuleSourceCapture? capture)
     {
         using var reads = CreateValidatedReadScope();
         return CaptureSourcebookRuleSources800(reads, characterXml, out capture);
     }
 
+    public bool TryCaptureVehicleCompletionRuleSources(string characterXml, out CharacterCreationRuleSourceCapture? capture)
+    {
+        using var reads = CreateValidatedReadScope();
+        return CaptureSourcebookRuleSources800(reads, characterXml, out capture, includeVehicles: true);
+    }
+
     private static bool CaptureSourcebookRuleSources800(ValidatedReadScope reads, string characterXml,
-        out CharacterCreationRuleSourceCapture? capture)
+        out CharacterCreationRuleSourceCapture? capture, bool includeVehicles = false)
     {
         capture = null;
         try
@@ -30,6 +150,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 if (operation.TryCreateContext(characterXml, captureBounded: true) is not SourceDataContext context)
                     return false;
                 reads.ValidateOperationBoundary([context]);
+                if (includeVehicles && !context.TryResolveVehicleWorkshopCatalog(out _)) return false;
                 if (!context.TryCaptureSourcebookInputs800(characterXml, out var original)
                     || original is null || !original.TryCreatePortable(out var portable) || portable is null)
                     return false;
@@ -37,41 +158,134 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 reads.ValidateOperationBoundary([context]);
             }
             // Publication is after the original live scope's exit fence.
-            if (!VerifySourcebookInputs800(retained, out var authority)) return false;
-            capture = new SourcebookCapture800(retained, authority!);
+            if (!VerifySourcebookInputs800(retained, out var authority, out var payload)) return false;
+            capture = new SourcebookCapture800(retained, authority!, payload!);
             return true;
         }
         catch (Exception error) when (IsCaptureRejection(error)) { return false; }
     }
 
     private static bool VerifySourcebookInputs800(RetainedCharacterRuleSourceInputs inputs,
-        out CharacterCreationSourcebookSelectionAuthority? authority)
+        out CharacterCreationSourcebookSelectionAuthority? authority, out byte[]? verifiedPayload)
     {
         authority = null;
-        if (!inputs.IsPortable) return false;
+        verifiedPayload = null;
+        // A compatibility label alone is not authority. Require its supported
+        // interpretation, complete dependency recipe and exact retained replay.
+        // Preserve diagnostics and execution restrictions in the new envelope.
+        if (!inputs.IsPortable || inputs.CompatibilityProfile is not null
+            && (!Chummer5aLegacyImportCompatibility.IsSupportedProfile(inputs.CompatibilityProfile)
+                || !RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(inputs.DependencyRecipe1244)
+                || inputs.CompatibilityDiagnostics.Any(row => row.Severity
+                    == Chummer.Contracts.Content.RulePackResolutionSeverityLevels.Error))) return false;
         var resolver = CreateRetainedResolver(inputs);
         using var reads = resolver.CreateValidatedReadScope();
         using var operation = reads.CreateOperationScope();
         if (operation.TryCreateContext(inputs.CharacterXml) is not SourceDataContext context
             || !context.MatchesRetainedSelection(inputs)
             || !context.TryResolveCreationEffectivePolicy(out var policy) || policy?.PolicyDigest != inputs.PolicyDigest
-            || !context.TryCaptureSourcebookInputs800(inputs.CharacterXml, out var observed) || observed is null
-            || !observed.ToPortable().Export().AsSpan().SequenceEqual(inputs.Export())) return false;
+            || !context.TryCaptureSourcebookInputs800(inputs.CharacterXml, out var observed) || observed is null) return false;
+        byte[] observedPayload = observed.ToPortable().Export();
+        byte[] payload = inputs.Export();
+        if (!observedPayload.AsSpan().SequenceEqual(payload)) return false;
         authority = context.SourcebookAuthority800();
-        return authority.IsValid();
+        if (!authority.IsValid()) return false;
+        // These immutable inputs just supplied the exact bytes compared above.
+        // Carry that serialization to the private envelope; retain every replay/fence.
+        verifiedPayload = payload;
+        return true;
     }
 
     // Decode the retained inputs without changing their externally committed byte identity.
     // Both private carrier boundaries use this before the full capture replay validation.
-    internal static RetainedCharacterRuleSourceInputs ImportCaptureInputs(ReadOnlySpan<byte> bytes, string digest)
+    internal static RetainedCharacterRuleSourceInputs ImportCaptureInputs(ReadOnlySpan<byte> bytes, string digest,
+        bool retainCanonicalEncoding = false)
     {
         if (!bytes.StartsWith(SourcebookEnvelope800))
-            return RetainedCharacterRuleSourceInputs.Import(bytes, digest);
+            return RetainedCharacterRuleSourceInputs.Import(bytes, digest, retainCanonicalEncoding: retainCanonicalEncoding);
         if (bytes.Length > RetainedCharacterRuleSourceInputs.MaximumArchiveBytes
             || RetainedCharacterRuleSourceInputs.Digest(bytes) != digest)
             throw RetainedCharacterRuleSourceInputs.Rejected();
         var payload = bytes[SourcebookEnvelope800.Length..];
+        // Envelope verification and payload construction keep their independent
+        // sourcebook path; the retained comparison buffer is for plain captures.
         return RetainedCharacterRuleSourceInputs.Import(payload, RetainedCharacterRuleSourceInputs.Digest(payload));
+    }
+
+    // One invocation-local decode supplies portability and the private capture.
+    // No parsed graph, admission result or authority survives on a shared cache.
+    // ImportCaptureInputs still verifies the full archive digest and canonical
+    // encoding; both restore branches retain their policy/dependency checks.
+    internal static bool TryRestorePortableRuleSourceCapture(ReadOnlySpan<byte> bytes, string digest,
+        CancellationToken cancellationToken, out CharacterCreationRuleSourceCapture? capture, out bool portable)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var inputs = ImportCaptureInputs(bytes, digest, retainCanonicalEncoding: true);
+        portable = inputs.IsPortable;
+        capture = null;
+        cancellationToken.ThrowIfCancellationRequested();
+        // Preserve the decoder's explicit legacy-format refusal before replay.
+        if (!portable) return false;
+        bool restored = bytes.StartsWith(SourcebookEnvelope800)
+            ? RestoreSourcebooks800(bytes, digest, out capture)
+            : TryRestoreImportedRuleSourceCapture(inputs, out capture);
+        cancellationToken.ThrowIfCancellationRequested();
+        return restored;
+    }
+
+    // Only describe source values here, never admission or execution authority.
+    // The sealed capture constructed and privately owns both the decoded inputs
+    // and their canonical archive. Their only mutation is operation retirement;
+    // checking the complete archive again also rejects a retired capture.
+    internal static (bool IsPortable, string CharacterXml, string ProfileId) DescribeCaptureInputs(
+        CharacterCreationRuleSourceCapture capture)
+    {
+        if (capture is RuleSourceCapture retained)
+        {
+            if (retained.ComputePrivateInputsDigest() != retained.IntegrityDigest)
+                throw RetainedCharacterRuleSourceInputs.Rejected();
+            return retained.DescribeOwnedInputs();
+        }
+
+        // Extensible and sourcebook captures retain their full independent decode.
+        byte[] archive = capture.ExportPrivateInputs();
+        var inputs = ImportCaptureInputs(archive, capture.IntegrityDigest);
+        return (inputs.IsPortable, inputs.CharacterXml, inputs.ProfileId);
+    }
+
+    // Only the export that just reopened this capture may lend it to its own
+    // canonical closure decode. A live/custom capture cannot substitute for an
+    // import: the closed factory sets the witness after full archive decoding,
+    // compatibility/privacy checks and retained policy/dependency replay.
+    internal static bool TryReuseRestoredPortableExportCapture(
+        CharacterCreationRuleSourceCapture candidate, ReadOnlySpan<byte> archive,
+        string digest, CancellationToken cancellationToken,
+        out CharacterCreationRuleSourceCapture? capture)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        capture = null;
+        if (candidate is not RuleSourceCapture restored
+            || !restored.MatchesRestoredPortableExport(archive, digest)) return false;
+        cancellationToken.ThrowIfCancellationRequested();
+        capture = restored;
+        return true;
+    }
+
+    private sealed partial class RuleSourceCapture
+    {
+        internal bool MatchesRestoredPortableExport(ReadOnlySpan<byte> archive, string digest)
+            => _restoredFromArchive && MatchesPortableExport(archive, digest);
+
+        internal bool MatchesPortableExport(ReadOnlySpan<byte> archive, string digest)
+            => _inputs.IsPortable && IntegrityDigest == digest
+                && HasIntactPrivateInputs() && archive.SequenceEqual(_privateInputs);
+
+        internal RetainedCharacterRuleSourceInputs SourcebookExecutionInputs11202 => _inputs;
+        internal bool HasSourcebookRecipe11202
+            => RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(_inputs.DependencyRecipe1244);
+        internal bool HasCompatibilityExecution11202 => CanCreateCompatibilityExecution;
+        internal (bool IsPortable, string CharacterXml, string ProfileId) DescribeOwnedInputs()
+            => (_inputs.IsPortable, _inputs.CharacterXml, _inputs.ProfileId);
     }
 
     private static bool RestoreSourcebooks800(ReadOnlySpan<byte> bytes, string digest,
@@ -82,8 +296,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         {
             if (!bytes.StartsWith(SourcebookEnvelope800)) return false;
             var inputs = ImportCaptureInputs(bytes, digest);
-            if (!VerifySourcebookInputs800(inputs, out var authority)) return false;
-            var restored = new SourcebookCapture800(inputs, authority!);
+            if (!VerifySourcebookInputs800(inputs, out var authority, out var payload)) return false;
+            var restored = new SourcebookCapture800(inputs, authority!, payload!);
             if (!restored.ExportPrivateInputs().AsSpan().SequenceEqual(bytes)) return false;
             capture = restored;
             return true;
@@ -95,30 +309,47 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     {
         private readonly RetainedCharacterRuleSourceInputs inputs;
         private readonly byte[] archive;
+        private readonly FrozenSourcebookExecution11202? frozenExecution;
+        private readonly RuleSourceCapture metadata;
         public SourcebookCapture800(RetainedCharacterRuleSourceInputs inputs,
-            CharacterCreationSourcebookSelectionAuthority authority)
+            CharacterCreationSourcebookSelectionAuthority authority, ReadOnlySpan<byte> payload)
         {
             this.inputs = inputs;
+            metadata = new RuleSourceCapture(inputs);
+            frozenExecution = _frozenSourcebookExecution11202 is { } execution && execution.Matches(payload, authority)
+                ? execution : null;
             SourcebookSelection = authority;
-            byte[] payload = inputs.Export();
             if (payload.Length > RetainedCharacterRuleSourceInputs.MaximumArchiveBytes - SourcebookEnvelope800.Length)
                 throw RetainedCharacterRuleSourceInputs.Rejected();
             archive = new byte[payload.Length + SourcebookEnvelope800.Length];
             SourcebookEnvelope800.CopyTo(archive, 0);
-            payload.CopyTo(archive, SourcebookEnvelope800.Length);
+            payload.CopyTo(archive.AsSpan(SourcebookEnvelope800.Length));
             IntegrityDigest = RetainedCharacterRuleSourceInputs.Digest(archive);
         }
         public override string IntegrityDigest { get; }
         public override string EffectivePolicyDigest => inputs.PolicyDigest;
+        public override string? CompatibilityProfile => metadata.CompatibilityProfile;
+        public override string CompatibilityStatus => inputs.CompatibilityProfile is null ? base.CompatibilityStatus : metadata.CompatibilityStatus;
+        public override string? RequiredPackageSetDigest => metadata.RequiredPackageSetDigest;
+        public override IReadOnlyList<Chummer.Contracts.Content.ArtifactVersionReference> RequiredRulePacks => metadata.RequiredRulePacks;
+        public override IReadOnlyList<Chummer.Contracts.Content.RulePackAssetDescriptor> RequiredAssets => metadata.RequiredAssets;
+        public override IReadOnlyList<Chummer.Contracts.Content.RulePackAssetDescriptor> OrderedCustomSources => metadata.OrderedCustomSources;
+        public override IReadOnlyList<Chummer.Contracts.Content.RulePackResolutionDiagnostic> CompatibilityDiagnostics
+            => inputs.CompatibilityProfile is null ? base.CompatibilityDiagnostics : metadata.CompatibilityDiagnostics;
         public override CharacterCreationSourcebookSelectionAuthority SourcebookSelection { get; }
         public override byte[] ExportPrivateInputs() => archive.ToArray();
         public override bool MatchesOriginalCharacter(string characterXml) => inputs.CharacterXml == characterXml;
         // Existing original/history comparisons retain the original resolver semantics.
         // Explicit current/selected execution obtains its filtered resolver below.
         public override ICharacterSourceDataResolver CreateReplayResolver() => CreateRetainedResolver(inputs);
-        public override CharacterCreationRuleSourceResolution CreateExecutionResolution() => new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true);
+        private bool CanExecute => inputs.CompatibilityProfile is null
+            || !CharacterRetainedSettingsFile.IsFileSelector(inputs.ProfileId) && inputs.CompatibilityDiagnostics.Count == 0;
+        public override CharacterCreationRuleSourceResolution? CreateExecutionResolution()
+            => CanExecute ? new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true) : null;
         public override CharacterCreationRuleSourceResolution? CreateExecutionResolution(string? schema)
-            => schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            => !CanExecute ? frozenExecution?.CreateResolution(inputs, IntegrityDigest, schema)
+                    ?? CreateSelectedSourcebookResolution1132(inputs, IntegrityDigest, SourcebookSelection, schema)
+                : schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                 ? new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true, sourceExecutionSchema: schema)
                 : base.CreateExecutionResolution(schema);
         public override string ToString() => nameof(CharacterCreationRuleSourceCapture);
@@ -158,7 +389,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
     private sealed partial class SourceDataContext
     {
-        private bool _readingSourcebooks800;
+        // SourceInputSnapshot.Enter scopes inputs with AsyncLocal; it does not
+        // serialize callers sharing this context. Inventory reads must follow
+        // that execution flow too, including nested reads and finally restores.
+        private readonly AsyncLocal<bool> _sourcebookInventoryRead800 = new();
+        private bool _readingSourcebooks800
+        {
+            get => _sourcebookInventoryRead800.Value;
+            set => _sourcebookInventoryRead800.Value = value;
+        }
         private string? _catalogueXml800;
         private string? _catalogueInputs800;
         private string? _profileBooks800;
@@ -325,6 +564,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             try
             {
                 var scopes = new List<P.Scope>();
+                using var inventoryHash = new SourcebookInventoryHash800();
                 // Exhaustiveness comes from the original policy's fixed source recipes,
                 // plus the quality-level dependency actually read by its consumers.
                 foreach (string scope in CharacterCreationEffectivePolicyContext.RulesScopes.Where(scope => scope != "profile")
@@ -365,20 +605,103 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                             {
                                 var gate = SourceGate800(file, row, row == rows[index] && shape.Entry == "skill"
                                     && shape.Container is "skills" or "knowledgeskills");
-                                string nodeDigest = CharacterCreationFinalizationDigest.Compute(row.ToString(SaveOptions.DisableFormatting));
-                                string identity = CharacterCreationFinalizationDigest.Compute(new { scope, shape.Container, shape.Entry, index, Node = nodeIndex++, nodeDigest });
+                                // The root was serialized above; SourceGate800 only reads it.
+                                // Descendants keep their own serialization and every gate/hash still runs.
+                                string nodeDigest = inventoryHash.Node(
+                                    row == rows[index] ? xml : row.ToString(SaveOptions.DisableFormatting));
+                                string identity = inventoryHash.Identity(scope, shape.Container, shape.Entry, index, nodeIndex++, nodeDigest);
                                 choices.Add(new(identity, nodeDigest, gate.Book, gate.Rule));
                                 if (gate.Eligible) eligible.Add(identity);
                                 if (choices.Count > 100000) throw SourcebooksRejected800();
                             }
                         }
                     }
-                    var identityScope = new P.ScopeIdentity(scope, CharacterCreationFinalizationDigest.Compute(new { digest, Rows = effectiveRows }));
+                    var identityScope = new P.ScopeIdentity(scope, inventoryHash.Scope(digest, effectiveRows));
                     scopes.Add(new(identityScope, choices.ToArray(), eligible.ToArray(), []));
                 }
+                if (_sourceInputs.BaseDependencyRecipe2330 == RetainedCharacterRuleSourceInputs.EssenceDependencyRecipe1244)
+                    scopes.AddRange(ReadEssenceDependencyInventory1244().Scopes);
                 return _sourcebookInventory800 = scopes.ToArray();
             }
             finally { _readingSourcebooks800 = previous; }
+        }
+
+        // Scratch writer owned by one inventory construction. Hash every value afresh;
+        // retain no source, digest, or admission result across values or observations.
+        // These fixed envelopes use the same ordinal property order and default JSON
+        // escaping as CharacterCreationFinalizationDigest.Compute. Streaming their
+        // scalar fields avoids a serialize/parse/canonicalize round trip per row.
+        private sealed class SourcebookInventoryHash800 : System.Buffers.IBufferWriter<byte>, IDisposable
+        {
+            private readonly System.Security.Cryptography.IncrementalHash hash =
+                System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            private byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(4096);
+            private readonly System.Text.Json.Utf8JsonWriter writer;
+
+            internal SourcebookInventoryHash800() => writer = new(this);
+
+            internal string Node(string xml)
+            {
+                writer.WriteStringValue(xml);
+                return Finish();
+            }
+
+            internal string Identity(string scope, string container, string entry, int index, int node, string nodeDigest)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("Container", container);
+                writer.WriteString("Entry", entry);
+                writer.WriteNumber("Node", node);
+                writer.WriteNumber("index", index);
+                writer.WriteString("nodeDigest", nodeDigest);
+                writer.WriteString("scope", scope);
+                writer.WriteEndObject();
+                return Finish();
+            }
+
+            internal string Scope(string digest, IReadOnlyList<string> rows)
+            {
+                writer.WriteStartObject();
+                writer.WriteStartArray("Rows");
+                foreach (string row in rows) writer.WriteStringValue(row);
+                writer.WriteEndArray();
+                writer.WriteString("digest", digest);
+                writer.WriteEndObject();
+                return Finish();
+            }
+
+            private string Finish()
+            {
+                writer.Flush();
+                string result = "sha256:" + Convert.ToHexStringLower(hash.GetHashAndReset());
+                writer.Reset(this);
+                return result;
+            }
+
+            public void Advance(int count)
+            {
+                if ((uint)count > (uint)buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+                hash.AppendData(buffer.AsSpan(0, count));
+            }
+
+            public Memory<byte> GetMemory(int sizeHint = 0) { EnsureCapacity(sizeHint); return buffer; }
+            public Span<byte> GetSpan(int sizeHint = 0) { EnsureCapacity(sizeHint); return buffer; }
+
+            private void EnsureCapacity(int sizeHint)
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(sizeHint);
+                if (sizeHint <= buffer.Length) return;
+                byte[] replacement = System.Buffers.ArrayPool<byte>.Shared.Rent(sizeHint);
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+                buffer = replacement;
+            }
+
+            public void Dispose()
+            {
+                writer.Dispose();
+                hash.Dispose();
+                System.Buffers.ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+            }
         }
 
         private static void ValidateFilterShape800(XElement root)
@@ -410,7 +733,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             var scopes = ReadSourcebookInventory800();
             var input = new P.Input(binding, _catalogueInputs800!, _catalogueXml800!, _profileBooks800!,
                 _enabledSourcebooks.Order(StringComparer.Ordinal).ToArray(), scopes.Select(scope => scope.Identity).ToArray(), scopes);
+            // P.Result is deeply read-only. Exact input JSON covers every
+            // binding field, book, scope, choice and selected/eligible identity.
+            // Rebuilding the input above preserves the ordinary source reads.
+            var projections2354 = captureProjections2354 is { IsCurrent: true } active2354 ? active2354 : null;
+            string? key2354 = projections2354 is null ? null : System.Text.Json.JsonSerializer.Serialize(input);
+            if (key2354 is not null && projections2354!.TrySourcebooks(key2354, out var retained2354))
+                return retained2354;
             if (!P.TryExecute(input, out var result, out _) || result is null) throw SourcebooksRejected800();
+            if (key2354 is not null) projections2354!.RememberSourcebooks(key2354, result);
             return result;
         }
 
@@ -428,6 +759,19 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (!authority.IsValid() || !_sourceInputs.TryAdmitReuse(_catalog)) return false;
             retained = _sourceInputs.Export(_catalog, characterXml, policy.PolicyDigest, _settingsProfileId, RetainedSelection());
             return !_sourceInputs.HasSourceDrift;
+        }
+
+        private void CaptureSourcebookDependencies11202()
+        {
+            // Reuse the real authority consumers, including absence checks and
+            // catalogue contributors. Never synthesize inventories or add files
+            // from the host when replaying a retained archive.
+            if (!TryResolveCreationEffectivePolicy(out var policy) || policy is null)
+                throw SourcebooksRejected800();
+            var authority = SourcebookAuthority800();
+            string probe = CharacterCreationFinalizationDigest.Compute("sourcebooks800-capture");
+            _ = ProjectSourcebooks800(new(probe, policy.ProfileInputsDigest, policy.BooksInputsDigest!, probe, probe));
+            if (!authority.IsValid()) throw SourcebooksRejected800();
         }
     }
 }

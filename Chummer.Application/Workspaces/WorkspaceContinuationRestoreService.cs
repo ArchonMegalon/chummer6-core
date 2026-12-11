@@ -20,6 +20,7 @@ public sealed class WorkspaceContinuationRestoreReview : IDisposable
     private byte[]? _bytes;
     internal object Issuer { get; }
     internal OwnerContextStamp Owner { get; }
+    internal int MaximumBytes { get; }
     public Guid OperationId { get; }
     public string? AdmissionDigest { get; }
     public string? SnapshotDigest { get; }
@@ -29,11 +30,13 @@ public sealed class WorkspaceContinuationRestoreReview : IDisposable
 
     internal WorkspaceContinuationRestoreReview(object issuer, OwnerContextStamp owner,
         byte[]? bytes, Guid operationId, string? admissionDigest, string? snapshotDigest,
-        string? sourceDigest, DateTimeOffset expiresAtUtc, WorkspaceContinuationRestoreResult result)
+        string? sourceDigest, DateTimeOffset expiresAtUtc, WorkspaceContinuationRestoreResult result,
+        int maximumBytes = 0)
     {
         Issuer = issuer; Owner = owner; _bytes = bytes; OperationId = operationId;
         AdmissionDigest = admissionDigest; SnapshotDigest = snapshotDigest;
         SourceDigest = sourceDigest; ExpiresAtUtc = expiresAtUtc; Result = result;
+        MaximumBytes = maximumBytes;
     }
 
     internal byte[]? Consume(object issuer) => ReferenceEquals(Issuer, issuer)
@@ -145,17 +148,30 @@ public sealed class WorkspaceContinuationRestoreService
     }
 
     public WorkspaceContinuationRestoreReview Review(OwnerContextStamp owner, ReadOnlyMemory<byte> bytes)
+        => ReviewCaptured(owner, bytes.IsEmpty || bytes.Length > _maximumBytes ? [] : bytes.ToArray(), _maximumBytes);
+
+    /// <summary>Explicit bounded carrier admission. Ordinary Review retains its original limit.</summary>
+    public WorkspaceContinuationRestoreReview ReviewTransport(OwnerContextStamp owner, ReadOnlyMemory<byte> wire)
+    {
+        if (!WorkspaceContinuationTransport.TryDecodeCanonical(wire,
+                Math.Min(_maximumBytes, WorkspaceContinuationTransport.MaximumWireBytes), out _, out var canonical))
+            return Review(owner, ReadOnlyMemory<byte>.Empty);
+        // Transfer the decoded bytes directly into review custody; no re-encoding or second copy.
+        // Evaluation and confirmation still authenticate owner, sources, drafts and target revision.
+        return ReviewCaptured(owner, canonical, WorkspaceContinuationTransport.MaximumCanonicalBytes);
+    }
+
+    private WorkspaceContinuationRestoreReview ReviewCaptured(OwnerContextStamp owner, byte[] captured, int maximumBytes)
     {
         DateTimeOffset expires = _clock.GetUtcNow() + _reviewLifetime;
-        if (bytes.IsEmpty || bytes.Length > _maximumBytes)
+        if (captured.Length == 0)
             return Denied("continuation-wire-size-invalid");
-        byte[] captured = bytes.ToArray();
         bool transferred = false;
         try
         {
             // Evaluator owns its own lease. Reacquire afterward, never nest leases
             // on an accessor whose exclusion need not be reentrant.
-            var evaluated = _evaluator.Evaluate(owner, captured, _maximumBytes);
+            var evaluated = _evaluator.Evaluate(owner, captured, maximumBytes);
             if (!evaluated.CurrentDraftChecksPassed || evaluated.Candidate is null)
                 return Denied("continuation-candidate-rejected");
             var candidate = evaluated.Candidate;
@@ -184,7 +200,7 @@ public sealed class WorkspaceContinuationRestoreService
                         Source = evaluated.SourceDigest })));
                 transferred = true;
                 return new(_issuer, owner, captured, operation, digest, candidate.SnapshotDigest,
-                    evaluated.SourceDigest, expires, target);
+                    evaluated.SourceDigest, expires, target, maximumBytes);
             }
         }
         finally { if (!transferred) CryptographicOperations.ZeroMemory(captured); }
@@ -210,7 +226,7 @@ public sealed class WorkspaceContinuationRestoreService
                 return new(WorkspaceContinuationRestoreOutcome.ReviewExpired);
             // Recompute all present drafts at confirmation; a review's hashes
             // are not authority for a changed rule environment.
-            var evaluated = _evaluator.Evaluate(review.Owner, captured, _maximumBytes);
+            var evaluated = _evaluator.Evaluate(review.Owner, captured, review.MaximumBytes);
             if (!evaluated.CurrentDraftChecksPassed || evaluated.Candidate is null
                 || evaluated.Candidate.SnapshotDigest != review.SnapshotDigest
                 || evaluated.SourceDigest != review.SourceDigest)
@@ -219,7 +235,7 @@ public sealed class WorkspaceContinuationRestoreService
                 || !OwnerContextAdmission.TryAcquire(_owners, review.Owner, out var lease))
                 return new(WorkspaceContinuationRestoreOutcome.Unavailable);
             using (lease)
-            using (var admission = new WorkspaceContinuationRestoreAdmission(review, captured, _maximumBytes, lease,
+            using (var admission = new WorkspaceContinuationRestoreAdmission(review, captured, review.MaximumBytes, lease,
                        () => SourcesMatch(evaluated.Candidate.Snapshot.Workspace, review.SourceDigest!),
                        _clock, cancellationToken, evaluated.Candidate.Snapshot.Workspace.ContentRevision,
                        evaluated.Candidate.Snapshot.Workspace.SavedRevision))

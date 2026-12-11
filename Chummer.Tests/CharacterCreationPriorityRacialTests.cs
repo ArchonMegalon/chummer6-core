@@ -191,6 +191,28 @@ public sealed class CharacterCreationPriorityRacialTests
                 string.Join(",", emptiedOption.Blockers));
         }
 
+        // Task10011 restores published Priority admission while retaining the
+        // phone's broader parser. Unsupported or malformed source effects must
+        // still be refused before an authority can carry BaseBonuses.
+        foreach (string invalidBonus in new[]
+        {
+            "<bonus><lifestylecost>-20</lifestylecost></bonus>",
+            "<bonus><lifestylecost>21</lifestylecost></bonus>",
+            "<bonus><lifestylecost>20</lifestylecost><armor group='0'>1</armor></bonus>",
+            "<bonus><lifestylecost>20</lifestylecost><reach>1</reach></bonus>",
+            "<bonus><lifestylecost>20</lifestylecost><unknown>1</unknown></bonus>",
+            "<bonus><lifestylecost>20</lifestylecost><lifestylecost>20</lifestylecost></bonus>",
+            "<bonus><lifestylecost>20</lifestylecost><conditionmonitor><overflow>1</overflow></conditionmonitor></bonus>"
+        })
+        {
+            var changed = new XElement(dwarf);
+            changed.Element("bonus")!.ReplaceWith(XElement.Parse(invalidBonus));
+            Assert.IsFalse(CharacterCreationMetatypeCatalogProjector.TryProjectPriorityRacialOption(
+                changed, ["SR5"], out _), invalidBonus);
+        }
+        Assert.IsFalse(CharacterCreationMetatypeCatalogProjector.IsDwarfLifestyleSurcharge(
+            new(0, 0, 20) { ConditionOverflow5497 = 1 }));
+
         foreach (string name in new[] { "Elf", "Ork" })
         {
             var row = root.Elements("metatype")
@@ -200,6 +222,73 @@ public sealed class CharacterCreationPriorityRacialTests
             Assert.IsTrue(option.IsEnabled, name);
             Assert.IsNull(option.BaseBonuses, name);
         }
+    }
+
+    [TestMethod]
+    [DataRow("Dwarf", false)]
+    [DataRow("Dwarf", true)]
+    [DataRow("Troll", false)]
+    [DataRow("Troll", true)]
+    public void Current_racial_catalog_requires_present_nonempty_dwarf_and_troll_bonuses(string name, bool remove)
+    {
+        var document = XDocument.Load(Path.Combine(FindCoreRoot(), "Chummer", "data", "metatypes.xml"));
+        var row = document.Root!.Element("metatypes")!.Elements("metatype")
+            .Single(candidate => candidate.Element("name")!.Value == name);
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(
+            row, 1, 1, ["SR5"], out var original));
+        Assert.IsTrue(original.IsEnabled, string.Join(",", original.Blockers));
+        Assert.IsNotNull(original.BaseBonuses);
+        if (remove) row.Element("bonus")!.Remove();
+        else row.Element("bonus")!.ReplaceWith(new XElement("bonus"));
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(
+            row, 1, 1, ["SR5"], out var changed));
+        Assert.IsFalse(changed.IsEnabled);
+        Assert.IsNull(changed.BaseBonuses);
+        CollectionAssert.Contains(changed.Blockers.ToArray(),
+            CharacterCreationMetatypeCatalogBlockers.SpecialSemanticsUnsupported);
+        if (name == "Dwarf")
+            Assert.IsFalse(CharacterCreationMetatypeCatalogProjector.TryProjectPriorityRacialOption(row, ["SR5"], out _));
+    }
+
+    [TestMethod]
+    [DataRow("Human")]
+    [DataRow("Elf")]
+    [DataRow("Ork")]
+    public void Current_racial_catalog_retains_empty_bonus_and_admitted_condition_effects(string name)
+    {
+        var document = XDocument.Load(Path.Combine(FindCoreRoot(), "Chummer", "data", "metatypes.xml"));
+        var row = document.Root!.Element("metatypes")!.Elements("metatype")
+            .Single(candidate => candidate.Element("name")!.Value == name);
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(
+            row, 1, 1, ["SR5"], out var original));
+        Assert.IsTrue(original.IsEnabled);
+        Assert.IsNull(original.BaseBonuses);
+        row.Element("bonus")!.ReplaceWith(XElement.Parse("<bonus><conditionmonitor><overflow>1</overflow></conditionmonitor></bonus>"));
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(
+            row, 1, 1, ["SR5"], out var admitted, careerCondition5497: true));
+        Assert.IsTrue(admitted.IsEnabled, string.Join(",", admitted.Blockers));
+        Assert.AreEqual(1, admitted.BaseBonuses!.ConditionOverflow5497);
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(
+            row, 1, 1, ["SR5"], out var unsupported));
+        Assert.IsFalse(unsupported.IsEnabled);
+    }
+
+    [TestMethod]
+    public void Current_racial_catalog_retains_pixie_magic_and_critter_effects()
+    {
+        var document = XDocument.Load(Path.Combine(FindCoreRoot(), "Chummer", "data", "metatypes.xml"));
+        var row = document.Root!.Element("metatypes")!.Elements("metatype")
+            .Single(candidate => candidate.Element("name")!.Value == "Pixie");
+        var context = CharacterCreationMetatypeSourceContextAuthority.Unavailable with
+        {
+            MetatypeKarmaMultiplier = 1, MinimumInitiativeDiceFallback = 1,
+            EnabledSourcebooks = [row.Element("source")!.Value], Blockers = [], IsAuthoritative = true
+        };
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectPixie9115(
+            row, context, null, out var option));
+        Assert.IsTrue(option.IsEnabled, string.Join(",", option.Blockers));
+        Assert.AreEqual(true, option.BaseBonuses!.InnateMagic9115);
+        Assert.AreEqual(true, option.BaseBonuses.CritterTab9115);
     }
 
     /// <summary>

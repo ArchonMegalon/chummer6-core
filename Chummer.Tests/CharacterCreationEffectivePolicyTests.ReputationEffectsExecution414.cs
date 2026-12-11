@@ -4,8 +4,10 @@ using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Xml;
+using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReadyContext = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
 using static Chummer.Application.Characters.CharacterCareerReputationProjector;
@@ -21,11 +23,15 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void Reputation414_Preserved_custom_awareness_and_shipped_Erased_compute_on_the_real_graph(
         bool preserved, bool erased, int uncapped, int total)
     {
-        using var context = ReputationContext414(preserved, erased);
+        using var context = ReputationContext414(preserved: false, erased: erased, includeGearReview: true);
         string saved = JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value);
-        var fixture = PrepareReputation414(context);
+        var fixture = PrepareReputation414(context, useSavedSelections: true);
         var execution = fixture.Execution;
-        var result = execution.Creation;
+        var retained = ProjectRetainedReputation414(context, fixture, rows =>
+        {
+            if (preserved) rows.Add(Improvement414("PublicAwareness", "6", custom: true));
+        });
+        var result = retained.Creation;
         Assert.AreEqual(uncapped, result.Reputation.Inputs.PublicAwarenessImprovement);
         Assert.AreEqual(uncapped, result.Reputation.CalculatedPublicAwareness);
         Assert.AreEqual(total, result.Reputation.TotalPublicAwareness);
@@ -47,7 +53,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             XDocument.Parse(native.CharacterXml, LoadOptions.PreserveWhitespace).Root!, native.OrderedDeltas,
             out var finish, out string error), error);
         Assert.IsTrue(finish!.Calculation.Reputation.Inputs.IsCareer);
-        Assert.AreEqual(total, finish.Calculation.Reputation.TotalPublicAwareness);
+        Assert.AreEqual(total, retained.Career.Reputation.TotalPublicAwareness);
+        Assert.AreEqual(0, finish.Calculation.Reputation.TotalPublicAwareness);
+        if (preserved)
+            Assert.IsFalse(execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
+                retained.FinalGraph, native.OrderedDeltas, out _, out _));
         Assert.AreEqual("{}", JsonSerializer.Serialize(execution));
         Assert.AreEqual("{}", JsonSerializer.Serialize(finish));
         Assert.Throws<NotSupportedException>(() => JsonSerializer.Deserialize<CharacterCreationReputationEffectsExecution>(
@@ -61,7 +71,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Fresh_cold_sources_recompute_equal_graphs_deltas_contributors_without_ambient_fallback()
     {
-        using var context = ReputationContext414();
+        using var context = ReputationContext414(preserved: false);
         var fixture = PrepareReputation414(context);
         var captured = CharacterCreationSelectedCompletionEvaluator.Capture(fixture.Original, fixture.Bootstrap,
             fixture.Inputs, fixture.Request, ruleSources: new(fixture.Capture, context.Queries));
@@ -106,21 +116,35 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Unknown_retained_effect_is_unhandled_despite_identical_totals()
     {
-        using var context = ReputationContext414(unknown: true);
-        using var control = ReputationContext414();
-        var fixture = PrepareReputation414(context);
-        var ordinary = PrepareReputation414(control);
-        Assert.AreEqual(ordinary.Execution.Creation.Reputation, fixture.Execution.Creation.Reputation);
-        Assert.AreEqual(ordinary.Execution.Creation.UnhandledImprovementIndexes.Count + 1,
-            fixture.Execution.Creation.UnhandledImprovementIndexes.Count);
-        Assert.IsTrue(fixture.Execution.Creation.UnhandledImprovementIndexes.Contains(1));
-        Assert.AreNotEqual(fixture.Execution.BindingDigest, ordinary.Execution.BindingDigest);
+        using var context = ReputationContext414(preserved: false, includeGearReview: true);
+        var fixture = PrepareReputation414(context, useSavedSelections: true);
+        var ordinary = ProjectRetainedReputation414(context, fixture,
+            rows => rows.Add(Improvement414("PublicAwareness", "6", custom: true)));
+        var retained = ProjectRetainedReputation414(context, fixture, rows => rows.Add(
+            Improvement414("PublicAwareness", "6", custom: true),
+            Improvement414("FutureEffect414", "uninterpreted-private-input")));
+        Assert.AreEqual(ordinary.Creation.Reputation, retained.Creation.Reputation);
+        Assert.AreEqual(ordinary.Creation.UnhandledImprovementIndexes.Count + 1,
+            retained.Creation.UnhandledImprovementIndexes.Count);
+        Assert.IsTrue(retained.Creation.UnhandledImprovementIndexes.Contains(1));
+        // A saved Career source digest binds retained unknown rows even when totals agree.
+        Assert.AreNotEqual(ordinary.SavedCareer.SourceDigest, retained.SavedCareer.SourceDigest);
         var native = ProjectNative414(fixture);
         Assert.IsTrue(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
             XDocument.Parse(native.CharacterXml, LoadOptions.PreserveWhitespace).Root!, native.OrderedDeltas,
             out var finish, out _));
+        CollectionAssert.AreEqual(retained.Creation.UnhandledImprovementIndexes.ToArray(),
+            retained.Career.UnhandledImprovementIndexes.ToArray(),
+            "Retained creation=" + string.Join(",", retained.Creation.UnhandledImprovementIndexes)
+            + " career=" + string.Join(",", retained.Career.UnhandledImprovementIndexes)
+            + " creation types=" + string.Join(",", retained.CreationGraph.Descendants("improvementttype").Select(row => row.Value))
+            + " career types=" + string.Join(",", retained.FinalGraph.Descendants("improvementttype").Select(row => row.Value)));
         CollectionAssert.AreEqual(fixture.Execution.Creation.UnhandledImprovementIndexes.ToArray(),
-            finish!.Calculation.UnhandledImprovementIndexes.ToArray());
+            finish!.Calculation.UnhandledImprovementIndexes.ToArray(),
+            "Bound creation=" + string.Join(",", fixture.Execution.Creation.UnhandledImprovementIndexes)
+            + " career=" + string.Join(",", finish.Calculation.UnhandledImprovementIndexes));
+        Assert.IsFalse(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
+            retained.FinalGraph, native.OrderedDeltas, out _, out _));
     }
 
     [TestMethod]
@@ -138,10 +162,19 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [DataRow("divisor-overflow")]
     public void Reputation414_Relevant_malformed_ambiguous_and_impossible_values_reject(string change)
     {
-        using var context = ReputationContext414();
-        var root = PrepareReputation414(context).Execution.CopyCompiledGraph();
+        // Graph-parser inputs are independent of stage admission. Creation
+        // deliberately rejects retained effects before attribute allocation.
+        var root = XElement.Parse("""
+            <character><created>False</created>
+            <streetcred>0</streetcred><notoriety>0</notoriety><publicawareness>0</publicawareness>
+            <burntstreetcred>0</burntstreetcred><expenses/><improvements/></character>
+            """);
         var rows = root.Element("improvements")!;
-        var row = rows.Elements().First();
+        var row = Improvement414("PublicAwareness", "6", custom: true);
+        rows.Add(row);
+        Assert.IsTrue(TryEvaluateGraph(root, new(false), CharacterReputationPhase.Creation,
+            out var baseline, out string baselineError), baselineError);
+        Assert.AreEqual(6, baseline!.Reputation.TotalPublicAwareness);
         switch (change)
         {
             case "malformed": row.SetElementValue("val", "private-invalid-value"); break;
@@ -169,8 +202,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Exact_names_partitions_unique_and_precedence_ties_keep_canonical_contributors()
     {
-        using var context = ReputationContext414();
-        var root = PrepareReputation414(context).Execution.CopyCompiledGraph();
+        var root = ReputationGraph414();
         root.Element("improvements")!.ReplaceNodes(
             Improvement414("PublicAwareness", "2"),
             Improvement414("PublicAwareness", "2", unique: "precedence0"),
@@ -194,27 +226,30 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Actual_finish_graph_switches_create_career_conditions_without_defaulting_unknown_conditions()
     {
-        using var context = ReputationContext414(extra: rows => rows.Add(
+        using var context = ReputationContext414(preserved: false, erased: false, includeGearReview: true);
+        var fixture = PrepareReputation414(context, useSavedSelections: true);
+        var retained = ProjectRetainedReputation414(context, fixture, rows => rows.Add(
             Improvement414("PublicAwareness", "2", condition: "create"),
             Improvement414("PublicAwareness", "5", condition: "career"),
             Improvement414("PublicAwareness", "100", condition: "Career"),
             Improvement414("PublicAwareness", "100", condition: "create "),
             Improvement414("PublicAwareness", "100", enabled: 0),
-            Improvement414("PublicAwareness", "100", addToRating: 1)), preserved: false, erased: false);
-        var fixture = PrepareReputation414(context);
-        Assert.AreEqual(2, fixture.Execution.Creation.Reputation.TotalPublicAwareness);
+            Improvement414("PublicAwareness", "100", addToRating: 1)));
+        Assert.AreEqual(2, retained.Creation.Reputation.TotalPublicAwareness);
         var native = ProjectNative414(fixture);
         var finalGraph = XDocument.Parse(native.CharacterXml, LoadOptions.PreserveWhitespace).Root!;
         Assert.IsTrue(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
-            finalGraph, native.OrderedDeltas, out var finish, out string error), error);
-        Assert.AreEqual(5, finish!.Calculation.Reputation.TotalPublicAwareness);
-        Assert.IsTrue(fixture.Execution.Creation.Improvements[0].Applicable);
-        Assert.IsFalse(finish.Calculation.Improvements[0].Applicable);
-        Assert.IsFalse(fixture.Execution.Creation.Improvements[1].Applicable);
-        Assert.IsTrue(finish.Calculation.Improvements[1].Applicable);
-        Assert.IsTrue(finish.Calculation.Improvements.Skip(2).All(row => !row.Applicable));
-        Assert.IsFalse(TryEvaluateGraph(finalGraph, new(false), CharacterReputationPhase.Creation, out _, out _));
-        Assert.IsFalse(TryEvaluateGraph(fixture.Execution.CopyCompiledGraph(), new(false), CharacterReputationPhase.Career, out _, out _));
+            finalGraph, native.OrderedDeltas, out _, out string error), error);
+        Assert.AreEqual(5, retained.Career.Reputation.TotalPublicAwareness);
+        Assert.IsTrue(retained.Creation.Improvements[0].Applicable);
+        Assert.IsFalse(retained.Career.Improvements[0].Applicable);
+        Assert.IsFalse(retained.Creation.Improvements[1].Applicable);
+        Assert.IsTrue(retained.Career.Improvements[1].Applicable);
+        Assert.IsTrue(retained.Career.Improvements.Skip(2).All(row => !row.Applicable));
+        Assert.IsFalse(TryEvaluateGraph(retained.FinalGraph, new(false), CharacterReputationPhase.Creation, out _, out _));
+        Assert.IsFalse(TryEvaluateGraph(retained.CreationGraph, new(false), CharacterReputationPhase.Career, out _, out _));
+        Assert.IsFalse(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
+            retained.FinalGraph, native.OrderedDeltas, out _, out _));
     }
 
     [TestMethod]
@@ -223,8 +258,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [DataRow(false, false, true)]
     public void Reputation414_Custom_Erased_keeps_legacy_contributor_presence(bool normalPartition, bool unique, bool erased)
     {
-        using var context = ReputationContext414();
-        var root = PrepareReputation414(context).Execution.CopyCompiledGraph();
+        var root = ReputationGraph414();
         root.Element("improvements")!.ReplaceNodes(Improvement414("PublicAwareness", "6"),
             Improvement414("Erased", "0", custom: true, unique: unique ? "same" : ""));
         if (normalPartition) root.Element("improvements")!.Add(Improvement414("Erased", "0"));
@@ -236,8 +270,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Expense_rounding_and_signed_aggregate_rounding_reuse_canonical_arithmetic()
     {
-        using var context = ReputationContext414();
-        var root = PrepareReputation414(context).Execution.CopyCompiledGraph();
+        var root = ReputationGraph414();
         root.Element("improvements")!.ReplaceNodes(Improvement414("StreetCred", "0.1"),
             Improvement414("StreetCred", "0.1"), Improvement414("PublicAwareness", "-0.1"),
             Improvement414("PublicAwareness", "-0.1"));
@@ -256,16 +289,26 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Actual_finish_parser_may_remove_indentation_but_cannot_rebind_exact_names()
     {
-        using var context = ReputationContext414(extra: rows =>
+        using var context = ReputationContext414(preserved: false, includeGearReview: true);
+        var fixture = PrepareReputation414(context, useSavedSelections: true);
+        var retained = ProjectRetainedReputation414(context, fixture, rows =>
         {
-            var row = rows.Elements().First();
-            row.SetElementValue("improvedname", " exact name ");
+            var row = Improvement414("PublicAwareness", "6", custom: true, name: " exact name ");
             row.AddFirst(new XText("\n    "));
             row.Add(new XText("\n"));
+            rows.Add(row);
         });
-        var fixture = PrepareReputation414(context);
+        Assert.AreEqual(" exact name ", retained.SavedCareer.Improvements[0].ImprovedName);
+        var trimmed = new XElement(retained.FinalGraph);
+        trimmed.Element("improvements")!.Elements().First().SetElementValue("improvedname", "exact name");
+        var renamed = ReadRetainedCareer414(context, fixture.Original, trimmed);
+        Assert.AreEqual(retained.SavedCareer.Reputation, renamed.Reputation);
+        Assert.AreNotEqual(retained.SavedCareer.SourceDigest, renamed.SourceDigest);
         var native = ProjectNative414(fixture);
         var graph = XDocument.Parse(native.CharacterXml, LoadOptions.PreserveWhitespace).Root!;
+        // Formatting may change on the actual bound, source-compiled Finish graph.
+        graph.Element("improvements")!.Elements().First().AddFirst(new XText("\n    "));
+        graph = XDocument.Parse(graph.ToString(), LoadOptions.None).Root!;
         Assert.IsTrue(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
             graph, native.OrderedDeltas, out _, out string error), error);
         graph.Element("improvements")!.Elements().First().SetElementValue("improvedname", "exact name");
@@ -276,10 +319,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Equal_total_observation_request_and_capture_substitutions_reject()
     {
-        using var context = ReputationContext414();
-        using var foreignContext = ReputationContext414();
+        using var context = ReputationContext414(preserved: false);
+        // Equivalent captures are portable; this substitution must actually change
+        // retained rules while keeping the calculated reputation equal.
+        using var foreignContext = ReputationContext414(preserved: false, orderedHistory: true);
         var fixture = PrepareReputation414(context);
         var foreign = PrepareReputation414(foreignContext);
+        Assert.AreNotEqual(fixture.Capture.IntegrityDigest, foreign.Capture.IntegrityDigest);
         Assert.AreEqual(fixture.Execution.Creation.Reputation, foreign.Execution.Creation.Reputation);
         var original = fixture.Original;
         var changedDocument = original.Document with { State = original.Document.State with { Payload = original.Document.Content + "\n" } };
@@ -321,9 +367,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             ? row with { AfterValue = "substituted" } : row).ToArray();
         Assert.IsFalse(fixture.Execution.TryEvaluateFinalGraph(original, fixture.Bootstrap, fixture.Request,
             graph, changedDeltas, out _, out _));
-        var retained = graph.Element("improvements")!.Elements().First();
+        var retained = graph.Element("improvements")!.Elements().Single(row => row.Element("improvementttype")?.Value == "Erased");
         retained.SetElementValue("val", 5);
-        graph.SetElementValue("publicawareness", 1); // Equal total is not equal provenance.
+        // Erased is presence-based: changing its value preserves the total, not its provenance.
+        Assert.IsTrue(TryEvaluateGraph(graph, new(false), CharacterReputationPhase.Career, out var changedReputation, out _));
+        Assert.AreEqual(fixture.Execution.Creation.Reputation.TotalPublicAwareness, changedReputation!.Reputation.TotalPublicAwareness);
         Assert.IsFalse(fixture.Execution.TryEvaluateFinalGraph(original, fixture.Bootstrap, fixture.Request,
             graph, native.OrderedDeltas, out _, out _));
     }
@@ -331,7 +379,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Missing_settings_capture_original_and_cancelled_execution_fail_closed()
     {
-        using var context = ReputationContext414();
+        using var context = ReputationContext414(preserved: false);
         var fixture = PrepareReputation414(context);
         foreach (var capture in new CharacterCreationRuleSourceCapture?[] { null, new MissingReputationSettings414(fixture.Capture) })
             Assert.IsFalse(CharacterCreationReputationEffectsExecution.TryEvaluate(fixture.Original, fixture.Bootstrap,
@@ -347,7 +395,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Reputation414_Career_entrypoints_keep_their_creation_guard_and_calculation()
     {
-        using var context = ReputationContext414();
+        using var context = ReputationContext414(preserved: false);
         var fixture = PrepareReputation414(context);
         Assert.IsFalse(CharacterCareerReputationProjector.TryRead(fixture.Original, context.Resolver, out _, out string error));
         Assert.AreEqual("reputation_workspace_not_career", error);
@@ -368,15 +416,120 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     private static ReadyContext ReputationContext414(bool preserved = true, bool erased = true, bool unknown = false,
-        Action<XElement>? extra = null)
-        => ReadyContext.Create(false, includeNonEmptyPurchases: erased, qualityName: erased ? "Erased" : null, beforeDrafts: root =>
+        Action<XElement>? extra = null, bool orderedHistory = false, bool includeGearReview = false)
+        => ReadyContext.Create(includeGearReview, includeNonEmptyPurchases: erased, qualityName: erased ? "Erased" : null, beforeDrafts: root =>
         {
             var rows = root.Element("improvements");
             if (rows is null) { rows = new XElement("improvements"); root.Add(rows); }
             if (preserved) rows.Add(Improvement414("PublicAwareness", "6", custom: true));
             if (unknown) rows.Add(Improvement414("FutureEffect414", "uninterpreted-private-input"));
             extra?.Invoke(rows);
-        }, prepareSource: _ => { });
+        }, prepareSource: _ => { }, amendSettings: orderedHistory
+            ? settings => settings.SetElementValue("compensateskillgroupkarmadifference", "True") : null);
+
+    private static XElement ReputationGraph414() => XElement.Parse("""
+        <character><created>False</created>
+        <streetcred>0</streetcred><notoriety>0</notoriety><publicawareness>0</publicawareness>
+        <burntstreetcred>0</burntstreetcred><expenses/><improvements/></character>
+        """);
+
+    private static RetainedReputation414 ProjectRetainedReputation414(ReadyContext context,
+        ReputationCase414 fixture, Action<XElement> configure)
+    {
+        // The public projector preserves imported effects on a detached input. This
+        // is not Creation admission: never reseal bootstrap/draft authority for it.
+        var originalGraph = fixture.OriginalSource.CopyDocument().Root!;
+        configure(originalGraph.Element("improvements")!);
+        var retainedRows = originalGraph.Element("improvements")!.Elements().Select(row => new XElement(row)).ToArray();
+        var original = fixture.Original with { Document = fixture.Original.Document with
+            { State = fixture.Original.Document.State with { Payload = originalGraph.ToString(SaveOptions.DisableFormatting) } } };
+        var source = context.Resolver.TryCreateContext(fixture.Original.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCreationDefaultStartingNuyen(out var cash));
+        Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var lifestyles));
+        Assert.IsTrue(CharacterCreationFinalizationStartingCashRules.TryPrepare(cash, lifestyles,
+            new(cash!.AuthorityDigest, cash.Dice), out var authority));
+        Assert.IsTrue(CharacterCreationFinalizationProjector.TryProject(original, out string xml,
+            out _, out _, out _, out _, out _, out var blockers, fixture.Inputs.Contacts.CarryoverPolicy, authority),
+            string.Join(",", blockers));
+        var finalGraph = XDocument.Parse(xml, LoadOptions.PreserveWhitespace).Root!;
+        var projectedRows = finalGraph.Element("improvements")!.Elements().ToArray();
+        Assert.IsTrue(projectedRows.Length >= retainedRows.Length);
+        for (int index = 0; index < retainedRows.Length; index++)
+            Assert.IsTrue(XNode.DeepEquals(
+                XElement.Parse(retainedRows[index].ToString(), LoadOptions.None),
+                XElement.Parse(projectedRows[index].ToString(), LoadOptions.None)), "Retained row provenance changed.");
+        // Real source-compiled selected effects remain after the retained prefix.
+        var compiledRows = fixture.Execution.CopyCompiledGraph().Element("improvements")!.Elements().ToArray();
+        Assert.AreEqual(retainedRows.Length + compiledRows.Length, projectedRows.Length);
+        CollectionAssert.AreEqual(compiledRows.Select(row => row.Element("improvementttype")!.Value).ToArray(),
+            projectedRows.Skip(retainedRows.Length).Select(row => row.Element("improvementttype")!.Value).ToArray());
+        var creationGraph = fixture.Execution.CopyCompiledGraph();
+        creationGraph.Element("improvements")!.AddFirst(retainedRows.Select(row => new XElement(row)));
+        Assert.IsTrue(TryEvaluateGraph(creationGraph, new(false), CharacterReputationPhase.Creation,
+            out var creation, out string error), error);
+        Assert.IsTrue(TryEvaluateGraph(finalGraph, new(false), CharacterReputationPhase.Career, out var career, out error), error);
+        var savedCareer = ReadRetainedCareer414(context, original, finalGraph);
+        Assert.AreEqual(career!.Reputation, savedCareer.Reputation);
+        AssertSame396(JsonSerializer.Serialize(career.Improvements), JsonSerializer.Serialize(savedCareer.Improvements));
+        if (retainedRows.Length > 0) AssertRetainedImportRefused414(context, fixture, originalGraph);
+        AssertSame396(JsonSerializer.Serialize(fixture.Original), JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value));
+        return new(creationGraph, finalGraph, creation!, career, savedCareer);
+    }
+
+    private static void AssertRetainedImportRefused414(ReadyContext context, ReputationCase414 fixture, XElement graph)
+    {
+        // Recreate only the pre-allocation fixture through its real bootstrap and
+        // prerequisite services. Never transplant or reseal confirmed draft history.
+        var store = new FileWorkspaceStore(Path.Combine(context.Directory, "import-refusal-" + Guid.NewGuid().ToString("N")));
+        var id = new CharacterWorkspaceId(Guid.NewGuid().ToString("N"));
+        var document = new WorkspaceDocument(new WorkspacePayloadEnvelope("sr5", 1, "sr5/chum5-xml",
+            graph.ToString(SaveOptions.DisableFormatting)));
+        Assert.IsTrue(CharacterCreationBootstrapAuthority.TryPrepareBinding(id, document, context.Resolver,
+            out var binding, out _, out var blockers), string.Join(",", blockers));
+        document = document with { State = document.State with
+            { AuxiliaryState = new WorkspaceDocumentAuxiliaryState(CharacterCreationBootstrapBinding: binding) } };
+        Assert.IsTrue(((ICharacterCreationBootstrapAtomicCreateCapability)store)
+            .CreateCharacterCreationBootstrapWorkspaceDocument(id, document).Success);
+        var prerequisites = new CharacterCreationPrerequisiteService(store, context.Queries, context.Resolver);
+        var state = prerequisites.Load(new(id)).Value!;
+        var selection = fixture.Inputs.Skills.PrerequisiteDraft;
+        var ranks = selection.Assignments.ToDictionary(row => row.CategoryId, row => row.Rank);
+        var preview = prerequisites.Preview(new(state.Binding, ranks)
+        {
+            HeritageSelectionId = selection.HeritageSelection!.SelectionId,
+            TalentSelectionId = selection.TalentSelection!.SelectionId
+        }).Value!;
+        var confirmed = prerequisites.Confirm(new(preview.Binding, ranks, preview.PreviewDigest, ExplicitlyConfirmed: true)
+        {
+            HeritageSelectionId = selection.HeritageSelection.SelectionId,
+            TalentSelectionId = selection.TalentSelection.SelectionId
+        });
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, confirmed.Outcome, string.Join(",", confirmed.Blockers));
+        string before = JsonSerializer.Serialize(store.Get(id).Value);
+        var attributes = new CharacterCreationAttributesService(store, context.Resolver);
+        var loaded = attributes.Load(new(id));
+        Assert.IsNotNull(loaded.Value);
+        CollectionAssert.Contains(loaded.Value.Blockers.ToArray(), CharacterCreationAttributesBlockers.LegacyAttributeStateRequiresImport);
+        Assert.IsFalse(loaded.Value.CanEdit);
+        var attributePreview = attributes.Preview(new(loaded.Value.Binding, []));
+        Assert.IsNotNull(attributePreview.Value);
+        var refused = attributes.Confirm(new(loaded.Value.Binding, [], attributePreview.Value.PreviewDigest, ExplicitlyConfirmed: true));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, refused.Outcome);
+        CollectionAssert.Contains(refused.Blockers.ToArray(), CharacterCreationAttributesBlockers.LegacyAttributeStateRequiresImport);
+        AssertSame396(before, JsonSerializer.Serialize(store.Get(id).Value));
+    }
+
+    private static CharacterCareerReputationSnapshot ReadRetainedCareer414(ReadyContext context,
+        WorkspaceStoredDocument original, XElement graph)
+    {
+        var observation = original with { Document = original.Document with
+            { State = original.Document.State with { Payload = graph.ToString(SaveOptions.DisableFormatting) } } };
+        Assert.IsTrue(CharacterCareerReputationProjector.TryRead(observation, context.Resolver, out var read, out string error), error);
+        return read!;
+    }
+
+    private sealed record RetainedReputation414(XElement CreationGraph, XElement FinalGraph,
+        GraphEvaluation Creation, GraphEvaluation Career, CharacterCareerReputationSnapshot SavedCareer);
 
     private static XElement Improvement414(string type, string value, bool custom = false, string unique = "",
         string name = "", string condition = "", int enabled = 1, int addToRating = 0)
@@ -384,7 +537,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             new XElement("enabled", enabled), new XElement("custom", custom), new XElement("unique", unique),
             new XElement("improvedname", name), new XElement("condition", condition), new XElement("addtorating", addToRating));
 
-    private static ReputationCase414 PrepareReputation414(ReadyContext context)
+    private static ReputationCase414 PrepareReputation414(ReadyContext context, bool useSavedSelections = false)
     {
         var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
         IOwnerBoundCharacterCreationCompletionReader reader = new OwnerBoundCharacterCreationCompletionReader(
@@ -398,6 +551,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             RuleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1,
             RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest
         };
+        // Detached legacy projection consumes confirmed drafts. Compare it with
+        // those same selections, not OriginalRequest396's extra College Education
+        // proposal (whose knowledge effects have not been confirmed in that draft).
+        if (useSavedSelections)
+            request = request with { Selections = Request(inputs, CharacterCreationPolicyRequirement.None).Selections };
         var original = context.Store.Get(context.WorkspaceId).Value!;
         var bootstrap = inputs.OriginalCharacter!.BootstrapSourceSnapshot.Deserialize<CharacterCreationCompletionBootstrapSnapshot>()!;
         Assert.IsTrue(((ICharacterCreationRuleSourceCapture)context.Resolver).TryCaptureRuleSources(original.Document.Content, out var capture));

@@ -24,7 +24,7 @@ public sealed partial class FileWorkspaceStore
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return CharacterCreationKarmaFinalizationTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
                 return CharacterCreationKarmaFinalizationTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);

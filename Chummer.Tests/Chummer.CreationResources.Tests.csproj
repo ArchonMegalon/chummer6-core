@@ -116,6 +116,8 @@
     <Compile Include="CharacterCareerReputationProjectorTests.cs" />
     <Compile Include="FileWorkspaceStoreRetainedRuleSourceTests.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SourceHistory540.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.RetainedInput540.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.HistoricalPolicy540.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Mechanics695.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Mechanics739.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SourceScopes696.cs" />
@@ -125,6 +127,7 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.GraphReconciliation.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SelectedGrants.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.GraphHistoryReplay.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.GraphSkillProjection.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SkillExecutionEvidence.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ConfiguredSkillLimits.cs" />
     <Compile Include="CharacterCreationCompletionPlannerTests.KnowledgeModifiers.cs" />
@@ -139,5 +142,8 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
     <PackageReference Include="MSTest.TestAdapter" Version="4.1.0" />
     <PackageReference Include="MSTest.TestFramework" Version="4.1.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="TestFiles/CompletionHistory/*.zip" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -144,6 +144,9 @@ internal sealed record CharacterCreationSelectedCompletionEvaluation(
     CharacterCreationCompletionPoolBalances Balances,
     string ReplayDigest)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationVehicleCompletionReview? Vehicles { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationLoadoutCompletionProjection? Loadout { get; init; }
 

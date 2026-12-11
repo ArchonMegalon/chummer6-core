@@ -21,6 +21,28 @@ public sealed class CharacterCreationLifestylesServiceTests
     private static readonly Guid QualitySourceId = Guid.Parse("22222222-3333-4444-8555-666666666666");
 
     [TestMethod]
+    public void Current_ware_and_quality_costs_use_native_occurrences_not_owner_or_channel_sums()
+    {
+        Assert.IsTrue(CharacterCreationLifestyleImprovementRules.TryProjectPurchasedQualityCosts(
+            [QualityCostSelection()], out var qualityCosts));
+        string digest = CharacterCreationFinalizationDigest.Compute("source-proven-ware-fixture");
+        Guid owner = Guid.NewGuid();
+        var costs = new CharacterLifestyleWareCosts(digest,
+            [new(owner, QualitySourceId, "Bioware", digest, 0, -10m),
+             new(owner, QualitySourceId, "Bioware", digest, 1, -20m)]);
+        var authority = Authority() with { MetatypeCostPercent = 20m, PurchasedQualityCosts = qualityCosts, WareCosts = costs };
+        authority = authority with { AuthorityDigest = CharacterCreationLifestylesRules.ComputeAuthorityDigest(authority) };
+        Assert.IsTrue(CharacterCreationLifestylesRules.TryProject(Configuration(LifestyleId), authority,
+            out var priced, out var blockers), string.Join(',', blockers));
+        // Native ValueOf returns both ordinary contributors; Lifestyle.GetTotalMonthlyCost
+        // multiplies each, even for one owner and the same LifestyleCost channel.
+        Assert.AreEqual(2000m * 1.2m * 1.1m * 0.9m * 0.8m, priced.Economics.CostPerIncrement);
+        Assert.IsFalse(CharacterCreationLifestylesRules.IsValidWareCostShape(costs with
+            { Occurrences = [costs.Occurrences[0], costs.Occurrences[0]] }));
+        Assert.IsFalse(JsonSerializer.Serialize(Authority()).Contains("WareCosts", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     [DataRow("10", "20", "standard", false)]
     [DataRow("-10", "10", "standard", false)]
     [DataRow("-20", "-10", "standard", false)]

@@ -85,7 +85,7 @@ public sealed partial class OwnerBoundCharacterCreationAttributesService
                     CharacterCreationFinalizationDigest.Compute(selections), allocations);
                 var proposal = ledger[^1].Baseline.Review.Review.Request with
                 {
-                    InputsSnapshotDigest = inputs.SnapshotDigest, Selections = selections, AttributesReplacement = intent,
+                    InputsSnapshotDigest = inputs.SnapshotDigest, Selections = selections, AttributesReplacement = intent, ContactsReplacement = null,
                     EffectivePolicyDigest = inputs.EffectivePolicy!.PolicyDigest,
                     PolicyConsumptionSchema = CharacterCreationPolicyConsumption.SchemaV1,
                     CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
@@ -171,15 +171,18 @@ public sealed partial class OwnerBoundCharacterCreationAttributesService
         }
     }
 
-    private static CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> LoadRebaseInputs(
+    internal static CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> LoadRebaseInputs(
         IWorkspaceStore view, ICharacterSourceDataResolver resolver, ICharacterFileQueries queries,
-        WorkspaceStoredDocument original, CancellationToken cancellationToken)
+        WorkspaceStoredDocument original, CancellationToken cancellationToken,
+        Action<CharacterCreationRuleSourceCapture>? captured = null)
         => OwnerBoundCharacterCreationCompletionReader.LoadFromObservation(view, resolver, queries,
-            new(original.Id) { IncludeKarmaPurchasePolicy = true }, cancellationToken,
+            new(original.Id) { IncludeKarmaPurchasePolicy = true,
+                IncludeVehicleCompletion = original.Document.AuxiliaryState.CharacterCreationCompletionDrafts![^1]
+                    .Baseline.Review.Review.Request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 }, cancellationToken,
             includeLoadout: original.Document.AuxiliaryState.CharacterCreationCompletionDrafts![^1]
                 .Baseline.Review.Review.Request.Selections.Loadout is not null,
             includeEffectivePolicy: true, includeConsumerPolicy: true, knowledgeModifiers: true,
-            policyConsumption: true, includeOriginalCharacter: true, includeRuleSourceExecution: true,
+            policyConsumption: true, includeOriginalCharacter: true, includeRuleSourceExecution: true, captured: captured,
             ruleSourceExecutionSchema: original.Document.AuxiliaryState.CharacterCreationCompletionDrafts![^1]
                 .Baseline.Review.Review.Request.RuleSourceExecutionSchema switch
                 {

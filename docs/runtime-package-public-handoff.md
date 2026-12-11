@@ -1,5 +1,40 @@
 # Public Core runtime package handoff
 
+## Product source and package recipe are separate commits
+
+The product-source commit may change runtime code, project inputs and source
+tests. It cannot satisfy a previous release's recipe-only delta. PR 185 keeps
+the historical `1535d80aae4e64a4d01f4d2e0765295a6293aac5` recipe frozen while
+integrating the Android playtime source. `runtime-source-preseal.py --stage`
+positively identifies that source stage using the exact historical tool, lock
+and package-verifier bytes. A partial recipe update fails; a failed successor
+recipe never falls back to source-stage success.
+
+In this stage, `source-regressions` restores the actual checked-out product from
+the digest-locked owner feed and isolated, source-mapped package cache. It runs
+the existing authority, workspace and calendar regressions plus every changed
+`Chummer.Tests` fixture relative to verified main
+`4833329698172449d6f51d89a61198502ee4dc43`. The affected-test TRX must show each
+selected fixture executed and passed. Owner-package and sibling-DLL guards
+remain required. The required `no-siblings` job checks source success and the
+source boundary, and explicitly reports that runtime packages are unqualified.
+It does not pack, export or upload a runtime bundle, and publication is disabled.
+
+SDK extraction in source CI uses only the SHA-256-pinned extraction tool read
+from that immutable main commit. It calls that tool's existing digest-bound,
+bounded archive extractor with its fixed SDK SHA-512. This separates SDK archive
+integrity from release-recipe qualification. It does not substitute main's
+product files for the changed source or relax the runtime package CLI.
+
+After the product-source commit is accepted, a separate recipe commit pins its
+exact SHA, advances the candidate version, and updates the existing four allowed
+recipe files. Build-authority/project hashes and package inventories must come
+from the real recipe inputs and built, validated bytes. The full runtime
+repository validator and complete authority test suite then run before the
+unchanged isolated package consumer, receipt and export checks. Only this
+successful `recipe` stage can upload a runtime bundle or enter the main-push
+publisher. Source-stage success is never package or publication evidence.
+
 The Core package-plane workflow publishes a secret-free GitHub Release only
 after the exact `main` push passes the existing no-siblings package authority.
 This makes the runtime bundle readable by the public Hub workflow without a

@@ -46,14 +46,38 @@ public sealed partial class CharacterCreationSkillsService
             IReadOnlyList<CharacterCreationSkillAllocation> allocations,
             IReadOnlyList<CharacterCreationSkillGroupAllocation> groups)
         {
-            ArgumentNullException.ThrowIfNull(allocations);
-            ArgumentNullException.ThrowIfNull(groups);
-            var result = EvaluatePreparedState(_state,
-                new(_state.Binding, allocations.ToArray(), groups.ToArray()), []).Result;
+            var result = Evaluate(allocations, groups);
             // Projected group membership/source anchors must not expose arrays
             // retained by the private rules snapshot either.
             return JsonSerializer.Deserialize<CharacterCreationFoundationResult<CharacterCreationSkillsPreview>>(
                 JsonSerializer.SerializeToUtf8Bytes(result))!;
+        }
+
+        /// <summary>
+        /// Test a local edit without exporting a projection or changing this
+        /// snapshot. Staging permits an incomplete native-language choice and
+        /// an unchanged draft; it never grants current confirmation authority.
+        /// </summary>
+        public bool CanStage(
+            IReadOnlyList<CharacterCreationSkillAllocation> allocations,
+            IReadOnlyList<CharacterCreationSkillGroupAllocation> groups)
+        {
+            var result = Evaluate(allocations, groups);
+            return result.Value is { } preview
+                && (result.Outcome == CharacterCreationFoundationOutcomes.Success && preview.CanConfirm && result.Blockers.Count == 0
+                    || result.Outcome == CharacterCreationFoundationOutcomes.Blocked
+                    && (result.Blockers.SequenceEqual(new[] { CharacterCreationSkillsBlockers.NativeLanguageRequired })
+                        || result.Blockers.SequenceEqual(new[] { CharacterCreationSkillsBlockers.DraftDuplicate })));
+        }
+
+        private CharacterCreationFoundationResult<CharacterCreationSkillsPreview> Evaluate(
+            IReadOnlyList<CharacterCreationSkillAllocation> allocations,
+            IReadOnlyList<CharacterCreationSkillGroupAllocation> groups)
+        {
+            ArgumentNullException.ThrowIfNull(allocations);
+            ArgumentNullException.ThrowIfNull(groups);
+            return EvaluatePreparedState(_state,
+                new(_state.Binding, allocations.ToArray(), groups.ToArray()), []).Result;
         }
     }
 }

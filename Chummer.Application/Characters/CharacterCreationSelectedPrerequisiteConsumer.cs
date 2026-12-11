@@ -57,9 +57,9 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
     internal static Execution? EvaluateFull(CharacterCreationMagicResonanceCompletionInputs inputs,
         CharacterCreationMagicResonanceCompletionProjection magic, CharacterCreationAttributeSkillsPreview skills,
         CharacterCreationQualitiesCompletionEvaluation qualities, string snapshot, string selectionsDigest,
-        CharacterCreationCompleteAssessment? completeAuthority = null)
+        CharacterCreationCompleteAssessment? completeAuthority = null, string? sourceExecutionSchema = null)
         => Evaluate(inputs.PrerequisiteDraft, inputs.SelectedTalent.GrantedQualitySources ?? [],
-            inputs.Attributes.Attributes, skills, qualities, snapshot, selectionsDigest, completeAuthority,
+            inputs.Attributes.Attributes, skills, qualities, snapshot, selectionsDigest, completeAuthority, sourceExecutionSchema,
             (XElement root, List<CharacterCreationFinalizationDelta> deltas, ref int order) =>
                 CharacterCreationAwakenedLegacyProjector.TryApply(root, inputs.PrerequisiteDraft,
                     skills.Attributes.Attributes, skills.Skills, skills.SkillGroups, inputs, magic, snapshot, deltas, ref order));
@@ -68,9 +68,9 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
         IReadOnlyList<CharacterCreationAttributeProjection> originalAttributes,
         CharacterCreationSelectedMagicAuthority magic, CharacterCreationAttributeSkillsPreview skills,
         CharacterCreationQualitiesCompletionEvaluation qualities, string snapshot, string selectionsDigest,
-        CharacterCreationCompleteAssessment? completeAuthority = null)
+        CharacterCreationCompleteAssessment? completeAuthority = null, string? sourceExecutionSchema = null)
         => Evaluate(prerequisite, magic.Talent.GrantedQualitySources ?? [], originalAttributes, skills, qualities,
-            snapshot, selectionsDigest, completeAuthority,
+            snapshot, selectionsDigest, completeAuthority, sourceExecutionSchema,
             (XElement root, List<CharacterCreationFinalizationDelta> deltas, ref int order) =>
                 CharacterCreationAwakenedLegacyProjector.TryApplySelected(root, prerequisite, originalAttributes,
                     skills.Attributes.Attributes, skills.Skills, skills.SkillGroups, magic, snapshot, deltas, ref order));
@@ -79,7 +79,8 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
         IReadOnlyList<CharacterCreationTalentQualitySource> talentSources,
         IReadOnlyList<CharacterCreationAttributeProjection> originalAttributes,
         CharacterCreationAttributeSkillsPreview skills, CharacterCreationQualitiesCompletionEvaluation qualities,
-        string snapshot, string selectionsDigest, CharacterCreationCompleteAssessment? completeAuthority, ApplyTalent apply)
+        string snapshot, string selectionsDigest, CharacterCreationCompleteAssessment? completeAuthority,
+        string? sourceExecutionSchema, ApplyTalent apply)
     {
         try
         {
@@ -91,14 +92,16 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
             foreach (string flag in Flags) root.Add(new XElement(flag, "False"));
             var deltas = new List<CharacterCreationFinalizationDelta>();
             int order = 0;
+            // Keep the semantics admitted by the caller's private source execution;
+            // an omitted version still uses the historical quality projector.
             CharacterCreationFinalizationProjector.BuildQualityAndEffectGraph(root, qualities.Selections,
                 checked((int)skills.Attributes.CreationKarmaBudget.Total),
                 checked((int)skills.Attributes.CreationKarmaBudget.Used), qualities.KarmaRemaining,
-                qualities.SourceAnchorIds, snapshot, deltas, ref order);
+                qualities.SourceAnchorIds, snapshot, deltas, ref order, sourceExecutionSchema);
             if (!CharacterCreationPriorityRacialQualities.TryApply(root, heritage, prerequisite.DraftDigest, deltas, ref order)
                 || !CharacterCreationMetatypeBaseBonusMaterializer.TryApply(heritage, root, deltas, ref order)
                 || !apply(root, deltas, ref order)
-                || !TryCheckFinalGraph(root, prerequisite, talentSources, skills.Attributes.Attributes, out var checks)) return null;
+                || !TryCheckFinalGraph(root, prerequisite, talentSources, skills.Attributes.Attributes, out var checks, qualities.Selections)) return null;
             var execution = new Execution(new(CharacterCreationSelectedPrerequisiteEvaluation.SchemaV1, snapshot, selectionsDigest,
                 CharacterCreationFinalizationDigest.Compute(originalAttributes),
                 CharacterCreationFinalizationDigest.Compute(skills.Attributes.Attributes),
@@ -121,7 +124,8 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
     internal static bool TryCheckFinalGraph(XElement root, CharacterCreationPrerequisiteDraft prerequisite,
         IReadOnlyList<CharacterCreationTalentQualitySource> talentSources,
         IReadOnlyList<CharacterCreationAttributeProjection> attributes,
-        out CharacterCreationSelectedPrerequisiteCheck[] checks)
+        out CharacterCreationSelectedPrerequisiteCheck[] checks,
+        IReadOnlyList<CharacterCreationQualitySelection>? purchased = null)
     {
         checks = [];
         try
@@ -158,6 +162,16 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
                     XElement.Parse(source.CanonicalSourceXml), root, [], flags);
                 result.Add(new(origin, source.SourceId, CharacterCreationFinalizationDigest.Compute(source)));
             }
+            foreach (var selection in purchased ?? [])
+            {
+                if (!CharacterCreationForbiddenQualities.CanProject(selection.SourceNodeXml, selection.OwnedPrerequisite)
+                    || !(CharacterCreationForbiddenQualities.IsSupported(selection.SourceNodeXml)
+                        ? CharacterCreationForbiddenQualities.AllowsGraph(selection.SourceNodeXml, root)
+                        : CharacterCreationOwnedQualityPrerequisites.IsSatisfiedByGraph(selection.SourceNodeXml, root))) return false;
+                if (selection.OwnedPrerequisite is not null || CharacterCreationForbiddenQualities.IsSupported(selection.SourceNodeXml))
+                    result.Add(new("purchased", selection.SourceId.ToString("D"), selection.SourceNodeDigest));
+            }
+            if (result.Count > CharacterCreationSelectedPrerequisiteEvaluation.MaximumChecks) return false;
             checks = result.ToArray();
             return true;
         }

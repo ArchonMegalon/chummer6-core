@@ -230,10 +230,15 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Campaign518_current_character_must_keep_finalization_native_identity_and_retained_sources()
     {
-        using var context = ReputationContext414(preserved: false);
+        // Only ordered V4 history promises retained native anchors. Genuine
+        // no-order V2/V3 history deliberately keeps its original admission rules.
+        using var context = ReputationContext414(preserved: false, orderedHistory: true);
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        Finish518(context, store, Prepare518(context, store));
+        var prepared = Prepare518(context, store);
+        Finish518(context, store, prepared);
         var saved = store.Get(context.WorkspaceId).Value!;
+        Assert.AreEqual(CharacterCreationCompletionAuthority.SchemaV4,
+            saved.Document.AuxiliaryState.CharacterCreationFinalizationArchive!.CompletionAuthority!.Schema);
         byte[] before = File.ReadAllBytes(Record418(context));
         var xml = XDocument.Parse(saved.Document.Content);
         foreach (var identity in xml.Root!.Element("newskills")!.Descendants()
@@ -244,10 +249,64 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsFalse(store.ReplaceWorkspaceDocumentAndCheckpoint(context.WorkspaceId,
             saved.ContentRevision, replacement).Success);
         CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
+
+        // Reuse the same finalized runner for both reputation entry points. A
+        // new ordinary Career write still validates its frozen private history
+        // after live campaign authority is withdrawn, without reauthorizing it.
+        prepared.Authority.State = CharacterCreationCampaignState.Denied;
+        prepared.Authority.Failure = CharacterCreationCampaignFailure.Denied;
+        int reads = prepared.Authority.Reads;
+        string archive = JsonSerializer.Serialize(saved.Document.AuxiliaryState.CharacterCreationFinalizationArchive);
+        string finalization = JsonSerializer.Serialize(saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts);
+        string manifest = Manifest418(context).ToJsonString();
+        foreach (bool ownerBound in new[] { false, true })
+        {
+            var career = new WorkspaceCharacterCareerReputationService(store, context.Resolver,
+                ownerBound ? prepared.Owners : null);
+            var preview = career.Preview(new(context.WorkspaceId, Guid.NewGuid(),
+                CharacterCareerReputationOperation.AdjustManualAwards,
+                ownerBound ? new(4, 2, 6) : new(2, 1, 3), "campaign518-frozen-history"));
+            Assert.AreEqual(CharacterCareerReputationOutcome.Available, preview.Outcome, preview.Error);
+            before = File.ReadAllBytes(Record418(context));
+            Assert.AreEqual(CharacterCareerReputationOutcome.Conflict, career.Commit(preview.Preview!.Command).Outcome);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
+            var stale = career.Preview(preview.Preview.Command.Request with { OperationId = Guid.NewGuid() });
+            Assert.AreEqual(CharacterCareerReputationOutcome.Available, stale.Outcome, stale.Error);
+            var command = preview.Preview.Command with { ExplicitlyConfirmed = true };
+            var applied = career.Commit(command);
+            Assert.AreEqual(CharacterCareerReputationOutcome.Applied, applied.Outcome, applied.Error);
+            Assert.AreEqual(CharacterCareerReputationOutcome.Replayed, career.Commit(command).Outcome);
+            before = File.ReadAllBytes(Record418(context));
+            Assert.AreEqual(CharacterCareerReputationOutcome.Conflict,
+                career.Commit(stale.Preview!.Command with { ExplicitlyConfirmed = true }).Outcome);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
+            saved = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries)
+                .Get(context.WorkspaceId).Value!;
+            Assert.AreEqual(applied.Receipt!.CommittedWorkspaceRevision, saved.ContentRevision);
+            Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+            Assert.AreEqual(archive, JsonSerializer.Serialize(saved.Document.AuxiliaryState.CharacterCreationFinalizationArchive));
+            Assert.AreEqual(finalization, JsonSerializer.Serialize(saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts));
+            Assert.AreEqual(manifest, Manifest418(context).ToJsonString());
+            Assert.AreEqual(reads, prepared.Authority.Reads);
+            Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+        }
+
+        var pendingCareer = new WorkspaceCharacterCareerReputationService(store, context.Resolver);
+        var pending = pendingCareer.Preview(new(context.WorkspaceId, Guid.NewGuid(),
+            CharacterCareerReputationOperation.AdjustManualAwards, new(6, 3, 9), "campaign518-corrupt-source"));
+        Assert.AreEqual(CharacterCareerReputationOutcome.Available, pending.Outcome, pending.Error);
+        Directory.Delete(Path.Combine(context.Directory, "source"), recursive: true);
+        Assert.IsTrue(FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries)
+            .Get(context.WorkspaceId).Success);
+        Assert.IsFalse(store.Get(new OwnerScope("campaign518-other-owner"), context.WorkspaceId).Success);
         byte[] source = File.ReadAllBytes(Artifact418(context));
         source[^1] ^= 1;
         File.WriteAllBytes(Artifact418(context), source);
         Assert.IsFalse(store.Get(context.WorkspaceId).Success);
+        before = File.ReadAllBytes(Record418(context));
+        Assert.AreEqual(CharacterCareerReputationOutcome.Corrupt,
+            pendingCareer.Commit(pending.Preview!.Command with { ExplicitlyConfirmed = true }).Outcome);
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
     }
 
     [TestMethod]
@@ -299,7 +358,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             prepared.RuleSources, historical, default).Value);
     }
 
-    // This source-backed lifecycle is an honest V4/None mechanics fixture. It
+    // This source-backed lifecycle is a None mechanics fixture (V4 when ordered). It
     // does NOT claim whole-character Complete while other evaluators are absent.
     // The strict test above must stay blocked until those obligations are real.
     private static Prepared518 Prepare518(ReadyContext context, FileWorkspaceStore store,

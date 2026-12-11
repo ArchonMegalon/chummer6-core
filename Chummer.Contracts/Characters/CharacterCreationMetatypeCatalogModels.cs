@@ -37,6 +37,11 @@ public static class CharacterCreationMetatypeQualityPolarities
     public const string Negative = "negative";
 }
 
+/// <summary>A child ID is meaningful only under its exact active-source parent.</summary>
+public sealed record CharacterCreationMetatypeSelectionIdentity(
+    string ParentMetatypeOptionId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MetavariantOptionId = null);
+
 public sealed record CharacterCreationMetatypeAttributeProjection(
     string AttributeId,
     int Minimum,
@@ -79,7 +84,14 @@ public sealed record CharacterCreationMetatypeMovementProjection(
 public sealed record CharacterCreationMetatypeGrantedQualityProjection(
     string Name,
     string Polarity,
-    IReadOnlyList<string> SourceAnchorIds);
+    IReadOnlyList<string> SourceAnchorIds)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Removable9115 { get; init; }
+}
+
+public sealed record CharacterCreationMetatypeCritterPower9115(string Name, string Selection,
+    string SourceId, string SourceBook, string SourceXml, string SourceNodeDigest, string InputsDigest);
 
 public sealed record CharacterCreationMetatypeExcludedChoice(
     string OptionId,
@@ -93,7 +105,19 @@ public sealed record CharacterCreationMetatypeExcludedChoice(
 public sealed record CharacterCreationMetatypeBaseBonuses(
     int Armor,
     int Reach,
-    int LifestyleCostPercent);
+    int LifestyleCostPercent)
+{
+    // Null preserves every older serialized projection and digest. Zero is an
+    // explicit source effect and must still have its exact saved owner row.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ConditionOverflow5497 { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? InnateMagic9115 { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CritterTab9115 { get; init; }
+}
 
 public sealed record CharacterCreationMetatypeOptionProjection(
     string OptionId,
@@ -115,6 +139,18 @@ public sealed record CharacterCreationMetatypeOptionProjection(
     // Preserve the canonical bytes of existing Human/Elf/Ork draft histories.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationMetatypeBaseBonuses? BaseBonuses { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationMetatypeSelectionIdentity? MetatypeIdentity { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ParentMetatypeLabel { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ParentMetatypeCategory { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationMetatypeCritterPower9115>? CritterPowers9115 { get; init; }
 }
 
 public sealed record CharacterCreationMetatypeSourceContextAuthority(
@@ -155,6 +191,9 @@ public sealed record CharacterCreationMetatypeCatalogAuthority(
     IReadOnlyList<string> Blockers,
     bool IsAuthoritative)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationMetatypeOptionProjection>? MetavariantOptions { get; init; }
+
     public static CharacterCreationMetatypeCatalogAuthority Unavailable { get; } = new(
         Schema: CharacterCreationMetatypeCatalogSchemas.CatalogV1,
         SourceContext: CharacterCreationMetatypeSourceContextAuthority.Unavailable,

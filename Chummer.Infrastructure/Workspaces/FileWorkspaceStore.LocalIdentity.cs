@@ -22,7 +22,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalIdentityReadCapa
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return LocalIdentityFailure(WorkspaceOperationOutcome.Unavailable);
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             cancellationToken.ThrowIfCancellationRequested();
             using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
             var before = ReadLocalIdentityRecord(path);

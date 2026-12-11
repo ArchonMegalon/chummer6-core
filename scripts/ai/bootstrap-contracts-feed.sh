@@ -10,10 +10,13 @@ owner_contracts_bootstrap="$repo_root/scripts/ai/bootstrap-owner-contracts-feed.
 
 mkdir -p "$contracts_feed_root"
 
+# The local feed uses a different restore graph from the published Contracts package.
 dotnet build "$repo_root/Chummer.Contracts/Chummer.Contracts.csproj" \
   --configuration Debug \
   --nologo \
   -m:1 \
+  -p:RestorePackagesWithLockFile=true \
+  -p:NuGetLockFilePath=obj/bootstrap-contracts.packages.lock.json \
   -p:PackageVersion="$contracts_package_version"
 
 dotnet pack "$repo_root/Chummer.Contracts/Chummer.Contracts.csproj" \

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -10,19 +11,51 @@ using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+#if LIFESTYLE_UPGRADE1025_OLD_WRITER
 using Ready1025 = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
+#endif
 
 namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
-    private const string Packet1025 = "/docker/chummercomplete-active-worktrees/completion-ooda-20261017.9w0jGkLw/core-draft-07.bAZkTMhA/.artifacts/lifestyle-upgrade1025.odHPGJ90";
-    private const string OldCompiler1025 = "/docker/chummercomplete-active-worktrees/completion-ooda-20261017.9w0jGkLw/core-draft-07.bAZkTMhA/.artifacts/lifestyle-source1000.e4u0UH/overlay/Chummer.Infrastructure/Xml/FileSystemCharacterSourceDataResolver.cs";
+    private static string Packet1025 => ResolvePacket1025();
+#if LIFESTYLE_UPGRADE1025_OLD_WRITER
+    private static string OldCompiler1025 => Environment.GetEnvironmentVariable("CHUMMER_UPGRADE1025_OLD_COMPILER")
+        ?? throw new InvalidOperationException("Set CHUMMER_UPGRADE1025_OLD_COMPILER to the retained old compiler source.");
+#endif
+    private const string ManifestHash1025 = "ce69b41e230f13de50d465d8842a543463de27386af3abbcfad0aaf1a540cb1f";
     private const string OldCompilerHash1025 = "700d9735d2fae996e38c5b2685a103f6937552a75ec30eba84b6a0676f790f21";
     private const string OldInfrastructure1025 = "b80a9011db295eb8f107cb15faa76ebf9da673422fe29a14cd06208a0d3abdd9";
     private const string OldApplication1025 = "728cc69d08afb4a28f9e975d134fd8702183dbb2b6bd4116f855ae5790a69f23";
     private const string OldContracts1025 = "be3ff38659ce48cf7a0c8d58dc697c6a97b97ca3469e855787f997f9a874a9b9";
     private static string Fixture1025 => Path.Combine(Packet1025, "fixtures", "pre1008");
+
+    private static string ResolvePacket1025([CallerFilePath] string sourceFile = "")
+    {
+        string? configured = Environment.GetEnvironmentVariable("CHUMMER_UPGRADE1025_PACKET");
+        if (!string.IsNullOrWhiteSpace(configured))
+            return Path.GetFullPath(configured);
+#if LIFESTYLE_UPGRADE1025_OLD_WRITER
+        // Export only to an explicit new destination, never into the checked-in packet.
+        throw new InvalidOperationException("Set CHUMMER_UPGRADE1025_PACKET to a new export directory.");
+#else
+        // Normal checkout builds (including CI path-mapped builds) keep fixtures in
+        // source. CallerFilePath also supports shard runners relocated outside bin/.
+        foreach (string start in new[] { AppContext.BaseDirectory, Path.GetDirectoryName(sourceFile)! })
+        {
+            for (DirectoryInfo? directory = new(start); directory is not null; directory = directory.Parent)
+            {
+                string packet = Path.Combine(directory.FullName, "Chummer.Tests", "Fixtures", "Upgrade1025");
+                if (File.Exists(Path.Combine(packet, "fixtures", "pre1008", "manifest.json")))
+                    return packet;
+            }
+        }
+        throw new DirectoryNotFoundException("Cannot locate Chummer.Tests/Fixtures/Upgrade1025. "
+            + "For a detached test artifact, set CHUMMER_UPGRADE1025_PACKET to the frozen packet directory.");
+#endif
+    }
+
 
     public sealed record UpgradeManifest1025(string CompilerSha256, string InfrastructureSha256,
         string ApplicationSha256, string ContractsSha256, CharacterWorkspaceId WorkspaceId,
@@ -440,20 +473,25 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     private static UpgradeRun1025 Import1025()
     {
         string manifestPath = Path.Combine(Fixture1025, "manifest.json");
-        Assert.IsTrue(File.Exists(manifestPath), "Run the bounded pre1008 exporter against the retained old assemblies first.");
-        Assert.AreEqual(File.ReadAllText(Path.Combine(Fixture1025, "manifest.sha256")), HashFile1025(manifestPath));
+        Assert.IsTrue(File.Exists(manifestPath), "The frozen Upgrade1025 fixture must be present in the checkout or CHUMMER_UPGRADE1025_PACKET.");
+        Assert.AreEqual(ManifestHash1025, HashFile1025(manifestPath), "The historical export is pinned; never reseal it with a new reader.");
+        Assert.AreEqual(ManifestHash1025, File.ReadAllText(Path.Combine(Fixture1025, "manifest.sha256")));
         var manifest = ReadFixture1025<UpgradeManifest1025>("manifest.json");
         Assert.AreEqual(OldCompilerHash1025, manifest.CompilerSha256);
         Assert.AreEqual(OldInfrastructure1025, manifest.InfrastructureSha256);
         Assert.AreEqual(OldApplication1025, manifest.ApplicationSha256);
         Assert.AreEqual(OldContracts1025, manifest.ContractsSha256);
         Assert.AreNotEqual(OldInfrastructure1025, HashFile1025(typeof(FileSystemCharacterSourceDataResolver).Assembly.Location));
+        CollectionAssert.AreEquivalent(manifest.Files.Keys.Concat(["manifest.json", "manifest.sha256"]).ToArray(),
+            Directory.GetFiles(Fixture1025, "*", SearchOption.AllDirectories)
+                .Select(path => Path.GetRelativePath(Fixture1025, path).Replace('\\', '/')).ToArray(),
+            "Every fixture input must be covered by the pinned manifest.");
         foreach (var file in manifest.Files)
         {
-            Assert.IsFalse(Path.IsPathRooted(file.Key) || file.Key.Split(Path.DirectorySeparatorChar).Contains(".."));
+            Assert.IsFalse(Path.IsPathRooted(file.Key) || file.Key.Contains('\\') || file.Key.Contains(':') || file.Key.Split('/').Contains(".."));
             Assert.AreEqual(file.Value, HashFile1025(Path.Combine(Fixture1025, file.Key)), file.Key);
         }
-        string directory = Path.Combine(Packet1025, "runs", Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-upgrade1025-" + Guid.NewGuid().ToString("N"));
         CopyTree1025(Path.Combine(Fixture1025, "workspace"), directory);
         return new(directory, manifest.WorkspaceId);
     }

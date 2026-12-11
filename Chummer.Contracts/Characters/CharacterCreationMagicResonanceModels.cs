@@ -199,6 +199,11 @@ public sealed record CharacterCreationMagicResonanceCatalogOption(
     public string CanonicalSourceXml { get; init; } = string.Empty;
 
     public string CanonicalSourceXmlDigest { get; init; } = string.Empty;
+
+    /// <summary>Exact selected skill sources for literal adept pool bonuses.
+    /// Null keeps unrelated options and their existing digests unchanged.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AdeptSkillSourceXml { get; init; }
 }
 
 public sealed record CharacterCreationMagicResonanceAuthority(
@@ -291,7 +296,11 @@ public sealed record CharacterCreationMagicResonanceOptionFinalizationSource(
     string CanonicalSourceXml,
     string CanonicalSourceXmlDigest,
     IReadOnlyList<string> SourceAnchorIds,
-    string ProjectionDigest);
+    string ProjectionDigest)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? AdeptSkillSourceXml { get; init; }
+}
 
 /// <summary>Derived from the independently validated, digest-bound attribute draft;
 /// distinct from the immutable source talent grants.</summary>
@@ -427,6 +436,10 @@ public sealed record CharacterCreationMagicResonanceState(
     bool CanEdit,
     string SnapshotDigest)
 {
+    /// <summary>Read-only edit admission; saved draft validation and finalization remain available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAugmentationContextLocked { get; init; }
+
     /// <summary>Current source-admitted composite choices. PendingDraft remains immutable ordinary history.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationMagicResonanceSelections? CompositeSelections { get; init; }

@@ -161,7 +161,7 @@ public sealed partial class CharacterCreationMagicResonanceService
             return Blocked<CharacterCreationMagicResonanceCompletionProjection>(CharacterCreationFoundationOutcomes.Blocked,
                 CharacterCreationAttributesBlockers.AuthorityUnavailable);
         cancellationToken.ThrowIfCancellationRequested();
-        var attributesResult = attributesSession.Preview(attributeAllocations);
+        var attributesResult = attributesSession.PreviewCompletion(attributeAllocations);
         if (attributesResult.Value is not { } attributes
             || attributes.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate))
             return new(CharacterCreationFoundationOutcomes.Blocked, null, attributesResult.Blockers);

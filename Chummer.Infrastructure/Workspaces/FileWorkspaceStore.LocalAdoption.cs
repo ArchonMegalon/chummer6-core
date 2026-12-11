@@ -22,8 +22,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalAdoptionCapabili
             EnsureRestoreWorkspaceDirectory(account);
             // Every adoption locks local first, then its account destination.
             // Ordinary operations hold one workspace lock, never the reverse pair.
-            using var sourceLease = AcquireWorkspaceOperation(sourcePath, recoverStaleTempFiles: false);
-            using var targetLease = AcquireWorkspaceOperation(targetPath, recoverStaleTempFiles: false);
+            using var sourceLease = AcquireWorkspaceOperation(OwnerScope.LocalSingleUser, sourcePath, recoverStaleTempFiles: false);
+            using var targetLease = AcquireWorkspaceOperation(account, targetPath, recoverStaleTempFiles: false);
             var source = ReadRestoreTargetUnderLease(OwnerScope.LocalSingleUser, receipt.WorkspaceId,
                 sourcePath, out var stored, out var local);
             var target = ReadRestoreTargetUnderLease(account, receipt.WorkspaceId, targetPath, out _, out _);
@@ -78,8 +78,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalAdoptionCapabili
         try
         {
             EnsureRestoreWorkspaceDirectory(account);
-            using var sourceLease = AcquireWorkspaceOperation(sourcePath, recoverStaleTempFiles: false);
-            using var targetLease = AcquireWorkspaceOperation(targetPath, recoverStaleTempFiles: false);
+            using var sourceLease = AcquireWorkspaceOperation(OwnerScope.LocalSingleUser, sourcePath, recoverStaleTempFiles: false);
+            using var targetLease = AcquireWorkspaceOperation(account, targetPath, recoverStaleTempFiles: false);
             var target = ReadWorkspaceUnderLease(account, id, targetPath, out _, continuationRead: true);
             var source = ReadWorkspaceUnderLease(OwnerScope.LocalSingleUser, id, sourcePath,
                 out var ledger, continuationRead: true, localAdoptionRead: true);

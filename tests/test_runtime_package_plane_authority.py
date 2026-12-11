@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -65,8 +66,8 @@ class RuntimePackageLockTests(unittest.TestCase):
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
     def test_next_wave_candidate_is_bound_to_locally_validated_semantic_commit(self) -> None:
-        self.assertEqual("3c8eb20ff60fc7dd072c912b1991fcd42122fe4e", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261209.1845.sh3c8eb20ff60fc", runtime.PACKAGE_VERSION)
+        self.assertEqual("e25620c84f5dc26f87df1155928953da6fc87850", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261211.170.she25620c84f5d", runtime.PACKAGE_VERSION)
 
     def test_career_magic_intake_is_in_runtime_and_required_consumer_tests(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
@@ -1758,11 +1759,12 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         )
         return source, consumer, publisher
 
-    def test_source_and_consumer_have_independent_unchanged_job_budgets(self) -> None:
+    def test_source_and_consumer_have_independent_bounded_job_budgets(self) -> None:
         source, consumer, publisher = self.workflow_jobs()
+        self.assertIn("    timeout-minutes: 355\n", source)
+        self.assertIn("    timeout-minutes: 45\n", consumer)
         for job in (source, consumer):
             with self.subTest(job=job[:80]):
-                self.assertIn("    timeout-minutes: 45\n", job)
                 self.assertNotIn("continue-on-error", job)
                 self.assertIn("ref: ${{ github.sha }}", job)
                 self.assertIn("persist-credentials: false", job)
@@ -1784,7 +1786,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
 
     def test_required_consumer_check_rejects_failed_cancelled_or_skipped_source(self) -> None:
         _, consumer, _ = self.workflow_jobs()
-        self.assertIn("    needs: source-regressions\n", consumer)
+        self.assertIn("    needs: [source-regressions, windows-source-regressions]\n", consumer)
         self.assertIn("    if: always()\n", consumer)
         self.assertIn(
             "SOURCE_REGRESSION_RESULT: ${{ needs.source-regressions.result }}",
@@ -1798,17 +1800,27 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         )[0])
         script = textwrap.dedent(admission.split("        run: |\n", 1)[1])
         self.assertIn("Verify immutable no-siblings package plane and export bundle", remaining)
-        for state in ("success", "failure", "cancelled", "skipped", "", "unknown"):
-            with self.subTest(state=state):
+        states = ("success", "failure", "cancelled", "skipped", "", "unknown")
+        for linux, windows in [(state, "success") for state in states] + [("success", state) for state in states[1:]]:
+            with self.subTest(linux=linux, windows=windows):
                 result = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", script],
-                    env={"PATH": os.defpath, "SOURCE_REGRESSION_RESULT": state},
+                    env={"PATH": os.defpath, "SOURCE_REGRESSION_RESULT": linux, "WINDOWS_REGRESSION_RESULT": windows},
                     text=True,
                     capture_output=True,
                     timeout=5,
                     check=False,
                 )
-                self.assertEqual(state == "success", result.returncode == 0)
+                self.assertEqual(linux == windows == "success", result.returncode == 0)
+        for linux, windows in [("skipped", "skipped"), ("failure", "skipped"), ("skipped", "cancelled"), ("success", "skipped")]:
+            with self.subTest(deferred=True, linux=linux, windows=windows):
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", script],
+                    env={"PATH": os.defpath, "DEFER_REGRESSIONS": "true", "GITHUB_STEP_SUMMARY": os.devnull,
+                         "SOURCE_REGRESSION_RESULT": linux, "WINDOWS_REGRESSION_RESULT": windows},
+                    capture_output=True, timeout=5,
+                )
+                self.assertEqual(linux == windows == "skipped", result.returncode == 0)
         self.assertNotIn("if: always()", remaining)
 
     def test_all_candidate_packs_bind_assembly_metadata_to_semantic_source(self) -> None:
@@ -1836,12 +1848,11 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(encoding="utf-8")
         affected_step = workflow.split("- name: Build and run affected authority tests", 1)[1]
         affected_step = affected_step.split("- name:", 1)[0]
-        self.assertIn("dotnet test Chummer.Tests/Chummer.Tests.csproj", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterCreationBootstrapServiceTests", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterCreationPrerequisiteDigestTests", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterCreationFinalizationServiceTests", affected_step)
-        self.assertIn("FullyQualifiedName~WorkspaceCharacterAfterRunRewardTests", affected_step)
-        self.assertIn("FullyQualifiedName~CharacterAfterRunSettlementRulesTests", affected_step)
+        self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected_step)
+        self.assertIn("run-source-regressions.py", affected_step)
+        self.assertIn("--assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll", affected_step)
+        self.assertNotIn("--plan-only", affected_step)
+        self.assertNotIn("--sdk-version", affected_step)
 
     def test_late_receipt_uses_the_same_locked_authority_as_packing(self) -> None:
         verifier = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(encoding="utf-8")
@@ -1902,6 +1913,8 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         self.assertIn('echo "NUGET_PACKAGES=${core_nuget_packages}"', workflow)
         self.assertEqual(workflow.count('--configfile "${CHUMMER_CI_NUGET_CONFIG}"'), 2)
         self.assertEqual(workflow.count('--packages "${CHUMMER_CI_NUGET_PACKAGES}"'), 2)
+        self.assertEqual(workflow.count('-p:RestorePackagesWithLockFile=true'), 2)
+        self.assertEqual(workflow.count('-p:NuGetLockFilePath=obj/source-tests.packages.lock.json'), 2)
         self.assertGreaterEqual(workflow.count("-p:RestoreAdditionalProjectSources="), 2)
         self.assertGreaterEqual(workflow.count("-p:RestoreFallbackFolders="), 2)
         self.assertGreaterEqual(workflow.count("-p:DisableImplicitNuGetFallbackFolder=true"), 2)
@@ -1920,6 +1933,76 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         self.assertLess(restore_tests, restore_feature)
         self.assertLess(restore_feature, revalidate)
         self.assertLess(revalidate, export)
+
+    def test_test_graph_restore_preserves_committed_inputs_in_a_real_checkout(self) -> None:
+        dotnet = shutil.which('dotnet')
+        if dotnet is None:
+            self.skipTest('the offline restore regression requires a local .NET SDK')
+        workflow = (REPO_ROOT / '.github/workflows/package-plane.yml').read_text()
+        commands = []
+        for project in ('Chummer.Tests', 'Chummer.FeatureSlice.Tests'):
+            command = workflow.split(f'dotnet restore {project}/{project}.csproj', 1)[1]
+            command = command.split('\n          python3', 1)[0]
+            commands.append((project, command, 'obj/source-tests.packages.lock.json'))
+        bootstrap = (REPO_ROOT / 'scripts/ai/bootstrap-contracts-feed.sh').read_text()
+        build = bootstrap.split('dotnet build "$repo_root/Chummer.Contracts/Chummer.Contracts.csproj"', 1)[1]
+        commands.append(('Chummer.Contracts bootstrap', build.split('\n\n', 1)[0],
+                         'obj/bootstrap-contracts.packages.lock.json'))
+        for project, command, expected_lock in commands:
+            lock_options = re.findall(r'-p:(?:RestorePackagesWithLockFile|NuGetLockFilePath)=\S+', command)
+            with self.subTest(project=project), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                (root / 'feed').mkdir()
+                # Restore-only synthetic package; no product binaries or compiler.
+                with zipfile.ZipFile(root / 'feed/cleanliness.fixture.1.0.0.nupkg', 'w') as package:
+                    package.writestr('Cleanliness.Fixture.nuspec',
+                        '<package><metadata><id>Cleanliness.Fixture</id><version>1.0.0</version>'
+                        '<authors>test</authors><description>Restore fixture only</description>'
+                        '</metadata></package>')
+                (root / 'NuGet.Config').write_text(
+                    '<configuration><packageSources><clear/><add key="fixture" value="feed"/>'
+                    '</packageSources><fallbackPackageFolders><clear/></fallbackPackageFolders></configuration>')
+                for name in ('Directory.Build.props', 'Directory.Build.targets'):
+                    (root / name).write_text('<Project/>')
+                (root / '.gitignore').write_text('**/obj/\npackages/\nhome/\nhttp-cache/\nplugin-cache/\n')
+                for name in ('Root', 'Dependency'):
+                    directory = root / name
+                    directory.mkdir()
+                    reference = ('<ProjectReference Include="../Dependency/Dependency.csproj"/>'
+                                 if name == 'Root' else '')
+                    (directory / f'{name}.csproj').write_text(
+                        '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+                        '<TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup>'
+                        '<PackageReference Include="Cleanliness.Fixture" Version="1.0.0"/>'
+                        + reference + '</ItemGroup></Project>')
+                    # A different committed graph must survive the test restore.
+                    (directory / 'packages.lock.json').write_text(json.dumps({
+                        'version': 1, 'dependencies': {'net10.0': {}}}))
+                for args in (['init', '-q'], ['add', '.'],
+                             ['-c', 'user.name=Unit Test', '-c', 'user.email=unit@example.invalid',
+                              '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false',
+                              'commit', '-qm', 'Temporary restore fixture']):
+                    subprocess.run(['git', *args], cwd=root, check=True, capture_output=True)
+                tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).decode().split('\0')
+                before = {name: (root / name).read_bytes() for name in tracked if name}
+                environment = {**os.environ, 'DOTNET_CLI_HOME': str(root / 'home'),
+                               'DOTNET_CLI_TELEMETRY_OPTOUT': '1', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE': '1',
+                               'MSBUILDDISABLENODEREUSE': '1',
+                               'NUGET_HTTP_CACHE_PATH': str(root / 'http-cache'),
+                               'NUGET_PLUGINS_CACHE_PATH': str(root / 'plugin-cache')}
+                restored = subprocess.run(
+                    [dotnet, 'restore', 'Root/Root.csproj', '--configfile', 'NuGet.Config',
+                     '--packages', str(root / 'packages'), '--force', '--no-cache', '-m:1',
+                     '-p:NuGetAudit=false', '-p:DisableImplicitNuGetFallbackFolder=true', *lock_options],
+                    cwd=root, env=environment, capture_output=True, text=True, timeout=120)
+                self.assertEqual(0, restored.returncode, restored.stdout + restored.stderr)
+                self.assertEqual(before, {name: (root / name).read_bytes() for name in before})
+                subprocess.run(['git', 'diff', '--quiet', 'HEAD', '--'], cwd=root, check=True)
+                for name in ('Root', 'Dependency'):
+                    lock = json.loads((root / name / expected_lock).read_text())
+                    self.assertEqual('1.0.0', lock['dependencies']['net10.0']['Cleanliness.Fixture']['resolved'])
+                    assets = json.loads((root / name / 'obj/project.assets.json').read_text())
+                    self.assertEqual('package', assets['libraries']['Cleanliness.Fixture/1.0.0']['type'])
 
     def test_verifier_revalidates_before_receipt_and_export(self) -> None:
         verifier = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(

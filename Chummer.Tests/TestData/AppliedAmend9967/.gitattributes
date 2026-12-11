@@ -1,0 +1,2 @@
+# These are frozen byte fixtures, including intentional absence of final newlines.
+*.xml -text

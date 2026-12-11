@@ -14,7 +14,10 @@ public enum CharacterVehicleWeaponFiringMode
     Skill
 }
 
-public sealed record CharacterVehicleWeaponFiringModeIdentity(Guid VehicleId, Guid WeaponId);
+public sealed record CharacterVehicleWeaponFiringModeIdentity(Guid VehicleId, Guid WeaponId)
+{
+    public Guid? MountId { get; init; }
+}
 public sealed record CharacterVehicleWeaponFiringModeEconomics(decimal NuyenDelta, int KarmaDelta);
 public sealed record CharacterVehicleWeaponFiringModeProvenance(string RangeType, string Ammo);
 public sealed record CharacterVehicleWeaponFiringModeState(
@@ -27,9 +30,7 @@ public sealed record CharacterVehicleWeaponFiringModeState(
     string Revision);
 
 /// <summary>
-/// Exact saved-data authority for cboVehicleWeaponFiringMode on one direct Weapon
-/// in a Vehicle's own weapons collection. Weapon mounts, underbarrel weapons and
-/// all other descendant paths remain outside this bounded authority.
+/// Saved control mode for a weapon in a vehicle's weapons collection or one of its mounts.
 /// </summary>
 public static class CharacterVehicleWeaponFiringModeRules
 {
@@ -80,7 +81,9 @@ public static class CharacterVehicleWeaponFiringModeRules
         => identity is { VehicleId: var vehicleId, WeaponId: var weaponId }
             && vehicleId != Guid.Empty
             && weaponId != Guid.Empty
-            && vehicleId != weaponId;
+           && vehicleId != weaponId
+           && (identity.MountId is not Guid mountId
+               || (mountId != Guid.Empty && mountId != vehicleId && mountId != weaponId));
 
     /// <summary>
     /// Mirrors the legacy visibility rules: ranged weapons expose the picker;
@@ -129,6 +132,8 @@ public static class CharacterVehicleWeaponFiringModeRules
         string payload = string.Join("\0", "vehicle-weapon-firing-mode/v1",
             identity.VehicleId.ToString("D"), identity.WeaponId.ToString("D"), phase,
             SavedValue(mode), provenance.RangeType, provenance.Ammo);
+        if (identity.MountId is Guid mountId)
+            payload += "\0mount\0" + mountId.ToString("D");
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
     }
 

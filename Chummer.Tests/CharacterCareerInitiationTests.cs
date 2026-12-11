@@ -15,8 +15,16 @@ public sealed partial class CharacterCareerInitiationTests
 {
     private static readonly Guid Centering = new("e021b9ba-2cbe-4c17-865d-0ebc9a2df4cc");
     private static readonly Guid Masking = new("505d9fe3-852c-459b-8f9e-3e22c1b91b9a");
+    private static readonly Guid CenteringArt = new("fa4098b8-4075-4656-8c07-35d7dc0e63a8");
+    private static readonly Guid MaskingArt = new("04e9d62d-3e45-45b5-8743-0fc8c74ee69b");
     private static readonly Guid PowerPoint = new("406f096a-c093-4a02-b60f-002eb01a20b9");
     private static readonly DateTime Date = new(2026, 10, 20, 12, 0, 0, DateTimeKind.Unspecified);
+
+    private static CharacterCareerInitiationSelection BenefitSelection(Guid benefit) =>
+        new(benefit, AcceptObligations: true)
+        {
+            ArtSourceId = benefit == Centering ? CenteringArt : benefit == Masking ? MaskingArt : null
+        };
 
     [TestMethod]
     public void Mage_buys_exact_next_grade_and_chosen_source_metamagic_and_reopens()
@@ -73,7 +81,7 @@ public sealed partial class CharacterCareerInitiationTests
     public void Effective_settings_fixture_controls_cost_additive_discounts_schooling_and_obligations()
     {
         using var f = new Fixture(configured: true);
-        var selection = new CharacterCareerInitiationSelection(Centering, true, true, true, true);
+        var selection = BenefitSelection(Centering) with { Group = true, Ordeal = true, Schooling = true };
         var quote = f.Read(selection);
         Assert.IsTrue(quote.CanApply, string.Join(";", quote.Blockers));
         // Configured 7 + 4, multiplied by (1 - .20 - .10 - .05), StandardRound => 8.
@@ -110,8 +118,18 @@ public sealed partial class CharacterCareerInitiationTests
         using var f = new Fixture();
         Assert.IsTrue(f.Read(new(Guid.NewGuid(), AcceptObligations: true)).Blockers.Contains("initiation_benefit_unavailable"));
         Assert.IsTrue(f.Read(new(PowerPoint, AcceptObligations: true)).Blockers.Contains("initiation_power_points_require_adept"));
-        var quickening = new Guid("4ea558ed-0fe8-4b9e-b2fa-afffb3eb2476");
-        Assert.IsTrue(f.Read(new(quickening, AcceptObligations: true)).Blockers.Contains("initiation_benefit_effect_unsupported"));
+        // Quickening's native capability flag is supported. Exercise an actually
+        // unknown source effect without weakening the unsupported-effect boundary.
+        var data = XDocument.Load(f.MetamagicPath);
+        var centering = data.Root!.Element("metamagics")!.Elements("metamagic")
+            .Single(x => x.Element("id")!.Value == Centering.ToString("D"));
+        centering.Add(new XElement("bonus", new XElement("unknown-initiation-effect")));
+        data.Save(f.MetamagicPath);
+        var unsupported = f.Read(BenefitSelection(Centering));
+        Assert.IsFalse(unsupported.CanApply);
+        CollectionAssert.Contains(unsupported.Blockers.ToArray(), "initiation_benefit_effect_unsupported");
+        centering.Element("bonus")!.Remove();
+        data.Save(f.MetamagicPath);
         var plan = f.Plan(Centering);
         Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, f.Service.Commit(f.Owners.Capture(), plan).Outcome);
         Assert.IsTrue(f.Read(new(Centering, AcceptObligations: true)).Blockers.Contains("initiation_benefit_duplicate"));
@@ -123,19 +141,49 @@ public sealed partial class CharacterCareerInitiationTests
     public void Saved_grade_and_separate_adept_effective_Magic_cap_are_required()
     {
         using var f = new Fixture(adept: true, magician: true, separate: true);
+        // Without local purchase receipts, malformed native history is exposed
+        // as a blocked quote. Repair it before testing the independent Magic cap.
+        f.Edit(x => x.SetElementValue("initiategrade", 3));
+        var inconsistent = f.Read(new(PowerPoint, AcceptObligations: true));
+        Assert.IsFalse(inconsistent.CanApply);
+        Assert.IsTrue(inconsistent.Blockers.Contains("initiation_saved_grade_inconsistent"));
         f.Edit(x =>
         {
+            x.SetElementValue("initiategrade", 0);
             var a = x.Element("attributes")!.Elements().Single(a => a.Element("name")!.Value == "MAGAdept");
             a.SetElementValue("base", 0);
             a.SetElementValue("totalvalue", 1);
         });
         var first = f.Plan(PowerPoint);
         Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, f.Service.Commit(f.Owners.Capture(), first).Outcome);
-        Assert.IsTrue(f.Read(new(PowerPoint, AcceptObligations: true)).Blockers.Contains("initiation_magic_cap"));
+        var coherent = f.Saved();
+        var ledger = coherent.Document.AuxiliaryState.CharacterCareerInitiationTransactions;
+        Assert.HasCount(1, ledger!);
+        Assert.IsTrue(CharacterCareerInitiationTransaction.IsValidLedger(coherent.Id, coherent.ContentRevision, ledger));
+        Assert.IsTrue(CharacterCareerInitiationTransaction.ObserveHistory(coherent));
+        var capped = f.Read(new(PowerPoint, AcceptObligations: true));
+        Assert.AreEqual(1, capped.CurrentGrade);
+        Assert.AreEqual(2, capped.NextGrade);
+        Assert.IsTrue(capped.SeparateAdeptMagic);
+        Assert.AreEqual(5, capped.EffectiveMagic);
+        Assert.AreEqual(1, capped.EffectiveAdeptMagic!.Value);
+        Assert.IsFalse(capped.CanApply);
+        Assert.IsTrue(capped.Blockers.Contains("initiation_magic_cap"));
+        Assert.IsFalse(capped.Blockers.Contains("initiation_saved_grade_inconsistent"));
+        Assert.AreEqual(coherent.Document.Content, f.Saved().Document.Content);
+
+        // Once a local purchase exists, its exact saved history must authenticate
+        // before a quote is issued. A valid ledger alone cannot bless scalar grade 3.
         f.Edit(x => x.SetElementValue("initiategrade", 3));
-        Assert.IsTrue(f.Read(new(PowerPoint, AcceptObligations: true)).Blockers.Contains("initiation_saved_grade_inconsistent"));
+        var corrupt = f.Saved();
+        Assert.IsTrue(CharacterCareerInitiationTransaction.IsValidLedger(corrupt.Id, corrupt.ContentRevision,
+            corrupt.Document.AuxiliaryState.CharacterCareerInitiationTransactions));
+        Assert.IsFalse(CharacterCareerInitiationTransaction.ObserveHistory(corrupt));
+        Assert.IsNull(f.Service.Read(f.Owners.Capture(), f.Id, new(PowerPoint, AcceptObligations: true)));
         Assert.AreEqual(CharacterCareerInitiationOutcome.Conflict,
             f.Service.Commit(f.Owners.Capture(), first with { TransactionId = Guid.NewGuid(), Quote = first.Quote with { NextGrade = 7 } }).Outcome);
+        Assert.AreEqual(corrupt.Document.Content, f.Saved().Document.Content);
+        Assert.AreEqual(corrupt.Document.AuxiliaryStateDigest, f.Saved().Document.AuxiliaryStateDigest);
     }
 
     [TestMethod]
@@ -210,7 +258,7 @@ public sealed partial class CharacterCareerInitiationTests
     public void Disabled_source_and_unmet_art_or_unknown_prerequisites_never_become_legal_choices()
     {
         using var f = new Fixture();
-        f.Edit(x => x.Element("arts")!.RemoveNodes());
+        Assert.IsFalse(f.Xml().Element("arts")!.HasElements);
         Assert.IsTrue(f.Read(new(Centering, AcceptObligations: true)).Blockers.Contains("initiation_prerequisite_not_met"));
         var data = XDocument.Load(f.MetamagicPath);
         var centering = data.Root!.Element("metamagics")!.Elements("metamagic")
@@ -276,6 +324,8 @@ public sealed partial class CharacterCareerInitiationTests
             // Real source/profile rows, not a TestAuthority that blesses caller-provided prices.
             foreach (string name in new[] { "settings.xml", "metamagic.xml", "metatypes.xml", "priorities.xml", "skills.xml", "books.xml" })
                 File.Copy(Path.Combine(FindCoreRoot(), "Chummer", "data", name), Path.Combine(data, name));
+            // The chosen catalog Arts are in Street Grimoire; admit that book explicitly.
+            SetBooks("SR5", "SG");
             SetProfile("mysadeptsecondmagattribute", separate.ToString());
             if (configured)
             {
@@ -303,7 +353,7 @@ public sealed partial class CharacterCareerInitiationTests
                   <attribute><name>MAG</name><base>4</base><karma>0</karma><metatypemin>1</metatypemin><metatypemax>6</metatypemax><metatypeaugmax>9</metatypeaugmax><totalvalue>5</totalvalue></attribute>
                   <attribute><name>MAGAdept</name><base>3</base><karma>0</karma><metatypemin>1</metatypemin><metatypemax>6</metatypemax><metatypeaugmax>9</metatypeaugmax><totalvalue>4</totalvalue></attribute>
                 </attributes>
-                <arts><art><name>Centering</name></art><art><name>Masking</name></art></arts>
+                <arts/>
                 <qualities/><initiationgrades/><metamagics/><powers/>
                 <improvements><improvement><unique>enableattribute</unique><improvedname>MAG</improvedname>
                   <improvementttype>Attribute</improvementttype><improvementsource>Quality</improvementsource>
@@ -314,6 +364,14 @@ public sealed partial class CharacterCareerInitiationTests
                 """);
             Assert.IsTrue(Store.CreateWorkspaceDocument(Id, new WorkspaceDocument(root.ToString(SaveOptions.DisableFormatting), "sr5")).Success);
             Assert.IsTrue(Store.SaveCheckpoint(Id, 1).Success);
+        }
+
+        public void SetBooks(params string[] books)
+        {
+            var doc = XDocument.Load(SettingsPath);
+            var profile = doc.Descendants("setting").Single(x => x.Element("id")?.Value == ProfileId);
+            profile.Element("books")!.ReplaceNodes(books.Select(book => new XElement("book", book)));
+            doc.Save(SettingsPath);
         }
 
         public void SetProfile(string name, string value)
@@ -338,7 +396,7 @@ public sealed partial class CharacterCareerInitiationTests
         }
         public CharacterCareerInitiationPlan Plan(Guid benefit)
         {
-            var q = Read(new(benefit, AcceptObligations: true));
+            var q = Read(BenefitSelection(benefit));
             Assert.IsTrue(q.CanApply, string.Join(";", q.Blockers));
             return new(Guid.NewGuid(), q, Date);
         }

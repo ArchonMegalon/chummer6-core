@@ -151,7 +151,14 @@ public sealed record CharacterConditionMonitorSection(
     string StunNaturalRecovery,
     bool PhysicalActsAsCore,
     bool StunActsAsMatrix,
-    bool Created = false);
+    bool Created = false)
+{
+    // Display projection only. False directs clients away from the XML-only
+    // saved editor; it never grants permission to mutate a runner.
+    public bool? LegacySavedEditAvailable { get; init; }
+    public bool SourceDerivedEditAvailable { get; init; }
+    public string? SourceAuthorityDigest { get; init; }
+}
 
 public sealed record CharacterRulesSection(
     string GameEdition,
@@ -377,7 +384,18 @@ public sealed record CharacterVehicleSummary(
     IReadOnlyList<CharacterLocationSummary>? Locations = null)
 {
     public CharacterVehicleActiveCommlinkSemantics? ActiveCommlinkSemantics { get; init; }
+
+    public CharacterVehicleEquipmentSummary? OnboardEquipment { get; init; }
 }
+
+/// <summary>Read-only owned equipment, preserving the vehicle/mount/mod/weapon tree.</summary>
+public sealed record CharacterVehicleEquipmentSummary(
+    string OwnerGuid,
+    string OwnerKind,
+    string OwnerName,
+    IReadOnlyList<CharacterWeaponSummary> Weapons,
+    IReadOnlyList<CharacterGearSummary> Gear,
+    IReadOnlyList<CharacterVehicleEquipmentSummary> Children);
 
 public sealed record CharacterVehiclesSection(
     int Count,

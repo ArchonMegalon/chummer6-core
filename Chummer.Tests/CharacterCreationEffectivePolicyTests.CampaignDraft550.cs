@@ -375,7 +375,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     // remains blocked by its existing unsupported obligations.
     private static PreparedDraft550 PrepareDraft550(ReadyContext context, FileWorkspaceStore store, AllocationOwners550 owners,
         CharacterCreationCampaignState state = CharacterCreationCampaignState.AdmittedUnchangedPolicy,
-        CharacterWorkspaceId? workspaceId = null, bool sourcebookSelection = false)
+        CharacterWorkspaceId? workspaceId = null, bool sourcebookSelection = false, bool includeLoadout = false,
+        bool seedOwnerSelections = true)
     {
         var id = workspaceId ?? context.WorkspaceId;
         var owner = owners.Capture().Owner;
@@ -390,7 +391,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             var loaded = sourcebookSelection
                 ? Success425(reader.LoadCompletionInputsWithSourcebookSelectionExecution(
                     owners.Capture(), new(id), includeLoadout: true))
-                : Success425(reader.LoadCompletionInputsWithRuleSourceExecution(owners.Capture(), new(id)));
+                : Success425(reader.LoadCompletionInputsWithRuleSourceExecution(owners.Capture(), new(id), includeLoadout: includeLoadout));
             var originalRead = owner.IsLocalSingleUser ? store.Get(id) : store.Get(owner, id);
             Assert.IsNotNull(originalRead.Value, originalRead.Error);
             original = originalRead.Value!;
@@ -414,7 +415,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             proposal = request with
             {
                 Selections = inputs.CompositeBaseline?.Selections
-                    ?? (sourcebookSelection ? request.Selections : SeedOwnerSelections425(inputs, request.Selections)),
+                    ?? (sourcebookSelection || !seedOwnerSelections ? request.Selections : SeedOwnerSelections425(inputs, request.Selections)),
                 CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
                 OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
                 RuleSourceExecutionSchema = sourcebookSelection

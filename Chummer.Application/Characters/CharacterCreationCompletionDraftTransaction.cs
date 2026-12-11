@@ -23,11 +23,101 @@ public static class CharacterCreationCompletionDraftTransaction
     public static IDisposable? EnterValidationOperation()
         => currentValidation is null ? BeginValidationOperation() : null;
 
+    internal static void RestoreValidatedCompositeHistory(WorkspaceStoredDocument observation)
+    {
+        if (currentValidation is not { } operation
+            || observation.CreationReceiptHistory3659 is not { } proof
+            || !proof.TryReadComposite(observation, out var history, out long revision, out _)
+            || history.CharacterCreationCompletionDrafts is not { Count: > 0 } entries) return;
+        operation.VerifiedPrefixes[PrefixIdentity(observation.Id, entries)] = revision;
+    }
+
     internal static IDisposable BeginValidationOperation()
     {
         var operation = new HistoryValidationOperation(currentValidation);
         currentValidation = operation;
         return operation;
+    }
+
+    // Only TryFromFull's successful private original validation is retained.
+    // Every lookup follows a fresh hash of all current inputs, not a caller pin.
+    // This never caches a resolver, candidate execution or current owner authority.
+    internal static CharacterCreationOriginalCharacterSource? FindValidatedOriginal(string computedInputsDigest)
+    {
+        var source = currentValidation?.ValidatedOriginal;
+        bool hit = source?.MatchesInputs(computedInputsDigest) == true;
+        return hit ? source : null;
+    }
+
+    internal static void RememberValidatedOriginal(CharacterCreationOriginalCharacterSource source)
+    {
+        if (currentValidation is { } operation) operation.ValidatedOriginal = source;
+    }
+
+    // Retain only private deterministic reconstruction for this synchronous call.
+    // Compare every caller field and ordered anchor on every use; caller-owned
+    // collections are never retained or accepted by reference identity.
+    internal static bool MatchesSettingsPolicy(CharacterCreationMysticAdeptPowerPointPolicy? policy)
+    {
+        if (policy is null) return false;
+        var operation = currentValidation;
+        var key = (policy.SettingsProfileId, policy.SettingsInputsDigest,
+            policy.CanonicalSourceXml, policy.RetainedSettingsFile);
+        CharacterCreationMysticAdeptPowerPointPolicy expected;
+        bool hit = operation is not null && operation.SettingsPolicies.TryGetValue(key, out _);
+        if (hit)
+            expected = operation!.SettingsPolicies[key];
+        else
+        {
+            if (!CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(policy.SettingsProfileId,
+                    policy.SettingsInputsDigest, policy.CanonicalSourceXml, policy.RetainedSettingsFile,
+                    out var reconstructed)) return false;
+            expected = reconstructed!;
+            if (operation is not null && operation.SettingsPolicies.Count < 4
+                && policy.CanonicalSourceXml.Length <= 262144
+                && operation.SettingsPolicyCharacters + policy.CanonicalSourceXml.Length <= 524288)
+            {
+                operation.SettingsPolicies.Add(key, expected);
+                operation.SettingsPolicyCharacters += policy.CanonicalSourceXml.Length;
+            }
+        }
+        CharacterCreationCompletionCost3340.Log.Checkpoint(hit ? 108153 : 108152);
+        return policy.SourceAnchorIds is not null
+            && (policy with { SourceAnchorIds = expected.SourceAnchorIds }) == expected
+            && policy.SourceAnchorIds.SequenceEqual(expected.SourceAnchorIds, StringComparer.Ordinal);
+    }
+
+    // Reconstruct only the deterministic observation of exact immutable source
+    // strings. The privately captured rows never escape this synchronous scope.
+    // Every caller still validates its current policy and compares all current
+    // observation fields; this cannot retain a resolution, execution or lease.
+    internal static bool MatchesSettingsObservation(string sourceXml, string profileInputsDigest,
+        CharacterCreationSettingsObservation observed)
+    {
+        var operation = currentValidation;
+        var key = (sourceXml, profileInputsDigest, observed.Schema);
+        bool hit = operation is not null && operation.SettingsObservations.TryGetValue(key, out _);
+        CharacterCreationSettingsObservation? expected;
+        if (hit)
+            expected = operation!.SettingsObservations[key];
+        else
+        {
+            if (!CharacterCreationSettingsObservation.TryCapture(sourceXml, profileInputsDigest,
+                    observed.Schema, out expected)) return false;
+            // Bound retained source text as well as entry count. A larger or
+            // changing source follows the unchanged uncached path.
+            if (operation is not null && operation.SettingsObservations.Count < 4
+                && sourceXml.Length <= 262144
+                && operation.SettingsObservationCharacters + sourceXml.Length <= 524288)
+            {
+                operation.SettingsObservations.Add(key, expected!);
+                operation.SettingsObservationCharacters += sourceXml.Length;
+            }
+        }
+        CharacterCreationCompletionCost3340.Log.Checkpoint(hit ? 108151 : 108150);
+        return observed.Settings is not null
+            && (observed with { Settings = expected!.Settings }) == expected
+            && observed.Settings.SequenceEqual(expected.Settings);
     }
 
     private sealed class HistoryValidationOperation(HistoryValidationOperation? previous) : IDisposable
@@ -36,6 +126,15 @@ public static class CharacterCreationCompletionDraftTransaction
         // caller-supplied verification flags, live sources or owner authority.
         internal Dictionary<string, long> VerifiedPrefixes { get; } = new(StringComparer.Ordinal);
 
+        // One private graph at most; a different successful original replaces it.
+        // The graph has no mutating accessor and is cleared with this operation.
+        internal CharacterCreationOriginalCharacterSource? ValidatedOriginal;
+        internal readonly Dictionary<(string Xml, string Digest, string Schema),
+            CharacterCreationSettingsObservation> SettingsObservations = new();
+        internal int SettingsObservationCharacters;
+        internal readonly Dictionary<(string Profile, string Inputs, string Xml, CharacterRetainedSettingsFile? File),
+            CharacterCreationMysticAdeptPowerPointPolicy> SettingsPolicies = new();
+        internal int SettingsPolicyCharacters;
         internal int ReplayDepth;
         private bool disposed;
 
@@ -44,6 +143,11 @@ public static class CharacterCreationCompletionDraftTransaction
             if (disposed) return;
             disposed = true;
             VerifiedPrefixes.Clear();
+            ValidatedOriginal = null;
+            SettingsObservations.Clear();
+            SettingsObservationCharacters = 0;
+            SettingsPolicies.Clear();
+            SettingsPolicyCharacters = 0;
             currentValidation = previous;
         }
     }
@@ -53,6 +157,7 @@ public static class CharacterCreationCompletionDraftTransaction
                 ExplicitlyConfirmed: true, Review: { Binding: { } binding, Review.Request.Selections: not null } review }
             && IsKey(request.IdempotencyKey)
             && CharacterCreationFinalizationDigest.IsCanonical(review.OwnerStampDigest)
+            && (review.RetainedWorkspaceDigest is null || CharacterCreationFinalizationDigest.IsCanonical(review.RetainedWorkspaceDigest))
             && CharacterCreationFinalizationDigest.IsCanonical(review.OwnerScopeDigest)
             && review.Schema == CharacterCreationCompletionDraftReview.SchemaV1
             && binding.ContentRevision is > 0 and < long.MaxValue && binding.SavedRevision == binding.ContentRevision
@@ -123,6 +228,17 @@ public static class CharacterCreationCompletionDraftTransaction
         out WorkspaceDocument? replacement, out CharacterCreationCompletionDraftReceipt? receipt,
         Action<CharacterCreationRuleSourceExecutionContext>? capturedRuleSources = null,
         ICharacterCreationRuleSourceRecovery? recovery = null)
+        => TryBuildCore(store, owner, workspace, resolver, queries, request, campaign, cancellationToken,
+            out replacement, out receipt, capturedRuleSources, recovery, null);
+
+    internal static bool TryBuildCore(IWorkspaceStore store, OwnerScope owner, WorkspaceStoredDocument workspace,
+        ICharacterSourceDataResolver resolver, ICharacterFileQueries queries,
+        CharacterCreationCompletionDraftApplyRequest request,
+        CharacterCreationCampaignExecutionContext? campaign, CancellationToken cancellationToken,
+        out WorkspaceDocument? replacement, out CharacterCreationCompletionDraftReceipt? receipt,
+        Action<CharacterCreationRuleSourceExecutionContext>? capturedRuleSources,
+        ICharacterCreationRuleSourceRecovery? recovery, string? retainedWorkspaceDigest,
+        bool calculationOnly = false)
     {
         using var validation = EnterValidationOperation();
         replacement = null; receipt = null;
@@ -144,17 +260,25 @@ public static class CharacterCreationCompletionDraftTransaction
             using ICharacterSourceDataResolverOperationScope? scope =
                 (admittedResolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
             var live = scope ?? admittedResolver;
-            var view = CharacterCreationCompletionTransaction.Observe(store, owner, workspace);
-            if (!CharacterCreationAttributesReplacementExecution.AuthorizesCommit(owner, workspace, request)) return false;
+            if (request.Review.RetainedWorkspaceDigest != retainedWorkspaceDigest) return false;
+            IWorkspaceStore view = retainedWorkspaceDigest is null ? CharacterCreationCompletionTransaction.Observe(store, owner, workspace)
+                : new WorkspaceContinuationReadView(owner, workspace);
+            if (!CharacterCreationAttributesReplacementExecution.AuthorizesCommit(owner, workspace, request)
+                || !CharacterCreationContactsReplacementExecution.AuthorizesCommit(owner, workspace, request)) return false;
             if ((proposal.CampaignAuthority is null) != (campaign is null)
-                || campaign is not null && (!campaign.AuthorizesOriginal(owner.Value, workspace, proposal.CampaignAuthority,
-                        CharacterCreationCampaignPhase.Apply, cancellationToken)
+                || campaign is not null && (!(calculationOnly
+                        ? campaign.MatchesCalculationOriginal(owner.Value, workspace, proposal.CampaignAuthority, cancellationToken)
+                        : campaign.AuthorizesOriginal(owner.Value, workspace, proposal.CampaignAuthority,
+                            CharacterCreationCampaignPhase.Apply, cancellationToken))
                     || proposal.RuleSourceExecutionSchema is null
                     || proposal.CampaignAuthority!.RetainedIdentity.SourceDigest != proposal.RuleSourceCaptureDigest)) return false;
+            if (!calculationOnly && campaign?.DraftCalculation is { } calculation)
+                return calculation.TryBuild(owner, workspace, live, queries, request, campaign, cancellationToken,
+                    out replacement, out receipt, capturedRuleSources);
             CharacterCreationRuleSourceExecutionContext? captured = null;
             var inputs = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(view, live, queries,
                 new(workspace.Id) { IncludeKarmaPurchasePolicy = proposal.Selections.SkillKarmaPurchases is not null },
-                proposal, cancellationToken, captured: value => captured = new(value, queries));
+                proposal, cancellationToken, captured: value => captured = new(value, queries, owner.Value, workspace));
             if (inputs.Outcome != CharacterCreationFoundationOutcomes.Success || inputs.Value is not { } loaded
                 || live.TryCreateContext(workspace.Document.Content) is not { } context
                 || !CharacterCreationCompletionBootstrapSnapshot.TryCapture(context, workspace.Document.Content, out var bootstrap))
@@ -176,7 +300,7 @@ public static class CharacterCreationCompletionDraftTransaction
                 workspace.SavedRevision, CharacterCreationFinalizationDigest.ComputeUtf8(workspace.Document.Content),
                 workspace.Document.AuxiliaryStateDigest, loaded.Skills.PrerequisiteDraft.BuildMethod, authority);
             var review = new CharacterCreationCompletionDraftReview(CharacterCreationCompletionDraftReview.SchemaV1,
-                binding, reviewed.ReviewSnapshot, witness.WitnessDigest, string.Empty) { OwnerScopeDigest = request.Review.OwnerScopeDigest, OwnerStampDigest = request.Review.OwnerStampDigest };
+                binding, reviewed.ReviewSnapshot, witness.WitnessDigest, string.Empty) { OwnerScopeDigest = request.Review.OwnerScopeDigest, OwnerStampDigest = request.Review.OwnerStampDigest, RetainedWorkspaceDigest = retainedWorkspaceDigest };
             review = review with { DraftReviewDigest = CharacterCreationCompletionDraftReviewRules.ComputeDigest(review) };
             if (!Same(review, request.Review)) return false;
             cancellationToken.ThrowIfCancellationRequested();
@@ -203,12 +327,16 @@ public static class CharacterCreationCompletionDraftTransaction
             if (campaign is not null)
             {
                 if (admitted is null) return false;
-                admitted = CharacterCreationCampaignRecovery.WithCommittedDraft(
-                    campaign.CaptureCommitted(result, cancellationToken), admitted);
+                admitted = calculationOnly
+                    ? campaign.DraftCalculationRecovery(result, admitted, cancellationToken)
+                    : CharacterCreationCampaignRecovery.WithCommittedDraft(
+                        campaign.CaptureCommitted(result, cancellationToken), admitted);
             }
             if (!IsValidLedger(workspace.Id, result.ContentRevision, state, admitted)) return false;
-            if (campaign is not null && !campaign.AuthorizesOriginal(owner.Value, workspace,
-                    proposal.CampaignAuthority, CharacterCreationCampaignPhase.Apply, cancellationToken)) return false;
+            if (campaign is not null && !(calculationOnly
+                    ? campaign.MatchesCalculationOriginal(owner.Value, workspace, proposal.CampaignAuthority, cancellationToken)
+                    : campaign.AuthorizesOriginal(owner.Value, workspace,
+                        proposal.CampaignAuthority, CharacterCreationCampaignPhase.Apply, cancellationToken))) return false;
             replacement = workspace.Document with { State = workspace.Document.State with { AuxiliaryState = state } };
             receipt = result;
             if (captured is not null) capturedRuleSources?.Invoke(captured);
@@ -219,9 +347,17 @@ public static class CharacterCreationCompletionDraftTransaction
         { return false; }
     }
 
+    internal static void RememberCalculatedDraft(CharacterWorkspaceId id, long revision, WorkspaceDocument document)
+    {
+        if (currentValidation is { } operation && document.AuxiliaryState.CharacterCreationCompletionDrafts is { } entries)
+            operation.VerifiedPrefixes[PrefixIdentity(id, entries)] = revision;
+    }
+
     public static bool IsValidLedger(CharacterWorkspaceId id, long revision, WorkspaceDocumentAuxiliaryState state,
         ICharacterCreationRuleSourceRecovery? recovery = null)
     {
+        using var prelude8991 = CharacterCreationValidationTiming8991.BeginBucket(
+            CharacterCreationValidationTiming8991.Bucket.DraftPrelude);
         if (recovery is not null && !recovery.ValidateRetainedRuleSources()) return false;
         var entries = state.CharacterCreationCompletionDrafts;
         if (entries is null) return true;
@@ -233,11 +369,16 @@ public static class CharacterCreationCompletionDraftTransaction
         validation.ReplayDepth++;
         try
         {
-            string ledgerIdentity = PrefixIdentity(id, entries);
-            if (validation.VerifiedPrefixes.TryGetValue(ledgerIdentity, out long minimumRevision))
+            // An empty memo cannot match. Avoid serializing the entire ledger
+            // only for that lookup; every replayed prefix is still freshly
+            // hashed below and remembered only after successful semantic replay.
+            if (validation.VerifiedPrefixes.Count > 0
+                && validation.VerifiedPrefixes.TryGetValue(CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.PrefixDigest,
+                    () => PrefixIdentity(id, entries)), out long minimumRevision))
                 return revision >= minimumRevision;
             var keys = new HashSet<string>(StringComparer.Ordinal);
             long previousRevision = 0;
+            prelude8991?.Complete();
             for (int i = 0; i < entries.Count; i++)
             {
                 var entry = entries[i];
@@ -256,25 +397,33 @@ public static class CharacterCreationCompletionDraftTransaction
                     || !CharacterCreationFinalizationDigest.IsCanonical(receipt.CommandDigest)
                     || !CharacterCreationFinalizationDigest.IsCanonical(receipt.IdempotencyKeyDigest)
                     || receipt.RawCharacterXmlDigest != receipt.PreviousRawCharacterXmlDigest
-                    || receipt.ReceiptDigest != CharacterCreationCompletionDraftRules.ReceiptDigest(receipt)
+                    || receipt.ReceiptDigest != CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.ReceiptDigest,
+                        () => CharacterCreationCompletionDraftRules.ReceiptDigest(receipt))
                     || receipt.BaselineDigest != baseline.BaselineDigest
-                    || baseline.BaselineDigest != CharacterCreationCompletionDraftRules.BaselineDigest(baseline)
+                    || baseline.BaselineDigest != CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.BaselineDigest,
+                        () => CharacterCreationCompletionDraftRules.BaselineDigest(baseline))
                     || baseline.Review is not { Review: { UpstreamBudget: not null, Lifestyles: not null, Contacts: not null, Blockers.Count: 0 } }
                     || !CharacterCreationFinalizationDigest.IsCanonical(baseline.Review.OwnerStampDigest)
+                    || baseline.Review.RetainedWorkspaceDigest is { } retained && !CharacterCreationFinalizationDigest.IsCanonical(retained)
                     || !CharacterCreationFinalizationDigest.IsCanonical(baseline.Review.OwnerScopeDigest)
                     || baseline.Review.Schema != CharacterCreationCompletionDraftReview.SchemaV1
-                    || baseline.Review.Review.ReviewDigest != CharacterCreationCompletionReviewRules.ComputeReviewDigest(baseline.Review.Review)
-                    || receipt.CommandDigest != CharacterCreationCompletionDraftRules.CommandDigest(
-                        CharacterCreationCompletionDraftApplyRequest.SchemaV1, baseline.Review, receipt.IdempotencyKeyDigest, true)
-                    || receipt.ReceiptId != CharacterCreationFinalizationDigest.Compute(new
+                    || baseline.Review.Review.ReviewDigest != CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.CompositeReviewDigest,
+                        () => CharacterCreationCompletionReviewRules.ComputeReviewDigest(baseline.Review.Review))
+                    || receipt.CommandDigest != CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.CommandDigest,
+                        () => CharacterCreationCompletionDraftRules.CommandDigest(
+                            CharacterCreationCompletionDraftApplyRequest.SchemaV1, baseline.Review, receipt.IdempotencyKeyDigest, true))
+                    || receipt.ReceiptId != CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.ReceiptIdentity,
+                        () => CharacterCreationFinalizationDigest.Compute(new
                         { Schema = CharacterCreationCompletionDraftReceipt.SchemaV1, WorkspaceId = id,
-                            Key = receipt.IdempotencyKeyDigest, Command = receipt.CommandDigest })
+                            Key = receipt.IdempotencyKeyDigest, Command = receipt.CommandDigest }))
                     || receipt.DraftReviewDigest != baseline.Review.DraftReviewDigest
-                    || baseline.Review.DraftReviewDigest != CharacterCreationCompletionDraftReviewRules.ComputeDigest(baseline.Review))
+                    || baseline.Review.DraftReviewDigest != CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.DraftReviewDigest,
+                        () => CharacterCreationCompletionDraftReviewRules.ComputeDigest(baseline.Review)))
                     return false;
                 var priorState = baseline.OriginalState with
                 { CharacterCreationCompletionDrafts = i == 0 ? null : entries.Take(i).ToArray() };
-                if (WorkspaceDocumentAuxiliaryStateDigest.Compute(priorState) != receipt.PreviousAuxiliaryStateDigest)
+                if (CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.PriorStateDigest,
+                        () => WorkspaceDocumentAuxiliaryStateDigest.Compute(priorState)) != receipt.PreviousAuxiliaryStateDigest)
                     return false;
                 var binding = baseline.Review.Binding;
                 if (binding.WorkspaceId != id || binding.ContentRevision != receipt.PreviousContentRevision
@@ -285,15 +434,22 @@ public static class CharacterCreationCompletionDraftTransaction
                 // Hash the actual complete prefix, not caller-provided digests.
                 // A proof covers these exact entries and their already-checked
                 // ancestry; a changed byte must go through semantic replay again.
-                string prefixIdentity = PrefixIdentity(id, entries.Take(i + 1).ToArray());
+                string prefixIdentity = CharacterCreationValidationTiming8991.Measure(CharacterCreationValidationTiming8991.Bucket.PrefixDigest,
+                    () => PrefixIdentity(id, entries.Take(i + 1).ToArray()));
                 if (validation.VerifiedPrefixes.ContainsKey(prefixIdentity))
                 {
                     previousRevision = receipt.ContentRevision;
                     continue;
                 }
-                if (!CharacterCreationCompletionReplayCodec.TryDecode(baseline.SelectedReplay, out var bootstrap, out var witness)
-                    || !bootstrap.IsValid() || witness.WitnessDigest != baseline.Review.SelectedWitnessDigest)
+                CharacterCreationValidationTiming8991.BeforeFirstDecode();
+                using var decodeActivity = Activities.StartActivity("draft-replay-decode");
+                if (!CharacterCreationCompletionReplayCodec.TryDecode(baseline.SelectedReplay, out var bootstrap, out var witness))
                     return false;
+                decodeActivity?.Stop();
+                using var bootstrapActivity = Activities.StartActivity("draft-bootstrap-validation");
+                if (!bootstrap.IsValid() || witness.WitnessDigest != baseline.Review.SelectedWitnessDigest)
+                    return false;
+                bootstrapActivity?.Stop();
                 using var replayActivity = Activities.StartActivity("DraftHistoryReplay");
                 if (baseline.RawCharacterXml is not { Length: > 0 and <= CharacterCareerReputationProjector.MaximumCharacterXmlLength }
                     || CharacterCreationFinalizationDigest.ComputeUtf8(baseline.RawCharacterXml) != receipt.RawCharacterXmlDigest
@@ -304,7 +460,14 @@ public static class CharacterCreationCompletionDraftTransaction
                 var document = new WorkspaceDocument(baseline.RawCharacterXml, "sr5");
                 document = document with { State = document.State with { AuxiliaryState = priorState } };
                 var original = new WorkspaceStoredDocument(id, document, receipt.PreviousContentRevision,
-                    receipt.PreviousSavedRevision, DateTimeOffset.UnixEpoch);
+                    receipt.PreviousSavedRevision, DateTimeOffset.UnixEpoch)
+                {
+                    // After a composite save the ordinary reader deliberately
+                    // retains only explicit origins. Restore local observations
+                    // solely for the pre-composite original, never a successor.
+                    CompletionReplaySkillOrigins = priorState.CharacterCreationCompletionDrafts is null
+                        ? witness.Skills.AdmittedChoiceOrigins?.ToArray() : null
+                };
                 var proposal = baseline.Review.Review.Request;
                 CharacterCreationRuleSourceExecutionContext? restored = null;
                 if (proposal.RuleSourceExecutionSchema is not null
@@ -322,11 +485,29 @@ public static class CharacterCreationCompletionDraftTransaction
                 if (!CharacterCreationAttributesReplacementExecution.TryEnterReplay(original,
                         baseline.Review, witness, out var replacementReplay)) return false;
                 using var replacementScope = replacementReplay;
-                var replay = CharacterCreationSelectedCompletionEvaluator.Replay(original, bootstrap, witness,
-                    proposal, ruleSources: restored, campaign: campaign);
-                if (replay.Outcome != CharacterCreationFoundationOutcomes.Success || replay.Value is not { } selected
-                    || !CharacterCreationSelectedCompletionEvaluator.MatchesFullReview(selected, baseline.Review.Review)
-                    || binding.AuthorityDigest != CharacterCreationFinalizationDigest.Compute(new
+                if (!CharacterCreationContactsReplacementExecution.TryEnterReplay(original,
+                        baseline.Review, witness, out var contactsReplay)) return false;
+                using var contactsScope = contactsReplay;
+                bool MatchesEarnedReview()
+                {
+                    var replay = CharacterCreationSelectedCompletionEvaluator.Replay(original, bootstrap, witness,
+                        proposal, ruleSources: restored, campaign: campaign);
+                    return replay.Outcome == CharacterCreationFoundationOutcomes.Success && replay.Value is { } selected
+                        && CharacterCreationSelectedCompletionEvaluator.MatchesFullReview(selected, baseline.Review.Review);
+                }
+                // included-gear.v1 was emitted with both catalog-cap and declared-cap
+                // semantics. The existing versioned, digest-checked witness and full
+                // earned review (including every source grant) disambiguate them.
+                // Never expose a historical evaluation to capture/apply or accept one
+                // just because it succeeds; it must reproduce this exact receipt.
+                bool matches = CharacterCreationLegacySourceProjector.VerifyIncludedGearReceiptRules(false, MatchesEarnedReview);
+                if (!matches && witness.Schema == CharacterCreationSelectedCompletionWitness.SchemaV6
+                    && proposal.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                    && baseline.Review.Review.CompleteAssessment?.Schema == CharacterCreationCompleteAssessment.SchemaV4
+                    && CharacterCreationGearRules.DigestsEqual(witness.Gear.RulesDigest,
+                        CharacterCreationGearRules.ComputeCatalogRulesDigest(witness.Gear.MaximumAvailability, includesStockComponents: true)))
+                    matches = CharacterCreationLegacySourceProjector.VerifyIncludedGearReceiptRules(true, MatchesEarnedReview);
+                if (!matches || binding.AuthorityDigest != CharacterCreationFinalizationDigest.Compute(new
                     {
                         Schema = CharacterCreationCompletionDraftReview.SchemaV1,
                         SnapshotDigest = witness.ProvenanceInputsSnapshotDigest,
@@ -344,7 +525,7 @@ public static class CharacterCreationCompletionDraftTransaction
     }
 
     private static string PrefixIdentity(CharacterWorkspaceId id, IReadOnlyList<CharacterCreationCompletionDraftEntry> entries)
-        => CharacterCreationFinalizationDigest.Compute(new { WorkspaceId = id, Entries = entries });
+        => CharacterCreationCompletionDraftRules.PrefixDigest(id, entries);
 
     public static bool IsValidCurrentDocument(WorkspaceDocument document, long revision)
     {

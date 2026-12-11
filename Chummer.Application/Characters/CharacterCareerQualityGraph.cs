@@ -39,8 +39,7 @@ internal static partial class CharacterCareerQualityGraph
                     CultureInfo.InvariantCulture, out int karma)
                 || karma is < -CharacterCareerQualityRules.MaximumKarma or > CharacterCareerQualityRules.MaximumKarma)
                 return false;
-            var rows = Container(root, "qualities", "quality").Elements()
-                .Take(CharacterCareerReputationProjector.MaximumRowsPerContainer + 1)
+            var rows = OrdinaryQualityRows10724(root, Container(root, "qualities", "quality"))
                 .Select(row => ReadInstance(row).Identity).ToArray();
             if (rows.Length > CharacterCareerReputationProjector.MaximumRowsPerContainer
                 || rows.Select(row => row.InternalId).Distinct().Count() != rows.Length) return false;
@@ -53,7 +52,7 @@ internal static partial class CharacterCareerQualityGraph
 
     internal static bool TryProject(string characterXml, CharacterCareerQualitySource source,
         CharacterCareerQualityIdentity identity, CharacterCareerQualityOperation operation,
-        int? resolvedArmCount, out Projection? projection)
+        int? resolvedArmCount, out Projection? projection, bool importedCareerEffects5698 = false)
     {
         projection = null;
         if (source is null || identity is null || source.SourceId != identity.SourceId
@@ -70,7 +69,7 @@ internal static partial class CharacterCareerQualityGraph
                 return false;
             XElement qualities = Container(root, "qualities", "quality");
             XElement effects = Container(root, "improvements", "improvement");
-            var rows = qualities.Elements().Select(row => (Xml: row, Instance: ReadInstance(row))).ToArray();
+            var rows = OrdinaryQualityRows10724(root, qualities).Select(row => (Xml: row, Instance: ReadInstance(row))).ToArray();
             if (rows.Length > CharacterCareerReputationProjector.MaximumRowsPerContainer
                 || rows.Select(row => row.Instance.Identity.InternalId).Distinct().Count() != rows.Length)
                 return false;
@@ -78,11 +77,14 @@ internal static partial class CharacterCareerQualityGraph
             var target = rows.SingleOrDefault(row => row.Instance.Identity.InternalId == identity.InternalId);
             if (acquiring ? target.Xml is not null : target.Xml is null || target.Instance.Identity != identity)
                 return false;
+            bool nativeSasquatch10724 = !acquiring && IsSasquatchUneducated10724(root, source)
+                && target.Instance.Origin == CharacterCareerQualityOrigin.MetatypeRemovable;
+            importedCareerEffects5698 |= nativeSasquatch10724;
             string extra = acquiring ? string.Empty : target.Instance.Extra;
             string sourceName = acquiring ? string.Empty : target.Instance.SourceName;
             if (!CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(source.RawSourceXml,
                     source.SourceId, identity.InternalId, resolvedArmCount, false, out var definition,
-                    out XElement newQuality, out _)
+                    out XElement newQuality, out _, importedCareerEffects5698)
                 || source.Name != definition.Name || source.SourceBook != Scalar(newQuality, "source"))
                 return false;
             // This compiler does not silently dispose of a prompted/sourced instance.
@@ -102,7 +104,8 @@ internal static partial class CharacterCareerQualityGraph
             {
                 Guid id = row.Instance.Identity.InternalId;
                 XElement[] owned = effectsByOwner.GetValueOrDefault(id.ToString("D")) ?? [];
-                if (!ValidateInstance(row.Xml, owned, source, id, resolvedArmCount, out int regularCount))
+                if (!ValidateInstance(row.Xml, owned, source, id, resolvedArmCount, out int regularCount,
+                        importedCareerEffects5698, nativeSasquatch10724))
                     return false;
                 if (owned.Length > regularCount && ++firstLevelOwners > 1) return false;
                 bool remove = operation == CharacterCareerQualityOperation.RemoveAllLevels
@@ -126,7 +129,7 @@ internal static partial class CharacterCareerQualityGraph
                     || effectsByOwner.ContainsKey(identity.InternalId.ToString("D"))) return false;
                 if (!CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(source.RawSourceXml,
                     source.SourceId, identity.InternalId, resolvedArmCount, matching.Length == 0,
-                    out _, out newQuality, out var additions)) return false;
+                    out _, out newQuality, out var additions, importedCareerEffects5698)) return false;
                 qualities.Add(newQuality);
                 added.Add(newQuality.ToString(SaveOptions.DisableFormatting));
                 foreach (XElement effect in additions)
@@ -233,9 +236,9 @@ internal static partial class CharacterCareerQualityGraph
                     CultureInfo.InvariantCulture, out int karma)
                 || !CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(source.RawSourceXml,
                     source.SourceId, identity.InternalId, resolvedArmCount, false, out var definition,
-                    out var expected, out _)
+                    out var expected, out _, importedCareerEffects5698: IsSasquatchUneducated10724(root, source))
                 || source.Name != definition.Name || source.SourceBook != Scalar(expected, "source")) return false;
-            var rows = Container(root, "qualities", "quality").Elements()
+            var rows = OrdinaryQualityRows10724(root, Container(root, "qualities", "quality"))
                 .Select(row => (Xml: row, Instance: ReadInstance(row))).ToArray();
             if (rows.Select(row => row.Instance.Identity.InternalId).Distinct().Count() != rows.Length)
                 return false;
@@ -256,7 +259,8 @@ internal static partial class CharacterCareerQualityGraph
             {
                 XElement[] owned = effects.GetValueOrDefault(row.Instance.Identity.InternalId.ToString("D")) ?? [];
                 if (!ValidateInstance(row.Xml, owned, source, row.Instance.Identity.InternalId,
-                        resolvedArmCount, out int regularCount)
+                        resolvedArmCount, out int regularCount, IsSasquatchUneducated10724(root, source),
+                        IsSasquatchUneducated10724(root, source) && row.Instance.Origin == CharacterCareerQualityOrigin.MetatypeRemovable)
                     || owned.Length > regularCount && ++firstLevelOwners > 1) return false;
             }
             var observedExpense = ReadExpense(root, transactionId);
@@ -295,20 +299,43 @@ internal static partial class CharacterCareerQualityGraph
                 | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture), Scalar(undo, "extra"));
     }
 
+    // Source serialization support for the removable native racial grant. The
+    // caller still proves current sources, effects, owner, price and transaction.
+    private static bool IsSasquatchUneducated10724(XElement root, CharacterCareerQualitySource source)
+        => source.SourceId == Guid.Parse(CharacterCreationSasquatch10724.QualityId)
+            && root.Element("buildmethod")?.Value == CharacterCreationBuildMethods.LifeModules
+            && root.Element("metatypeid")?.Value == CharacterCreationSasquatch10724.MetatypeId
+            && root.Element("metatypeguid")?.Value == CharacterCreationSasquatch10724.MetatypeId
+            && root.Element("metatype")?.Value == "Sasquatch";
+
     private static bool ValidateInstance(XElement row, XElement[] owned, CharacterCareerQualitySource source,
-        Guid id, int? armCount, out int regularCount)
+        Guid id, int? armCount, out int regularCount, bool importedCareerEffects5698 = false,
+        bool nativeSasquatch10724 = false)
     {
         regularCount = 0;
         if (!CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(source.RawSourceXml,
-                source.SourceId, id, armCount, false, out _, out var expected, out var regular)
+                source.SourceId, id, armCount, false, out _, out var expected, out var regular, importedCareerEffects5698)
             || !CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(source.RawSourceXml,
-                source.SourceId, id, armCount, true, out _, out _, out var first)) return false;
+                source.SourceId, id, armCount, true, out _, out _, out var first, importedCareerEffects5698)) return false;
         // Preserve notes, visibility and the original grant origin. Compare every
         // rule-bearing field and owned effect before admitting a mutation/readback.
         foreach (var node in expected.Elements().Where(node => node.Name.LocalName is not
             ("guid" or "notes" or "notesColor" or "print" or "qualitysource" or "contributetolimit")))
             if (!SameElement(Single(row, node.Name.LocalName), node)) return false;
         regularCount = regular.Length;
+        if (nativeSasquatch10724)
+        {
+            // The biological owner graph emits an explicit empty uniqueness key
+            // and XML booleans. Compare against that exact shape using the existing
+            // scalar/boolean normalization; never discard a nonempty key or effect.
+            var nativeEffects = regular.Select(effect =>
+            {
+                var copy = new XElement(effect);
+                copy.Add(new XElement("unique", ""));
+                return copy;
+            }).ToArray();
+            return CharacterCurrentRuleEnvironmentConsumers.SameCurrentEffects1960(owned, nativeEffects);
+        }
         return SameEffects(owned, regular) || SameEffects(owned, first);
     }
 
@@ -316,12 +343,29 @@ internal static partial class CharacterCareerQualityGraph
         => Guid.TryParseExact(Scalar(row, name), "D", out Guid value) && value != Guid.Empty
             ? value : throw new InvalidDataException();
 
+    // Life Module carriers are not ordinary Positive/Negative qualities. They
+    // remain byte-for-byte in the document and can never be edit candidates.
+    // Still validate every owner/source ID and global owner uniqueness so a
+    // protected carrier cannot conceal a duplicate ordinary quality owner.
+    private static IEnumerable<XElement> OrdinaryQualityRows10724(XElement root, XElement qualities)
+    {
+        var rows = qualities.Elements().ToArray();
+        if (rows.Select(row => ReadGuid(row, "guid")).Distinct().Count() != rows.Length
+            || rows.Any(row => row.HasAttributes || ReadGuid(row, "sourceid") == Guid.Empty)) throw new InvalidDataException();
+        bool lifeModules = root.Elements("buildmethod").ToArray() is [var method]
+            && !method.HasElements && !method.HasAttributes && method.Value == CharacterCreationBuildMethods.LifeModules;
+        return rows.Where(row => !(lifeModules && Scalar(row, "qualitytype") == "LifeModule"
+            && Scalar(row, "qualitysource") == "LifeModule"));
+    }
+
     private static CharacterCareerQualityInstance ReadInstance(XElement row)
     {
         if (row.HasAttributes || !Enum.TryParse(Scalar(row, "qualitytype"), out CharacterCareerQualityType type)
             || !Enum.IsDefined(type) || type.ToString() != Scalar(row, "qualitytype")
             || !Enum.TryParse(Scalar(row, "qualitysource"), out CharacterCareerQualityOrigin origin)
-            || !Enum.IsDefined(origin) || origin.ToString() != Scalar(row, "qualitysource")) throw new InvalidDataException();
+            || !Enum.IsDefined(origin) || origin.ToString() != Scalar(row, "qualitysource")
+            || type == CharacterCareerQualityType.LifeModule && origin != CharacterCareerQualityOrigin.LifeModule)
+            throw new InvalidDataException();
         return new(new(ReadGuid(row, "guid"), ReadGuid(row, "sourceid")), Scalar(row, "extra"), Scalar(row, "sourcename"), type, origin);
     }
 
@@ -384,6 +428,14 @@ internal static partial class CharacterCareerQualityGraph
         // trim scalar values or alter whitespace in the actual saved document.
         foreach (XElement container in copy.DescendantsAndSelf().Where(node => node.HasElements))
             container.Nodes().OfType<XText>().Where(node => string.IsNullOrWhiteSpace(node.Value)).Remove();
+        // Native saves may use <target/> where the source serializer emits
+        // <target></target>. Canonicalize only truly empty scalar text in this
+        // comparison copy; preserve whitespace values, comments, CDATA, fields,
+        // attributes and the original saved document.
+        foreach (XElement scalar in copy.DescendantsAndSelf().Where(node => !node.HasElements
+            && node.Nodes().All(part => part is XText text && text.GetType() == typeof(XText)
+                && text.Value.Length == 0)))
+            scalar.RemoveNodes();
         return copy;
     }
     private static bool Same<T>(T left, T right) => JsonSerializer.Serialize(left) == JsonSerializer.Serialize(right);

@@ -26,13 +26,25 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
     }
 
     public CharacterCreationFoundationResult<CharacterCreationAttributesState> Load(
+        CharacterCreationAttributesLoadRequest request) => Load(request, false);
+
+    internal CharacterCreationFoundationResult<CharacterCreationAttributesState> LoadCurrentObservation3053(
         CharacterCreationAttributesLoadRequest request)
+    {
+        if (_workspaceStore is not WorkspaceContinuationReadView)
+            return Blocked<CharacterCreationAttributesState>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationAttributesBlockers.PersistenceAuthorityRequired);
+        return Load(request, true);
+    }
+
+    private CharacterCreationFoundationResult<CharacterCreationAttributesState> Load(
+        CharacterCreationAttributesLoadRequest request, bool currentObservation)
     {
         using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         ArgumentNullException.ThrowIfNull(request);
         WorkspaceStoreReadResult read = _workspaceStore.Get(request.WorkspaceId);
         return read.Success && read.Value is WorkspaceStoredDocument workspace
-            ? BuildState(workspace)
+            ? BuildState(workspace, currentObservation)
             : Blocked<CharacterCreationAttributesState>(
                 read.Outcome == WorkspaceOperationOutcome.Missing
                     ? CharacterCreationFoundationOutcomes.Missing
@@ -229,7 +241,7 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
                 workspace.Id, originalContentRevision, state.Binding.RawCharacterXmlDigest, prerequisite))
             return false;
         var evaluated = EvaluatePreparedState(state with { PendingDraft = null },
-            snapshot.Allocations, snapshot.PlayerChosenAttributeIds, validatePlayerChoiceChanges: false);
+            snapshot.Allocations, snapshot.PlayerChosenAttributeIds, validatePlayerChoiceChanges: false, validateEditAdmission: false);
         return evaluated.Result.Blockers.Count == 0 && evaluated.Draft is { } expected
             && CharacterCreationAttributesDraftIntegrity.HasSameLogicalPayload(snapshot, expected);
     }
@@ -239,8 +251,14 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
         CharacterCreationAttributesState state,
         IReadOnlyList<CharacterCreationAttributeAllocation> allocations,
         IReadOnlyList<string>? playerChosenAttributeIds,
-        bool validatePlayerChoiceChanges = true)
+        bool validatePlayerChoiceChanges = true,
+        bool validateEditAdmission = true)
     {
+        // Only internal historical validation and exact retained completion skip
+        // edit admission. Public numeric probes retain the same lock as live edits.
+        if (validateEditAdmission && state.IsAugmentationContextLocked)
+            return (Blocked<CharacterCreationAttributesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked), null);
         var blockers = new List<string>(state.Blockers);
         AttributeEvaluation projected = EvaluateAllocations(
             state.PrerequisiteDraft!,
@@ -348,7 +366,7 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
     }
 
     private CharacterCreationFoundationResult<CharacterCreationAttributesState> BuildState(
-        WorkspaceStoredDocument workspace)
+        WorkspaceStoredDocument workspace, bool currentObservation = false)
     {
         var blockers = new List<string>();
         if (_workspaceStore is not IWorkspaceAuxiliaryStateAtomicCommitCapability
@@ -373,12 +391,11 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
                 ? CharacterCreationAttributesBlockers.PrerequisiteDraftRequired
                 : CharacterCreationAttributesBlockers.AuthorityUnavailable);
         }
-        else if (!CharacterCreationPrerequisiteDraftIntegrity.IsValidPending(
-                     prerequisite,
-                     workspace.Id,
-                     workspace.ContentRevision,
-                     rawDigest,
-                     authority))
+        else if (currentObservation
+            ? !CharacterCreationPrerequisiteDraftIntegrity.TryEvaluateCurrentPending3053(
+                prerequisite, workspace.Id, workspace.ContentRevision, rawDigest, authority, sourceContext!, out _)
+            : !CharacterCreationPrerequisiteDraftIntegrity.IsValidPending(
+                prerequisite, workspace.Id, workspace.ContentRevision, rawDigest, authority))
         {
             blockers.Add(CharacterCreationAttributesBlockers.PrerequisiteSourceDrift);
             prerequisite = null;
@@ -510,6 +527,10 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
                     CharacterCreationCompositeBaselineReader.Invalid);
             state = projected;
         }
+        state = state with
+        {
+            IsAugmentationContextLocked = CharacterCreationAugmentationContextLock.IsLocked(workspace)
+        };
         state = state with
         {
             SnapshotDigest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(

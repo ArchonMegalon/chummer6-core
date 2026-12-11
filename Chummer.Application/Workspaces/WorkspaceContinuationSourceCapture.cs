@@ -19,6 +19,7 @@ internal sealed class WorkspaceContinuationSourceCapture
     private readonly Captured<AttributePolicySource> _attributePolicy;
     private readonly Captured<KarmaTalentsSource> _karmaTalents;
     private readonly Captured<KarmaSkillsPolicySource> _karmaSkillsPolicy;
+    private readonly Captured<KarmaGrantSources>? _karmaGrantSources;
     private readonly Captured<KarmaSkillsPolicySource> _prioritySkillKarmaPolicy;
     private readonly Captured<EffectivePolicySource> _effectivePolicy;
     private readonly Captured<CharacterCreationLoadoutAuthority> _loadout;
@@ -115,6 +116,23 @@ internal sealed class WorkspaceContinuationSourceCapture
             result = new(catalog);
             return resolved;
         }, new SkillsCatalogSource(null));
+        // Saved Karma skills are repriced with the selected racial/talent grants.
+        // Resolve these from current sources, never from the imported quote, and
+        // bind the frozen result to exactly the selection being reviewed.
+        if (workspace?.Document.AuxiliaryState.CharacterCreationKarmaMetatypeDecisions?.LastOrDefault()
+            is { Quote.Skills: not null } decision && decision.Command.TalentOptionId is { } talentId)
+        {
+            string metatypeId = decision.Command.MetatypeOptionId;
+            _karmaGrantSources = Capture((out KarmaGrantSources result) =>
+            {
+                bool resolved = source.TryResolveCreationKarmaGrantSources(metatypeId, talentId,
+                    out var racial, out var talent);
+                if (resolved && racial is null)
+                    throw new InvalidDataException("Resolved Karma racial grants are missing.");
+                result = new(metatypeId, talentId, racial, talent);
+                return resolved;
+            }, new KarmaGrantSources(metatypeId, talentId, [], null));
+        }
         _metatypes = Capture(source.TryResolveCreationMetatypeCatalog, CharacterCreationMetatypeCatalogAuthority.Unavailable);
         _prerequisite = Capture(source.TryResolveCreationPrerequisiteAuthority, CharacterCreationPrerequisiteAuthority.Unavailable);
         _skills = Capture(source.TryResolveCreationSkillsAuthority, CharacterCreationSkillsAuthority.Unavailable);
@@ -195,6 +213,12 @@ internal sealed class WorkspaceContinuationSourceCapture
             Resources = _resources, Gear = _gear, Lifestyles = _lifestyles,
             Reputation = _reputation, LifeModules = _lifeModules.CapturedState
         });
+        if (_karmaGrantSources is not null)
+            Digest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(new
+            {
+                Semantics = "chummer.workspace-continuation-karma-grant-source-capture/v1",
+                BaseCaptureDigest = Digest, KarmaGrantSources = _karmaGrantSources
+            });
         if (pendingPurchases)
             Digest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(new
             {
@@ -293,6 +317,9 @@ internal sealed class WorkspaceContinuationSourceCapture
     private sealed record AttributePolicySource(CharacterCreationAttributePolicy? Policy);
     private sealed record KarmaTalentsSource(CharacterCreationKarmaTalentCatalog? Catalog);
     private sealed record KarmaSkillsPolicySource(CharacterCreationKarmaSkillsPolicy? Policy);
+    private sealed record KarmaGrantSources(string MetatypeOptionId, string TalentOptionId,
+        IReadOnlyList<CharacterCreationTalentQualitySource> MetatypeQualities,
+        CharacterCreationTalentQualitySource? TalentQuality);
     private sealed record EffectivePolicySource(CharacterCreationEffectivePolicyContext? Policy);
     private sealed record LoadoutLegalitySource(CharacterCreationLoadoutLegalityPolicy? Policy);
     private sealed record SkillsCatalogSource(CharacterCreationSkillsCatalog? Catalog);
@@ -360,6 +387,21 @@ internal sealed class WorkspaceContinuationSourceCapture
             bool resolved = capture._karmaSkillsPolicy.Read(out var source);
             policy = source.Policy;
             return resolved;
+        }
+        public bool TryResolveCreationKarmaGrantSources(string metatypeOptionId, string talentOptionId,
+            out IReadOnlyList<CharacterCreationTalentQualitySource> metatypeQualities,
+            out CharacterCreationTalentQualitySource? talentQuality)
+        {
+            metatypeQualities = [];
+            talentQuality = null;
+            if (capture._karmaGrantSources is null
+                || !capture._karmaGrantSources.Read(out var source)
+                || !string.Equals(source.MetatypeOptionId, metatypeOptionId, StringComparison.Ordinal)
+                || !string.Equals(source.TalentOptionId, talentOptionId, StringComparison.Ordinal))
+                return false;
+            metatypeQualities = source.MetatypeQualities;
+            talentQuality = source.TalentQuality;
+            return true;
         }
         public bool TryResolveCreationSkillsCatalog(out CharacterCreationSkillsCatalog? catalog)
         {

@@ -3,7 +3,7 @@ using Chummer.Contracts.Characters;
 
 namespace Chummer.Infrastructure.Xml;
 
-public sealed class XmlCharacterOverviewQueries : ICharacterOverviewQueries
+public sealed class XmlCharacterOverviewQueries : ICharacterOverviewQueries, ICharacterCurrentConditionMonitorQueries
 {
     private readonly ICharacterSectionService _characterSectionService;
 
@@ -28,6 +28,10 @@ public sealed class XmlCharacterOverviewQueries : ICharacterOverviewQueries
     public CharacterMovementSection ParseMovement(CharacterDocument document) => _characterSectionService.ParseMovement(document.Content);
 
     public CharacterConditionMonitorSection ParseConditionMonitor(CharacterDocument document) => _characterSectionService.ParseConditionMonitor(document.Content);
+
+    public CharacterConditionMonitorSection ParseCurrentConditionMonitor(Chummer.Application.Workspaces.WorkspaceStoredDocument observation)
+        => (_characterSectionService as ICharacterCurrentConditionMonitorQueries)?.ParseCurrentConditionMonitor(observation)
+            ?? throw new InvalidOperationException("Current condition sources are unavailable.");
 
     public CharacterAwakeningSection ParseAwakening(CharacterDocument document) => _characterSectionService.ParseAwakening(document.Content);
 

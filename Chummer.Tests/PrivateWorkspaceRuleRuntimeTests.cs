@@ -24,7 +24,7 @@ namespace Chummer.Tests;
 [SupportedOSPlatform("linux")]
 public sealed class PrivateWorkspaceRuleRuntimeTests
 {
-    private const int MaximumBytes = 512 * 1024;
+    private const int MaximumBytes = 1024 * 1024;
     private const string SettingsId = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
     private const string SourceId = "50000000-0000-0000-0000-000000000001";
     private const string SubjectId = "70000000-0000-0000-0000-000000000001";
@@ -257,12 +257,15 @@ public sealed class PrivateWorkspaceRuleRuntimeTests
     }
 
     [TestMethod]
-    public void Oversized_carrier_is_rejected_without_allocation_or_mutating_the_callers_buffer()
+    public void Carrier_one_byte_above_one_MiB_is_rejected_without_allocation_or_mutating_the_callers_buffer()
     {
         using Fixture fixture = new();
         byte[] candidate = new byte[MaximumBytes + 1];
         Array.Fill(candidate, (byte)' ');
         fixture.Carrier.CopyTo(candidate, 0);
+        Assert.IsTrue(WorkspaceContinuationCodec.TryDecodeCandidate(candidate, candidate.Length, out var decoded),
+            "The carrier is valid at a larger caller limit; only private host capacity must reject it.");
+        Assert.AreEqual(fixture.Exported.SnapshotDigest, decoded!.SnapshotDigest);
         byte[] before = candidate.ToArray();
         AssertSafeFailure(Assert.ThrowsExactly<InvalidOperationException>(() =>
             fixture.Factory.Create(Owner, candidate, explicitlyConfirmed: true)));

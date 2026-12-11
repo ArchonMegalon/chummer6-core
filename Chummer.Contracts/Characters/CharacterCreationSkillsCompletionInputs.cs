@@ -32,6 +32,17 @@ public sealed record CharacterCreationSkillsCompletionInputs(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationSkillsState? SavedSkillsState { get; init; }
 
+    /// <summary>Core-admitted observation only. Null means unknown, not automatic.
+    /// Ordinary saved evidence is retained; composite/assistant choices are not
+    /// retroactively attributed to a player or to automatic grant insertion.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationSkillChoiceOrigin>? AdmittedChoiceOrigins { get; init; }
+
+    // Process-local Core admission, never a portable origin claim. Copies must
+    // retain this separately from JSON and revalidate it before using origins.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CharacterCreationSavedSkillChoiceAdmission? SavedChoiceAdmission { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     public CharacterCreationCompositeBaseline? CompositeBaseline => Attributes.CompositeBaseline;
 

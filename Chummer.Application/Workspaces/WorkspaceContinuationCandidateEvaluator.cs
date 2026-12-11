@@ -164,6 +164,10 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
                 sourceDigest = sources.Digest;
                 ICharacterSourceDataResolver frozen = sources.CreateResolver();
                 var view = new WorkspaceContinuationReadView(expectedOwner.Owner, workspace);
+            var completionView = includeCompletionInputs
+                ? new WorkspaceContinuationReadView(expectedOwner.Owner,
+                    CharacterCreationSkillsService.WithRetainedCompletionChoiceObservation(workspace))
+                : view;
                 var prerequisite = new CharacterCreationPrerequisiteService(view, characterQueries, frozen);
                 var attributes = new CharacterCreationAttributesService(view, frozen);
                 WorkspaceDocumentAuxiliaryState auxiliary = document.AuxiliaryState;
@@ -220,7 +224,7 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
                     Run("composite", () =>
                     {
                         var result = OwnerBoundCharacterCreationCompletionReader.ObserveComposite(
-                            workspace, resolver, characterQueries, cancellationToken);
+                            workspace, resolver, characterQueries, cancellationToken, expectedOwner, lease);
                         if (result.Value is { } projection)
                         {
                             checks.Add(Check("skills", projection.Skills is not null,
@@ -335,8 +339,9 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
                     else
                     {
                         var loaded = OwnerBoundCharacterCreationCompletionReader.LoadFromObservation(
-                            view, policyConsumption ? resolver : frozen, characterQueries,
-                            new(workspace.Id) { IncludeKarmaPurchasePolicy = true }, cancellationToken,
+                            completionView, policyConsumption ? resolver : frozen, characterQueries,
+                            new(workspace.Id) { IncludeKarmaPurchasePolicy = true,
+                                IncludeVehicleCompletion = ruleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 }, cancellationToken,
                             includeLoadout: true, includeEffectivePolicy: true,
                             includeConsumerPolicy: policyConsumption, knowledgeModifiers: policyConsumption,
                             policyConsumption: policyConsumption,
@@ -373,8 +378,9 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
                 if (policyConsumption && boundary.Count == 0 && completionInputs is not null)
                 {
                     var recaptured = OwnerBoundCharacterCreationCompletionReader.LoadFromObservation(
-                        view, resolver, characterQueries,
-                        new(workspace.Id) { IncludeKarmaPurchasePolicy = true }, cancellationToken,
+                        completionView, resolver, characterQueries,
+                        new(workspace.Id) { IncludeKarmaPurchasePolicy = true,
+                                IncludeVehicleCompletion = ruleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 }, cancellationToken,
                         includeLoadout: true, includeEffectivePolicy: true, includeConsumerPolicy: true,
                         knowledgeModifiers: true, policyConsumption: true,
                         includeOriginalCharacter: ruleSourceExecutionSchema is not null,

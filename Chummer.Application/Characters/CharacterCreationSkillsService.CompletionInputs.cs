@@ -127,10 +127,13 @@ public sealed partial class CharacterCreationSkillsService
                 modifierSelections = qualities.Selections;
             }
         }
+        if (!TryReadChoiceOrigins(workspace, source.Prerequisite, source.Authority, out var admittedOrigins))
+            return Blocked<CharacterCreationSkillsCompletionInputs>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationSkillsBlockers.DraftInvalid);
         var inputs = new CharacterCreationSkillsCompletionInputs(CharacterCreationSkillsCompletionSchemas.InputsV1,
             binding, attributes, source.Authority, source.Prerequisite, allocations, groups, source.Contributions,
             source.ActiveTotal, source.GroupTotal, source.Movement, SnapshotDigest: string.Empty)
-            { SavedSkillsState = savedSkills, KarmaPurchasePolicy = karmaPolicy,
+            { SavedSkillsState = savedSkills, AdmittedChoiceOrigins = admittedOrigins, KarmaPurchasePolicy = karmaPolicy,
                 KarmaCompensationSourceOrder = compensationOrder, SkillKarmaQualitySelections = modifierSelections };
         inputs = inputs with { SnapshotDigest = CharacterCreationSkillsDigest.Compute(inputs) };
         if (composite is not null && !ValidateCompositePending(workspace, inputs))

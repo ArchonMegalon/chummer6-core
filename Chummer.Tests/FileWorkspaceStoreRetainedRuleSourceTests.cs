@@ -22,6 +22,55 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
     private static ICharacterFileQueries Queries() => new XmlCharacterFileQueries(new CharacterFileService());
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Selected_current_recovery_reuses_both_portable_captures_but_rechecks_live_bytes(bool damageSelected)
+    {
+        using var fixture = new Fixture();
+        var historical = fixture.Publish();
+        File.AppendAllText(fixture.SettingsPath, "\n");
+        Assert.IsTrue(fixture.Resolver.TryCaptureRuleSources(Fixture.Character, out var changed));
+        Assert.AreNotEqual(historical.CaptureDigest, changed!.IntegrityDigest);
+        var queries = Queries();
+        var current = fixture.Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [historical],
+            scope => scope.PrepareAndPublish(new(changed, queries)).Reference);
+        FileWorkspaceStore.RetainedRuleSourceWorkspace Open() => new(fixture.Store, Owner,
+            WorkspaceId, historical.IncarnationId, queries, [historical, current],
+            observationOnly: true, displayCaptureDigest: current.CaptureDigest);
+        using var recovery = Open();
+        Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(historical.CaptureDigest, out var before));
+        Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(current.CaptureDigest, out var selected));
+        Assert.AreNotSame(before, selected);
+        Assert.IsTrue(recovery.ValidateRetainedRuleSources());
+        Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(historical.CaptureDigest, out var beforeAgain));
+        Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(current.CaptureDigest, out var selectedAgain));
+        Assert.AreSame(before, beforeAgain);
+        Assert.AreSame(selected, selectedAgain);
+
+        var damaged = damageSelected ? current : historical;
+        string path = fixture.Artifact(damaged);
+        byte[] original = File.ReadAllBytes(path);
+        DateTime modified = File.GetLastWriteTimeUtc(path);
+        byte[] different = original.ToArray();
+        different[different.Length / 2] ^= 1;
+        File.WriteAllBytes(path, different);
+        File.SetLastWriteTimeUtc(path, modified);
+        Assert.IsFalse(recovery.TryRecoverRuleSourceCapture(damaged.CaptureDigest, out _));
+        Assert.IsFalse(recovery.ValidateRetainedRuleSources());
+        File.WriteAllBytes(path, original);
+        Assert.IsTrue(recovery.ValidateRetainedRuleSources());
+
+        recovery.Dispose();
+        Assert.IsFalse(recovery.TryRecoverRuleSourceCapture(historical.CaptureDigest, out _));
+        Assert.IsFalse(recovery.ValidateRetainedRuleSources());
+        using var reopened = Open();
+        Assert.IsTrue(reopened.TryRecoverRuleSourceCapture(historical.CaptureDigest, out var freshBefore));
+        Assert.IsTrue(reopened.TryRecoverRuleSourceCapture(current.CaptureDigest, out var freshSelected));
+        Assert.AreNotSame(before, freshBefore);
+        Assert.AreNotSame(selected, freshSelected);
+    }
+
+    [TestMethod]
     public void Immutable_roundtrip_recovers_private_settings_and_custom_rules_without_original_sources()
     {
         using var fixture = new Fixture();

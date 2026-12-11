@@ -73,6 +73,9 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
             return Blocked<CharacterCreationQualitiesPreview>(
                 CharacterCreationFoundationOutcomes.Conflict,
                 CharacterCreationQualitiesBlockers.RevisionConflict);
+        if (state.IsAugmentationContextLocked)
+            return Blocked<CharacterCreationQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked);
         CharacterCreationQualitiesPreview preview = CharacterCreationQualitiesRules.Evaluate(new(
             state.Binding,
             state.Authority,
@@ -145,6 +148,9 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
                 CharacterCreationFoundationOutcomes.Conflict,
                 CharacterCreationQualitiesBlockers.RevisionConflict);
 
+        if (state.IsAugmentationContextLocked)
+            return Blocked<CharacterCreationQualitiesDraftReceipt>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationDraftEditBlockers.AugmentationContextLocked);
         CharacterCreationQualitiesPreview preview = CharacterCreationQualitiesRules.Evaluate(new(
             state.Binding,
             state.Authority,
@@ -356,10 +362,7 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
             workspace.Document.AuxiliaryState.CharacterCreationQualitiesDraft;
         if (pending is not null && context is not null && prerequisite is not null
             && !CharacterCreationQualitiesRules.DigestsEqual(pending.AuthorityDigest, authority.AuthorityDigest)
-            && context.TryResolveCreationQualitiesAuthority(out var legacy)
-            && legacy.IsAuthoritative && legacy.Blockers.Count == 0
-            && CharacterCreationTalentQualityGrants.TryBind(prerequisite, context, legacy, out legacy)
-            && CharacterCreationQualitiesRules.DigestsEqual(pending.AuthorityDigest, legacy.AuthorityDigest))
+            && CharacterCreationQualityAuthorityCompatibility.TryResolve(prerequisite, pending, context, out var legacy))
         {
             // A previously accepted catalog is not silently migrated, repriced or
             // rewritten just because a new option became supported. Its exact
@@ -412,6 +415,10 @@ public sealed partial class CharacterCreationQualitiesService : ICharacterCreati
             normalized,
             CanEdit: normalized.Length == 0,
             SnapshotDigest: string.Empty);
+        state = state with
+        {
+            IsAugmentationContextLocked = CharacterCreationAugmentationContextLock.IsLocked(workspace)
+        };
         state = state with
         {
             SnapshotDigest = CharacterCreationQualitiesRules.ComputeStateDigest(state)

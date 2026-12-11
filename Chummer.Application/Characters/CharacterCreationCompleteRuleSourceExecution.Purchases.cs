@@ -40,21 +40,29 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             bool grantedGearExecuted = TryExecutedGrantedGear(lines, compiledGraph, compiledDeltas, out var grantedGear);
             var consumed = resolution.ConsumeGearAndQualitySources(Inputs.Lifestyles.Gear.State.Authority,
                 Inputs.Lifestyles.Qualities.Authority, lines, budget, evaluated, grantedGear);
-            // Purchased catalogue selection is not proof for additional active
-            // origin/grant instances. Keep those source obligations unresolved
-            // until their own origin-aware selector joins the same trace.
-            var root = XDocument.Parse(Inputs.OriginalCharacter!.RawCharacterXml).Root!;
-            bool gearOrigins = !grantedGearExecuted || root.Elements("gears").Any(node => node.HasAttributes || node.HasElements
-                || !string.IsNullOrWhiteSpace(node.Value));
+            // Purchased decisions never cover grant origins. The separate grant
+            // consumer must join their current sources, free budget and compiled
+            // instances before replacing the qualities obligation below.
+            var root = XDocument.Parse(Inputs.OriginalCharacter!.RawCharacterXml, LoadOptions.PreserveWhitespace).Root!;
+            bool ownedAdmitted1253 = CharacterCreationOwnedGearGraph1233.TryPrepare(root,
+                Inputs.OriginalCharacter.WorkspaceId, lines, out var owned1253, resolution.Resolver,
+                original.PriorityGrants3563(resolution.Resolver))
+                && owned1253!.RetainedNodesMatch1253(compiledGraph);
+            bool gearOrigins = !grantedGearExecuted || !ownedAdmitted1253;
             bool qualityGrants = evaluated.GrantedQualities.Count != 0
                 || Inputs.Magic.SelectedTalent.GrantedQualitySources is { Count: > 0 }
-                || Inputs.Skills.PrerequisiteDraft.HeritageSelection?.RacialQualitySources is { Count: > 0 };
+                || Inputs.Skills.PrerequisiteDraft.HeritageSelection?.RacialQualitySources is { Count: > 0 }
+                || Inputs.Skills.PrerequisiteDraft.TalentSelection?.GrantedQualities is { Count: > 0 };
             var unsupported = Inputs.EffectivePolicy!.Sources.Where(source =>
                 source.Kind == CharacterCreationPolicySourceKind.Rules
                 && (source.SourceId == "gear" && gearOrigins || source.SourceId == "qualities" && qualityGrants))
                 .Select(source => "source:" + source.Kind + ":" + source.Order).ToHashSet(StringComparer.Ordinal);
-            return consumed.Where(row => !unsupported.Contains(row.Key))
+            var result = consumed.Where(row => !unsupported.Contains(row.Key))
                 .ToDictionary(row => row.Key, row => row.Value, StringComparer.Ordinal);
+            if (qualityGrants)
+                foreach (var row in ExecuteGrantedQualitySources8906(authority, evaluated, compiledGraph, compiledDeltas))
+                    result.Add(row.Key, row.Value);
+            return result;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException or OverflowException)
         {

@@ -43,7 +43,51 @@ public sealed class CharacterCreationCampaignExecutionContext
     // A history context can reproduce one committed receipt, never admit a new
     // review, plan or Apply. Only the private store recovery visitor supplies it.
     internal bool IsCommittedReplay { get; private init; }
+    // A private, authenticated calculation snapshot is never a live permission.
+    internal bool IsCalculationOnly { get; private init; }
     public CharacterCreationCampaignPhase Phase { get; }
+    internal CharacterCreationCompletionDraftApplyComputation.Calculation? DraftCalculation { get; private init; }
+    internal CharacterCreationCampaignExecutionContext WithDraftCalculation(
+        CharacterCreationCompletionDraftApplyComputation.Calculation calculation)
+        => new(authority, Phase, captured) { DraftCalculation = calculation };
+
+    // Private hypothetical history for read-only calculation. This never leaves
+    // Core as a grant; the store must capture a NEW live Apply observation.
+    internal ICharacterCreationRuleSourceRecovery DraftCalculationRecovery(
+        CharacterCreationCompletionDraftReceipt receipt, ICharacterCreationRuleSourceRecovery recovery,
+        CancellationToken cancellationToken)
+    {
+        var observed = Revalidate(Binding, cancellationToken);
+        if (!IsCalculationOnly || IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Review
+            || !Admitted(observed) || Binding is not { } binding
+            || receipt.WorkspaceId != binding.RetainedIdentity.WorkspaceId
+            || receipt.PreviousContentRevision != binding.RetainedIdentity.ContentRevision
+            || receipt.PreviousSavedRevision != binding.RetainedIdentity.SavedRevision
+            || receipt.PreviousRawCharacterXmlDigest != binding.RetainedIdentity.RawCharacterXmlDigest
+            || receipt.PreviousAuxiliaryStateDigest != binding.RetainedIdentity.AuxiliaryStateDigest
+            || receipt.ReceiptDigest != CharacterCreationCompletionDraftRules.ReceiptDigest(receipt))
+            throw new InvalidOperationException(Blocker);
+        return CharacterCreationCampaignRecovery.WithCommittedDraft(
+            new(CharacterCreationCommittedCampaign.SchemaV1, binding, observed.State, receipt.ReceiptDigest), recovery);
+    }
+
+    internal CharacterCreationCampaignExecutionContext? CaptureReviewCalculation(
+        string ownerId, WorkspaceStoredDocument original, CharacterCreationCampaignBinding? expected,
+        CancellationToken cancellationToken)
+    {
+        if (IsCalculationOnly || IsCommittedReplay
+            || !AuthorizesOriginal(ownerId, original, expected, CharacterCreationCampaignPhase.Review, cancellationToken))
+            return null;
+        var observation = Revalidate(expected, cancellationToken);
+        if (!Admitted(observation)) return null;
+        return new(new HistoricalObservation(observation), CharacterCreationCampaignPhase.Review, observation)
+            { IsCalculationOnly = true };
+    }
+
+    internal bool MatchesCalculationOriginal(string ownerId, WorkspaceStoredDocument original,
+        CharacterCreationCampaignBinding? expected, CancellationToken cancellationToken)
+        => IsCalculationOnly && MatchesOriginal(ownerId, original, expected, CharacterCreationCampaignPhase.Review,
+            cancellationToken);
     public CharacterCreationCampaignBinding? Binding => captured.Binding;
 
     private CharacterCreationCampaignExecutionContext(ICharacterCreationCampaignAuthority authority,
@@ -70,9 +114,9 @@ public sealed class CharacterCreationCampaignExecutionContext
     {
         using var activity = Activities.StartActivity("campaign.revalidate");
         activity?.SetTag("campaign.phase", Phase.ToString());
-        activity?.SetTag("campaign.scope", IsCommittedReplay ? "committed-history" : "live");
+        activity?.SetTag("campaign.scope", IsCommittedReplay ? "committed-history" : IsCalculationOnly ? "calculation" : "live");
         cancellationToken.ThrowIfCancellationRequested();
-        var current = IsCommittedReplay ? captured : Read(authority, Phase, cancellationToken);
+        var current = IsCommittedReplay || IsCalculationOnly ? captured : Read(authority, Phase, cancellationToken);
         if (current.State is CharacterCreationCampaignState.Unavailable or CharacterCreationCampaignState.Denied)
             return Finish(current);
         if (!ValidBinding(expected) || captured.Binding != expected || current.Binding != expected)
@@ -138,6 +182,13 @@ public sealed class CharacterCreationCampaignExecutionContext
         CharacterCreationCampaignBinding? expected, CharacterCreationCampaignPhase requiredPhase,
         CancellationToken cancellationToken = default)
     {
+        return !IsCalculationOnly && MatchesOriginal(ownerId, original, expected, requiredPhase, cancellationToken);
+    }
+
+    private bool MatchesOriginal(string ownerId, WorkspaceStoredDocument original,
+        CharacterCreationCampaignBinding? expected, CharacterCreationCampaignPhase requiredPhase,
+        CancellationToken cancellationToken)
+    {
         if (IsCommittedReplay && requiredPhase != CharacterCreationCampaignPhase.Replay
             || Phase != requiredPhase || expected is null || expected.RetainedIdentity is not { } identity
             || identity.OwnerId != ownerId || identity.WorkspaceId != original.Id
@@ -151,7 +202,7 @@ public sealed class CharacterCreationCampaignExecutionContext
     public bool AuthorizesApplyBinding(string ownerId, CharacterCreationFinalizationBinding original,
         CharacterCreationCampaignBinding? expected, CancellationToken cancellationToken = default)
     {
-        if (IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Apply || expected is null
+        if (IsCalculationOnly || IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Apply || expected is null
             || expected.RetainedIdentity is not { } identity || identity.OwnerId != ownerId
             || identity.WorkspaceId != original.WorkspaceId || identity.ContentRevision != original.ContentRevision
             || identity.SavedRevision != original.SavedRevision || identity.RawCharacterXmlDigest != original.RawCharacterXmlDigest
@@ -166,7 +217,7 @@ public sealed class CharacterCreationCampaignExecutionContext
         CharacterCreationFinalizationReceipt receipt, CancellationToken cancellationToken = default)
     {
         var current = Revalidate(Binding, cancellationToken);
-        if (IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Apply || !Admitted(current)
+        if (IsCalculationOnly || IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Apply || !Admitted(current)
             || Binding is not { } binding || receipt.WorkspaceId != binding.RetainedIdentity.WorkspaceId
             || receipt.PreviousContentRevision != binding.RetainedIdentity.ContentRevision
             || receipt.PreviousSavedRevision != binding.RetainedIdentity.SavedRevision
@@ -183,7 +234,7 @@ public sealed class CharacterCreationCampaignExecutionContext
         CharacterCreationCompletionDraftReceipt receipt, CancellationToken cancellationToken = default)
     {
         var current = Revalidate(Binding, cancellationToken);
-        if (IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Apply || !Admitted(current)
+        if (IsCalculationOnly || IsCommittedReplay || Phase != CharacterCreationCampaignPhase.Apply || !Admitted(current)
             || Binding is not { } binding
             || receipt.WorkspaceId != binding.RetainedIdentity.WorkspaceId
             || receipt.PreviousContentRevision != binding.RetainedIdentity.ContentRevision

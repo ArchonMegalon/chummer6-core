@@ -3707,7 +3707,19 @@ public sealed class CharacterCreationBootstrapServiceTests
         }
         var budget = QuoteKarmaSkills(fixture, new([native, new(pistols.SourceSkillId, pistols.Kind, 1)], []), karma: 0)!;
         CollectionAssert.Contains(budget.Blockers.ToArray(), CharacterCreationKarmaSkillsRules.KarmaBudgetExceeded);
-        Assert.IsTrue(QuoteKarmaSkills(fixture, new([native, new(magic.SourceSkillId, magic.Kind, 1)], []), talent: MagicianId)!.CanSelect);
+        var magicSelection = new CharacterCreationKarmaSkillsSelection([native, new(magic.SourceSkillId, magic.Kind, 1)], []);
+        var magician = QuoteKarmaSkills(fixture, magicSelection, talent: MagicianId);
+        Assert.IsNotNull(magician);
+        Assert.IsTrue(magician.CanSelect);
+        Assert.AreEqual(2m, magician.KarmaUsed);
+        var mundane = QuoteKarmaSkills(fixture, magicSelection);
+        Assert.IsNotNull(mundane);
+        Assert.IsFalse(mundane.CanSelect);
+        CollectionAssert.Contains(mundane.Blockers.ToArray(), CharacterCreationSkillsBlockers.TalentAccessRequired);
+        var repeated = QuoteKarmaSkills(fixture, magicSelection, talent: MagicianId);
+        Assert.IsNotNull(repeated);
+        Assert.IsTrue(repeated.CanSelect);
+        Assert.AreEqual(magician.QuoteDigest, repeated.QuoteDigest);
     }
 
     [TestMethod]
@@ -3872,7 +3884,10 @@ public sealed class CharacterCreationBootstrapServiceTests
         var quote = CharacterCreationKarmaAttributesRules.Evaluate(human,
             talents.Options.Single(item => item.OptionId == talent), attributePolicy, attributes ?? []);
         Assert.IsNotNull(quote);
-        return CharacterCreationKarmaSkillsRules.Evaluate(catalog, policy, talents, human, talent, quote, karma, selection);
+        Assert.IsTrue(context.TryResolveCreationKarmaGrantSources(human.OptionId, talent,
+            out var racialSources, out var talentSource));
+        return CharacterCreationKarmaSkillsRules.Evaluate(catalog, policy, talents, human, talent, quote, karma, selection,
+            nativeSources: new(racialSources, talentSource));
     }
 
     [TestMethod]
@@ -5054,6 +5069,110 @@ public sealed class CharacterCreationBootstrapServiceTests
     }
 
     [TestMethod]
+    public void Karma_metatype_continuation_freezes_current_grants_for_only_the_selected_pair()
+    {
+        using var fixture = new KarmaDiskFixture(fullSources: true);
+        var skills = GroupAndKnowledge(KarmaSkillsSources(fixture).Catalog);
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Request(ElfId, MagicianId, [new("BOD", 2)], skills)).Value);
+        var saved = fixture.Store.Get(fixture.Id).Value!;
+        var context = fixture.Resolver.TryCreateContext(saved.Document.Content)!;
+        Assert.IsTrue(context.TryResolveCreationKarmaGrantSources(ElfId, MagicianId, out var racial, out var talent));
+        Assert.IsTrue(WorkspaceContinuationSourceCapture.TryCapture(context, saved.Document.Content,
+            new XmlLifeModulesCatalogService(Path.Combine(FindCoreRoot(), "Chummer", "data", "lifemodules.xml")),
+            out var capture, workspace: saved, resolver: fixture.Resolver));
+        var frozen = capture!.CreateResolver().TryCreateContext(saved.Document.Content)!;
+        Assert.IsTrue(frozen.TryResolveCreationKarmaGrantSources(ElfId, MagicianId, out var copiedRacial, out var copiedTalent));
+        AssertJsonEqual(racial, copiedRacial);
+        AssertJsonEqual(talent, copiedTalent);
+        Assert.IsNotEmpty(copiedRacial);
+        ((IList<string>)copiedRacial[0].SourceAnchorIds)[0] = "tampered-after-capture";
+        Assert.IsTrue(frozen.TryResolveCreationKarmaGrantSources(ElfId, MagicianId, out var rereadRacial, out var rereadTalent));
+        AssertJsonEqual(racial, rereadRacial);
+        AssertJsonEqual(talent, rereadTalent);
+        Assert.IsFalse(frozen.TryResolveCreationKarmaGrantSources(HumanId, MagicianId, out var foreignRacial, out var foreignTalent));
+        Assert.IsEmpty(foreignRacial);
+        Assert.IsNull(foreignTalent);
+        Assert.IsFalse(frozen.TryResolveCreationKarmaGrantSources(ElfId, "mundane", out foreignRacial, out foreignTalent));
+        Assert.IsEmpty(foreignRacial);
+        Assert.IsNull(foreignTalent);
+        AssertJsonEqual(saved, fixture.Store.Get(fixture.Id).Value!);
+    }
+
+    [TestMethod]
+    public void Karma_metatype_continuation_rejects_grant_source_drift_after_review()
+    {
+        using var fixture = new KarmaDiskFixture(includeSkills: true);
+        var skills = GroupAndKnowledge(KarmaSkillsSources(fixture).Catalog);
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Request(ElfId, MagicianId, [new("BOD", 2)], skills)).Value);
+        var saved = fixture.Store.Get(fixture.Id).Value!;
+        var context = fixture.Resolver.TryCreateContext(saved.Document.Content)!;
+        Assert.IsTrue(context.TryResolveCreationKarmaGrantSources(ElfId, MagicianId, out var racial, out _));
+        var owner = new LocalOwnerContextAccessor();
+        var exported = new WorkspaceContinuationExportService(fixture.Store, owner).Export(owner.Capture(), fixture.Id);
+        Assert.IsTrue(exported.Success, exported.Error);
+        const int limit = 8 * 1024 * 1024;
+        var bytes = WorkspaceContinuationCodec.Encode(exported.Value!, limit);
+        var target = new FileWorkspaceStore(Path.Combine(fixture.StateRoot, "source-drift-restore"));
+        var restorer = new WorkspaceContinuationRestoreService(target, owner, fixture.Resolver, CreateFileQueries(),
+            new XmlLifeModulesCatalogService(Path.Combine(FindCoreRoot(), "Chummer", "data", "lifemodules.xml")), limit);
+        using var review = restorer.Review(owner.Capture(), bytes);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome,
+            string.Join(",", review.Result.Blockers ?? []));
+        string path = Path.Combine(Path.GetDirectoryName(fixture.StateRoot)!, "data", "qualities.xml");
+        var source = XDocument.Load(path);
+        source.Root!.Element("qualities")!.Elements("quality")
+            .Single(row => row.Element("id")?.Value == racial[0].SourceId).SetElementValue("page", "changed-after-review");
+        source.Save(path);
+        var result = restorer.Confirm(review, explicitlyConfirmed: true);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Rejected, result.Outcome);
+        CollectionAssert.Contains(result.Blockers!.ToArray(), "continuation-review-stale");
+        Assert.IsFalse(target.Get(fixture.Id).Success);
+        AssertJsonEqual(saved, fixture.Store.Get(fixture.Id).Value!);
+    }
+
+    [TestMethod]
+    [DataRow("metatype")]
+    [DataRow("talent")]
+    [DataRow("skills")]
+    public void Karma_metatype_continuation_rejects_rehashed_selection_tampering(string field)
+    {
+        using var fixture = new KarmaDiskFixture(fullSources: true);
+        var skills = GroupAndKnowledge(KarmaSkillsSources(fixture).Catalog);
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Request(ElfId, MagicianId, [new("BOD", 2)], skills)).Value);
+        var owner = new LocalOwnerContextAccessor();
+        var exported = new WorkspaceContinuationExportService(fixture.Store, owner).Export(owner.Capture(), fixture.Id);
+        Assert.IsTrue(exported.Success, exported.Error);
+        var snapshot = exported.Value!.Snapshot;
+        var document = snapshot.Workspace.Document;
+        var original = document.AuxiliaryState.CharacterCreationKarmaMetatypeDecisions!.Single();
+        var command = field switch
+        {
+            "metatype" => original.Command with { MetatypeOptionId = HumanId },
+            "talent" => original.Command with { TalentOptionId = "mundane" },
+            _ => original.Command with { SkillsSelection = skills with { Groups = [] } }
+        };
+        var forged = original with { Command = command };
+        forged = forged with { DecisionDigest = CharacterCreationKarmaMetatypeTransaction.DecisionDigest(forged) };
+        var auxiliary = document.AuxiliaryState with { CharacterCreationKarmaMetatypeDecisions = [forged] };
+        snapshot = snapshot with { Workspace = snapshot.Workspace with
+        {
+            Document = document with { State = document.State with { AuxiliaryState = auxiliary } }
+        } };
+        const int limit = 8 * 1024 * 1024;
+        var bytes = WorkspaceContinuationCodec.Encode(new(snapshot, WorkspaceContinuationSnapshotDigest.Compute(snapshot)), limit);
+        Assert.IsTrue(WorkspaceContinuationCodec.TryDecodeCandidate(bytes, limit, out _),
+            "The transport is correctly rehashed; semantic admission must reject the changed selection.");
+        var target = new FileWorkspaceStore(Path.Combine(fixture.StateRoot, "tampered-restore"));
+        var restorer = new WorkspaceContinuationRestoreService(target, owner, fixture.Resolver, CreateFileQueries(),
+            new XmlLifeModulesCatalogService(Path.Combine(FindCoreRoot(), "Chummer", "data", "lifemodules.xml")), limit);
+        using var review = restorer.Review(owner.Capture(), bytes);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Rejected, review.Result.Outcome);
+        Assert.AreNotEqual(WorkspaceContinuationRestoreOutcome.Applied, restorer.Confirm(review, explicitlyConfirmed: true).Outcome);
+        Assert.IsFalse(target.Get(fixture.Id).Success);
+        AssertJsonEqual(original, fixture.Store.Get(fixture.Id).Value!.Document.AuxiliaryState.CharacterCreationKarmaMetatypeDecisions!.Single());
+    }
+
+    [TestMethod]
     public void Karma_metatype_confirmation_corrupted_or_reordered_history_is_not_accepted()
     {
         using var fixture = new KarmaDiskFixture();
@@ -5761,6 +5880,68 @@ public sealed class CharacterCreationBootstrapServiceTests
         CollectionAssert.DoesNotContain(
             prerequisiteState.Blockers.ToList(),
             CharacterCreationPrerequisiteBlockers.CharacterDocumentInvalid);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Real_source_activation_preserves_owner_lifetime_and_initial_disk_save(bool expireOwner)
+    {
+        string coreRoot = FindCoreRoot();
+        string stateRoot = Path.Combine(Path.GetTempPath(), "chummer-bootstrap-entry-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new FileWorkspaceStore(stateRoot);
+            var resolver = CreateSourceResolver(coreRoot);
+            var queries = CreateFileQueries();
+            var projector = new CharacterCreationBootstrapActivationProjector(store, queries,
+                new XmlLifeModulesCatalogService(Path.Combine(coreRoot, "Chummer", "data", "lifemodules.xml")),
+                new UnavailableCharacterCreationFoundationApplyAuthority());
+            var service = CreateService(store, resolver, queries, projector);
+            using var owner = new RequestOwnerContextAccessor(new("bootstrap-entry-owner"));
+            var stamp = owner.Capture();
+            var bound = new OwnerBoundCharacterCreationBootstrapService(service, owner);
+            var attempt = bound.CreateActivation(stamp, CanonicalRequest());
+            Assert.AreEqual(CharacterCreationBootstrapOutcomes.Success, attempt.Outcome, string.Join(",", attempt.Blockers));
+            Assert.IsNotNull(attempt.Bundle);
+            Assert.IsNotNull(attempt.Receipt);
+
+            using var foreign = new RequestOwnerContextAccessor(new("bootstrap-entry-foreign"));
+            Assert.IsFalse(new OwnerBoundCharacterCreationBootstrapService(service, foreign)
+                .TryValidateCurrent(foreign.Capture(), attempt.Bundle, out _));
+            using var replacementLifetime = new RequestOwnerContextAccessor(stamp.Owner);
+            Assert.IsFalse(new OwnerBoundCharacterCreationBootstrapService(service, replacementLifetime)
+                .TryValidateCurrent(replacementLifetime.Capture(), attempt.Bundle, out _));
+
+            if (expireOwner) owner.Dispose();
+            Assert.AreEqual(!expireOwner, bound.TryValidateCurrent(stamp, attempt.Bundle, out _));
+            Assert.IsFalse(bound.TryValidateCurrent(stamp, attempt.Bundle, out _),
+                "Expired and consumed activations cannot be reused.");
+
+            var reopened = new FileWorkspaceStore(stateRoot).Get(stamp.Owner, attempt.Receipt.WorkspaceId);
+            Assert.IsTrue(reopened.Success);
+            Assert.IsNotNull(reopened.Value);
+            Assert.AreEqual(attempt.Receipt.ContentRevision, reopened.Value.ContentRevision);
+            Assert.AreEqual(attempt.Receipt.SavedRevision, reopened.Value.SavedRevision);
+            Assert.AreEqual(attempt.Bundle.RecoveryBinding.WorkspaceDocumentDigest,
+                CharacterCreationBootstrapActivationIntegrity.ComputeDocumentDigest(reopened.Value.Document));
+            if (!expireOwner)
+            {
+                Assert.IsTrue(store.SaveCheckpoint(stamp.Owner, attempt.Receipt.WorkspaceId,
+                    attempt.Receipt.ContentRevision).Success);
+                var saved = new FileWorkspaceStore(stateRoot).Get(stamp.Owner, attempt.Receipt.WorkspaceId);
+                Assert.IsTrue(saved.Success);
+                Assert.IsNotNull(saved.Value);
+                Assert.AreEqual(attempt.Receipt.ContentRevision, saved.Value.ContentRevision);
+                Assert.AreEqual(saved.Value.ContentRevision, saved.Value.SavedRevision);
+                Assert.AreEqual(attempt.Bundle.RecoveryBinding.WorkspaceDocumentDigest,
+                    CharacterCreationBootstrapActivationIntegrity.ComputeDocumentDigest(saved.Value.Document));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(stateRoot)) Directory.Delete(stateRoot, recursive: true);
+        }
     }
 
     [TestMethod]

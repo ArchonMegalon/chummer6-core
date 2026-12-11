@@ -28,7 +28,7 @@ public sealed partial class FileWorkspaceStore : IReservedCharacterCreationAtomi
         {
             beforeCommit();
             EnsureWorkspaceDirectory(owner);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             ThrowIfLinkOrReparsePoint(path, "workspace target");
             string markerPath = path + ".creation-reservation";
             ThrowIfLinkOrReparsePoint(markerPath, "creation reservation");

@@ -144,25 +144,24 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var scoped = complete with { PolicyRequirement = CharacterCreationPolicyRequirement.None };
         var capture = RestoreObserved839(prepared);
         var sources = new CharacterCreationRuleSourceExecutionContext(capture, context.Queries);
-        var replay = CharacterCreationSelectedCompletionEvaluator.Replay(original, bootstrap, witness, scoped, ruleSources: sources);
-        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, replay.Outcome, string.Join(",", replay.Blockers));
-        Assert.IsNotNull(replay.Value);
+        // Own the real None replay and the separately priced Complete component.
+        // Its authority, original custody and contact proof share this exact source
+        // execution; a None witness cannot authorize ordinary Complete replay.
+        var component = CharacterCreationCompleteContactsExecution.SelectedComponentReplay.Create(
+            original, bootstrap, witness, scoped, complete, sources, out var blocker);
+        Assert.IsNotNull(component, blocker);
         Assert.AreEqual(0, capture.Reports.Count, "None replay does not execute Complete source scopes.");
-        Assert.IsTrue(CharacterCreationSelectedCompletionEvaluator.TryReadOriginal(original, bootstrap, witness,
-            out var baseline, out var effects));
-        // Reconstruct original custody from the selected route's admitted history.
-        Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromSelected(original, bootstrap, witness,
-            scoped, out var originalSource));
-        var authority = CharacterCreationCompleteAssessmentService.FromSelectedAuthority(witness, complete, baseline!, effects!);
-        var lifestyleExecution = ObserveSelectedLifestyle923(witness, complete, replay.Value!, authority);
-        var execution = sources.Resolve(original, complete, default);
-        Assert.IsNotNull(execution);
-        var consumers = CharacterCreationCompleteConsumerExecution.FromSelected(witness, complete, replay.Value!,
-            baseline!, effects!, authority, lifestyles: lifestyleExecution,
+        var authority = component.Authority;
+        var result = component.Result;
+        var lifestyleExecution = ObserveSelectedLifestyle923(witness, complete, result, authority);
+        var consumers = CharacterCreationCompleteConsumerExecution.FromSelected(witness, complete, result,
+            component.Baseline, component.Effects, authority, lifestyles: lifestyleExecution,
             originalLoadoutInstances: original.Document.AuxiliaryState.CharacterCreationLoadoutDraft?.Instances,
-            originalCharacter: originalSource, ruleSourceExecution: execution);
+            originalCharacter: component.OriginalSource, ruleSourceExecution: component.SourceExecution,
+            contactComponent: component);
         Assert.IsNotNull(consumers);
-        var consumption = CharacterCreationPolicyConsumptionProjection.FromSelected(witness, complete, replay.Value!, baseline!, effects!);
+        var consumption = CharacterCreationPolicyConsumptionProjection.FromSelected(witness, complete, result,
+            component.Baseline, component.Effects);
         var assessment = CharacterCreationCompleteAssessmentService.AfterEvaluation(authority, consumption, true, consumers: consumers);
         Assert.IsFalse(assessment.SatisfiesComplete);
         return (assessment, capture);

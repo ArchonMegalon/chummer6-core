@@ -25,7 +25,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCompletionDra
             string? path = TryGetPath(owner, id);
             if (path is null || !TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
                 return CharacterCreationCompletionDraftTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
-            using var operation = AcquireWorkspaceOperation(path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             cancellationToken.ThrowIfCancellationRequested();
 
             // Read one fresh record without the ordinary Get path's migration or

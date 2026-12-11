@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
@@ -28,6 +29,9 @@ public sealed partial class CharacterCreationContactsService : ICharacterCreatio
         s_IdentityElementNames.Concat(
             ["connection", "loyalty", "group", "free", "family", "blackmail"]),
         StringComparer.Ordinal);
+
+    private static readonly ActivitySource OverviewActivities =
+        new(CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName);
 
     private readonly IWorkspaceStore _workspaceStore;
     private readonly ICharacterSourceDataResolver? _sourceData;
@@ -63,13 +67,22 @@ public sealed partial class CharacterCreationContactsService : ICharacterCreatio
         OwnerScope owner, CharacterCreationContactsLoadRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // Keep validated history through input loading, contact creation and projection.
+        // Every reuse still hashes the full current prefix; live source checks remain separate.
+        using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         WorkspaceStoreReadResult read = Read(owner, request.WorkspaceId);
         if (!read.Success || read.Value is not WorkspaceStoredDocument workspace)
         {
             return ReadFailure<CharacterCreationContactsState>(read);
         }
 
-        AuthorityContext context = BuildContext(owner, workspace);
+        return ProjectState(owner, workspace);
+    }
+
+    internal CharacterCreationContactResult<CharacterCreationContactsState> ProjectState(
+        OwnerScope owner, WorkspaceStoredDocument workspace, CharacterCreationCompletionReviewInputs? rebaseInputs = null)
+    {
+        AuthorityContext context = BuildContext(owner, workspace, rebaseInputs);
         string[] blockers = context.AuthorityBlockers
             .Concat(context.ContactBudget.Blockers)
             .Concat(context.HighPlacesBudget.Blockers)
@@ -401,10 +414,15 @@ public sealed partial class CharacterCreationContactsService : ICharacterCreatio
         return EvaluatePreview(owner, request, workspace);
     }
 
+    internal CharacterCreationContactResult<CharacterCreationContactPreview> ProjectRebaseEdit(
+        OwnerScope owner, WorkspaceStoredDocument workspace, CharacterCreationCompletionReviewInputs inputs,
+        CharacterCreationContactPreviewRequest request)
+        => EvaluatePreview(owner, request, workspace, inputs).Result;
+
     private PreviewEvaluation EvaluatePreview(OwnerScope owner, CharacterCreationContactPreviewRequest request,
-        WorkspaceStoredDocument workspace)
+        WorkspaceStoredDocument workspace, CharacterCreationCompletionReviewInputs? rebaseInputs = null)
     {
-        AuthorityContext context = BuildContext(owner, workspace);
+        AuthorityContext context = BuildContext(owner, workspace, rebaseInputs);
         string? bindingBlocker = CompareBinding(context.Binding, request.Binding);
         if (bindingBlocker is not null)
         {
@@ -561,7 +579,7 @@ public sealed partial class CharacterCreationContactsService : ICharacterCreatio
             contentAfter = context.Binding.ContentDigest;
         }
         CharacterCreationCompletionReview? sharedReview = null;
-        if (context.CompositeInputs is { Skills.CompositeBaseline: { } baseline } inputs && pendingDraft is not null)
+        if (rebaseInputs is null && context.CompositeInputs is { Skills.CompositeBaseline: { } baseline } inputs && pendingDraft is not null)
         {
             var reviewed = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(workspace, inputs,
                 baseline.Selections with { Contacts = pendingDraft.Contacts }, CharacterCreationCompositeEditStage.Contacts);
@@ -696,13 +714,23 @@ public sealed partial class CharacterCreationContactsService : ICharacterCreatio
             : _workspaceStore is IOwnerScopedWorkspaceAuxiliaryStateAtomicCommitCapability
                 { SupportsOwnerScopedWorkspaceAuxiliaryStateAtomicCommit: true };
 
-    private AuthorityContext BuildContext(OwnerScope owner, WorkspaceStoredDocument workspace)
+    private AuthorityContext BuildContext(OwnerScope owner, WorkspaceStoredDocument workspace, CharacterCreationCompletionReviewInputs? rebaseInputs = null)
     {
         var blockers = new List<string>();
         WorkspaceDocument calculationDocument = workspace.Document;
         CharacterCreationContactsDraft? pending = null;
         CharacterCreationCompletionReviewInputs? compositeInputs = null;
-        if (workspace.Document.AuxiliaryState.CharacterCreationCompletionDrafts is not null)
+        if (rebaseInputs is { CompositeBaseline: { } rebaseBaseline })
+        {
+            compositeInputs = rebaseInputs;
+            pending = CharacterCreationContactsDraftRules.Create(workspace, rebaseInputs.Contacts.Policy,
+                rebaseInputs.Contacts.CarryoverPolicy, rebaseBaseline.Selections.Contacts);
+            if (pending is null || !CharacterCreationContactsDraftRules.TryProjectComposite(workspace, pending, out var projected)
+                || projected is null)
+                blockers.Add(CharacterCreationContactsBlockers.AuthorityUnavailable);
+            else calculationDocument = projected;
+        }
+        else if (workspace.Document.AuxiliaryState.CharacterCreationCompletionDrafts is not null)
         {
             if (_workspaceStore is not ICharacterCreationCompositeStageAtomicCommitCapability
                 { SupportsCompositeStageAtomicCommit: true })
@@ -711,13 +739,18 @@ public sealed partial class CharacterCreationContactsService : ICharacterCreatio
                 blockers.Add(CharacterCreationCompositeBaselineReader.RebaseRequired);
             else
             {
-                var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForCompositeEdit(workspace, _sourceData, _characterQueries);
+                using var previewReuse = new CompletionPreviewReuse();
+                CharacterCreationFoundationResult<CharacterCreationCompletionReviewInputs> loaded;
+                using (OverviewActivities.StartActivity("contacts-composite-load"))
+                    loaded = OwnerBoundCharacterCreationCompletionReader.LoadForCompositeEdit(workspace, _sourceData, _characterQueries, previewReuse);
                 blockers.AddRange(loaded.Blockers);
                 if (loaded.Value is { Skills.CompositeBaseline: { } baseline } inputs)
                 {
                     compositeInputs = inputs;
-                    var reviewed = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(
-                        workspace, inputs, baseline.Selections, CharacterCreationCompositeEditStage.None);
+                    CharacterCreationFoundationResult<CharacterCreationCompletionReview> reviewed;
+                    using (OverviewActivities.StartActivity("contacts-composite-review"))
+                        reviewed = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(
+                            workspace, inputs, baseline.Selections, CharacterCreationCompositeEditStage.None, previewReuse);
                     blockers.AddRange(reviewed.Blockers);
                     pending = CharacterCreationContactsDraftRules.Create(workspace, inputs.Contacts.Policy,
                         inputs.Contacts.CarryoverPolicy, baseline.Selections.Contacts);

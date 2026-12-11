@@ -22,7 +22,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        var first = PrepareDraft550(context, store, owners);
+        // The private continuation reader observes all domains, including Loadout.
+        var first = PrepareDraft550(context, store, owners, includeLoadout: true);
+        Assert.IsNotNull(first.Command.Review.Review.Request.Selections.Loadout);
         var firstReceipt = Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         var original = store.Get(context.WorkspaceId).Value!;
@@ -77,7 +79,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsNull(service.ConfirmRebase(owners.Capture(), preview, key + "-different", true).Value);
         CollectionAssert.AreEqual(before, File.ReadAllBytes(Record418(context)));
 
-        var next = ReviewPricing747(context, store, owners);
+        // Two full Draft baselines plus retained sources exceed this helper's 4 MiB fixture budget.
+        // Use the existing bounded private-carrier contract; preserve the complete history.
+        var next = ReviewPricing747(context, store, owners, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         Assert.AreEqual(review.Balances, next.Command.Review.Review.Balances);
         AssertRows774(requested, next.Command.Review.Review.Request.Selections.AttributeAllocations);
         AssertPreserved774(review.Request.Selections, next.Command.Review.Review.Request.Selections);
@@ -115,7 +119,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        var first = PrepareDraft550(context, store, owners);
+        // The cold continuation reader observes Loadout as well as the retained receipts.
+        var first = PrepareDraft550(context, store, owners, includeLoadout: true);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         var legacy = new OwnerBoundCharacterCreationAttributesService(store, owners, context.Resolver);
@@ -146,12 +151,16 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(priorState.CharacterCreationAttributesDraft!.DraftDigest, priorState.CharacterCreationSkillsDraft!.AttributesDraftDigest);
 
         state = Success425(legacy.Load(owners.Capture(), new(context.WorkspaceId)));
+        // Preserve the saved Karma purchases; fund this further BOD increase with an unused priority point.
+        Assert.IsTrue(state.NormalPointBudget.Remaining > 0);
         allocations = state.Attributes.Select(row => new CharacterCreationAttributeAllocation(row.AttributeId,
-            row.PriorityPointsSpent, row.KarmaLevels + (row.AttributeId == "BOD" ? 1 : 0))).ToArray();
+            row.PriorityPointsSpent + (row.AttributeId == "BOD" ? 1 : 0), row.KarmaLevels)).ToArray();
         Assert.IsNull(legacy.Preview(owners.Capture(), new(state.Binding, allocations)).Value);
         var factory = new CampaignFactory774(owners);
         var service = Rebase774(context, store, owners, factory);
         var preview = Success425(service.PreviewRebase(owners.Capture(), new(state.Binding, allocations)));
+        Assert.AreEqual(state.CreationKarmaBudget.Used, preview.Review.Review.Skills!.Attributes.CreationKarmaBudget.Used);
+        Assert.AreEqual(first.Command.Review.Review.Balances.RemainingCreationKarma, preview.Review.Review.Balances.RemainingCreationKarma);
         Assert.IsTrue(preview.Review.Review.Request.Selections.SkillAllocations.Any(row => row.SourceSkillId == point.SourceSkillId && row.Rating == 1));
         var receipt = Success425(service.ConfirmRebase(owners.Capture(), preview, "attributes774-after-skills", true));
         var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
@@ -172,10 +181,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         AssertRows774(allocations, effectiveAttributes.Attributes.Select(row => new CharacterCreationAttributeAllocation(
             row.AttributeId, row.PriorityPointsSpent, row.KarmaLevels)).ToArray());
         Assert.AreEqual(preview.Review.Review.Skills!.Attributes.CreationKarmaBudget.Used, effectiveAttributes.CreationKarmaBudget.Used);
-        var next = ReviewPricing747(context, cold, owners);
+        // Retain both full Draft baselines and their sources within the existing private-carrier limit.
+        var next = ReviewPricing747(context, cold, owners, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
         Assert.AreEqual(preview.Review.Review.Balances, next.Command.Review.Review.Balances);
         byte[] beforeRetry = File.ReadAllBytes(Record418(context));
-        Assert.AreEqual(skillReceipt, Success425(new CharacterCreationSkillsService(cold, context.Resolver).Confirm(skillCommand)));
+        // Cold receipts deserialize choice collections as lists; compare the complete persisted value.
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(skillReceipt,
+            Success425(new CharacterCreationSkillsService(cold, context.Resolver).Confirm(skillCommand))));
         Assert.AreEqual(receipt, Success425(Rebase774(context, cold, owners, factory)
             .ConfirmRebase(owners.Capture(), preview, "attributes774-after-skills", true)));
         CollectionAssert.AreEqual(beforeRetry, File.ReadAllBytes(Record418(context)));
@@ -375,34 +387,58 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
 
+    // Exact-FQN scheduling cannot split DataRows; these four scenarios exceeded one hosted batch.
     [TestMethod]
-    [DataRow("reduction")]
-    [DataRow("point-exchange")]
-    [DataRow("reallocation")]
-    [DataRow("retained-zero")]
-    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold(string operation)
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_reduction()
+        => AssertManualAttributesReplacement774("reduction");
+
+    [TestMethod]
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_point_exchange()
+        => AssertManualAttributesReplacement774("point-exchange");
+
+    [TestMethod]
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_reallocation()
+        => AssertManualAttributesReplacement774("reallocation");
+
+    [TestMethod]
+    public void Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_retained_zero()
+        => AssertManualAttributesReplacement774("retained-zero");
+
+    private void AssertManualAttributesReplacement774(string operation)
     {
         using var context = PricingContext747(savedMagic: false);
         var owners = new Owners774();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
-        var first = PrepareDraft550(context, store, owners);
+        // The fresh Finish review observes Loadout. Compare two reviews with the same authority.
+        var first = PrepareDraft550(context, store, owners, includeLoadout: true);
+        Assert.IsNotNull(first.Command.Review.Review.Request.Selections.Loadout);
+        Assert.AreEqual(0m, first.Command.Review.Review.Balances.LoadoutCost);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
         Assert.IsFalse(JsonSerializer.Serialize(first.Command.Review.Review.Request).Contains("AttributesReplacement"));
         Assert.IsFalse(JsonSerializer.Serialize(first.Command.Review.Review.Request.Selections).Contains("PlayerChosenAttributeIds"));
         var service = Rebase774(context, store, owners, new CampaignFactory774(owners));
         var state = Success425(service.Load(owners.Capture(), new(context.WorkspaceId)));
-        // Seed one paid level without also raising its Priority-priced baseline:
-        // doing both exceeded this real fixture's remaining global Karma budget.
-        // The existing BOD Priority allocation still supports the exchange cases.
+        // The fixture starts with zero Priority points on BOD and AGI. Reallocation
+        // needs a transferable Priority point; the other cases need a paid level.
+        // Seeding both would exceed this fixture's remaining global Karma budget.
         var seed = state.Attributes.Select(row => new CharacterCreationAttributeAllocation(row.AttributeId,
-            row.PriorityPointsSpent,
-            row.KarmaLevels + (row.AttributeId == "BOD" ? 1 : 0))).ToArray();
+            row.PriorityPointsSpent + (row.AttributeId == "BOD" && operation == "reallocation" ? 1 : 0),
+            row.KarmaLevels + (row.AttributeId == "BOD" && operation != "reallocation" ? 1 : 0))).ToArray();
         var seeded = Success425(service.PreviewRebase(owners.Capture(), new(state.Binding, seed)
             { PlayerChosenAttributeIds = ["BOD"] }));
         Success425(service.ConfirmRebase(owners.Capture(), seeded, "attributes774-seeded", true));
         service = Rebase774(context, store, owners, new CampaignFactory774(owners));
         state = Success425(service.Load(owners.Capture(), new(context.WorkspaceId)));
+        if (operation == "reallocation")
+        {
+            var donor = state.Attributes.Single(row => row.AttributeId == "BOD");
+            var recipient = state.Attributes.Single(row => row.AttributeId == "AGI");
+            Assert.AreEqual(1, donor.PriorityPointsSpent);
+            Assert.AreEqual(0, donor.KarmaLevels);
+            Assert.AreEqual(0, recipient.PriorityPointsSpent);
+            Assert.IsTrue(recipient.Current < recipient.Maximum);
+        }
         var target = seed.Select(row => row.AttributeId == "BOD" ? operation switch
         {
             "reduction" => row with { KarmaLevels = row.KarmaLevels - 1 },
@@ -613,8 +649,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             || blocked.Blockers.Contains(CharacterCreationSkillsBlockers.ActiveBudgetExceeded), string.Join(",", blocked.Blockers));
         CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
         var retained = Success425(skills.Load(new(context.WorkspaceId)));
+        // A saved point draft orders its rows by skill kind and source ID.
+        var expectedAllocations = allocations.OrderBy(row => row.Kind, StringComparer.Ordinal)
+            .ThenBy(row => row.SourceSkillId, StringComparer.Ordinal).ToArray();
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
-            allocations, retained.CompositeInputs!.Allocations));
+            expectedAllocations, retained.CompositeInputs!.Allocations));
         Assert.AreEqual(0, owners.ActiveLeases);
     }
 

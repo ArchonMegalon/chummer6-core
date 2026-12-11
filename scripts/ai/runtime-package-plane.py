@@ -36,9 +36,9 @@ CANDIDATE_ENGINE_INVENTORY_NAME = "chummer-core-candidate-engine-contract.invent
 CANDIDATE_GM_INVENTORY_NAME = "chummer-core-candidate-gm-edit-runtime.inventory.json"
 # Date/sequence must advance for new candidates; commit hashes do not sort by
 # release order. Keep the source suffix for identity, not version precedence.
-PACKAGE_VERSION = "0.0.0-packageplane.candidate.v20261209.1845.sh3c8eb20ff60fc"
+PACKAGE_VERSION = "0.0.0-packageplane.candidate.v20261211.170.she25620c84f5d"
 SOURCE_REPOSITORY = "https://github.com/ArchonMegalon/chummer6-core.git"
-SOURCE_COMMIT = "3c8eb20ff60fc7dd072c912b1991fcd42122fe4e"
+SOURCE_COMMIT = "e25620c84f5dc26f87df1155928953da6fc87850"
 SDK_VERSION = "10.0.103"
 SDK_RID = "linux-x64"
 SDK_ARCHIVE_URL = (
@@ -99,7 +99,7 @@ PACKAGE_SPECS = (
     PackageSpec(
         "Chummer.Application",
         "Chummer.Application/Chummer.Application.csproj",
-        "8cd88bc3e01ff18cffb2014b39c45adf99f271345bfc321529dcdb71d07939cc",
+        "d8017e30efb59a2a1f7fc0d699b56fb20e1ea67d675cd16659351a03700cc87f",
         "Chummer.Application.dll",
         (
             "Chummer.Engine.Contracts",
@@ -229,6 +229,26 @@ BUILD_AUTHORITY_PATHS = (
     "scripts/ai/public-runtime-package-handoff.py",
     "scripts/ai/runtime-package-plane.py",
     "scripts/ai/verify-no-siblings-package-plane.sh",
+    "Chummer.Application/Build/MatrixLifecycle.targets",
+    "Chummer.Application/Build/NativeCompatibility1430.targets",
+    "Chummer.Application/Build/NativeContactSpecialty.targets",
+    "Chummer.Application/Build/NativeLoadout1432.targets",
+    "Chummer.Application/Build/NativeMagic1430.targets",
+    "Chummer.Application/Build/NativeSettings1420.targets",
+    "Chummer.Application/Build/RetainedSr5Compatibility1241.targets",
+    "Chummer.FeatureSlice.Tests/Chummer.FeatureSlice.Tests.csproj",
+    "Chummer.Tests/Chummer.CreationBootstrap.Tests.csproj",
+    "Chummer.Tests/Chummer.CreationRacial.Tests.csproj",
+    "Chummer.Tests/Chummer.Tests.csproj",
+    "scripts/ai/DiscoverSourceTests.cs",
+    "scripts/ai/run-source-regressions.py",
+    "scripts/ai/runtime-source-preseal.py",
+    "scripts/ai/source_regression_platforms.py",
+    "scripts/ai/run-hosted-ntfs.ps1",
+    "scripts/ai/run-ordinary-windows-tests.ps1",
+    "scripts/ai/verify-hosted-ntfs.py",
+    "tests/test_source_regression_platforms.py",
+    "tests/test_source_regression_shards.py",
 )
 CREATION_ACTIVATION_AUTHORITY_PATHS = (
     "Chummer.Application/Characters/CharacterCreationBootstrapActivation.cs",

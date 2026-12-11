@@ -147,12 +147,15 @@ public sealed class WorkspaceContinuationCompletionReader(
                 var snapshot = candidate.Snapshot.Workspace;
                 var original = new WorkspaceStoredDocument(snapshot.Id, snapshot.Document,
                     snapshot.ContentRevision, snapshot.SavedRevision, snapshot.LastUpdatedUtc);
+                // Retain the same checked historical choice observation in both reads.
+                original = CharacterCreationSkillsService.WithRetainedCompletionChoiceObservation(original);
                 var view = new WorkspaceContinuationReadView(expectedOwner.Owner, original);
                 CharacterCreationRuleSourceCapture? capture = null;
                 using var scope = (sourceResolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
                 var loaded = OwnerBoundCharacterCreationCompletionReader.LoadFromObservation(
                     view, scope ?? sourceResolver, characterQueries,
-                    new(identity.WorkspaceId) { IncludeKarmaPurchasePolicy = true }, cancellationToken,
+                    new(identity.WorkspaceId) { IncludeKarmaPurchasePolicy = true,
+                        IncludeVehicleCompletion = executionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 }, cancellationToken,
                     includeLoadout: true, includeEffectivePolicy: true, includeConsumerPolicy: true,
                     knowledgeModifiers: true, policyConsumption: true, includeOriginalCharacter: true,
                     includeRuleSourceExecution: true, captured: value => capture = value,
@@ -164,9 +167,19 @@ public sealed class WorkspaceContinuationCompletionReader(
                     return Unavailable();
                 // Reconstruct the preliminary observation from exactly this capture and
                 // grammar. No second lease or source transition can change its identity.
+                // A supplied sourcebook capture tells the composite reader that its
+                // resolver already carries execution accounting. Recreate that exact
+                // V4 resolution for replay too; a raw historical resolver drops the
+                // supported lifestyle catalogue projection and changes input digests.
+                // This still requires the active frozen admission for amended inputs.
+                var replaySources = currentSchema is not null && sourcebookSelection
+                    ? capture.CreateExecutionResolution(currentSchema) : null;
+                if (currentSchema is not null && sourcebookSelection && replaySources is null)
+                    return Unavailable();
                 var replay = OwnerBoundCharacterCreationCompletionReader.LoadFromObservation(
-                    view, capture.CreateReplayResolver(), characterQueries,
-                    new(identity.WorkspaceId) { IncludeKarmaPurchasePolicy = true }, cancellationToken,
+                    view, replaySources?.Resolver ?? capture.CreateReplayResolver(), characterQueries,
+                    new(identity.WorkspaceId) { IncludeKarmaPurchasePolicy = true,
+                        IncludeVehicleCompletion = executionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 }, cancellationToken,
                     includeLoadout: true, includeEffectivePolicy: true, includeConsumerPolicy: true,
                     knowledgeModifiers: true, policyConsumption: true,
                     includeOriginalCharacter: currentSchema is not null,
@@ -192,7 +205,7 @@ public sealed class WorkspaceContinuationCompletionReader(
                     ObservationDigest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(identity)
                 };
                 cancellationToken.ThrowIfCancellationRequested();
-                execution = new(capture, characterQueries);
+                execution = new(capture, characterQueries, expectedOwner.Owner.Value, original);
                 return historical with { Inputs = inputs, Identity = identity };
             }
         }

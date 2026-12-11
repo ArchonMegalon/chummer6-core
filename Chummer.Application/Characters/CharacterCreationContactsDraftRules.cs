@@ -230,10 +230,7 @@ public static class CharacterCreationContactsDraftRules
         // Match the Qualities editor's exact legacy-catalog compatibility. A
         // saved draft is never migrated or repriced: current source bytes must
         // still reproduce the authority that originally admitted its choices.
-        return context.TryResolveCreationQualitiesAuthority(out var legacy)
-            && legacy.IsAuthoritative && legacy.Blockers.Count == 0
-            && CharacterCreationTalentQualityGrants.TryBind(prerequisite, context, legacy, out legacy)
-            && CharacterCreationQualitiesRules.DigestsEqual(legacy.AuthorityDigest, qualities.AuthorityDigest);
+        return CharacterCreationQualityAuthorityCompatibility.TryResolve(prerequisite, qualities, context, out _);
     }
 
     internal static bool TryReadSelections(XElement root, out CharacterCreationKarmaContactSelection[] selections)

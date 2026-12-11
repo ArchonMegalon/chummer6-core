@@ -175,6 +175,10 @@ public sealed record CharacterCreationAttributesState(
     bool CanEdit,
     string SnapshotDigest)
 {
+    /// <summary>Read-only edit admission; saved draft validation and finalization remain available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAugmentationContextLocked { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationCompositeBaseline? CompositeBaseline { get; init; }
 

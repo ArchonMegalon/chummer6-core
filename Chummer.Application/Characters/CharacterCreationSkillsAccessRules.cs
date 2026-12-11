@@ -95,7 +95,7 @@ public static class CharacterCreationSkillsAccessRules
     internal static string Digest(CharacterCreationTalentSkillAccess access) =>
         CharacterCreationSkillsDigest.Compute(access with { AccessDigest = string.Empty });
 
-    private static string[] SelectedGroups(CharacterCreationPrerequisiteDraft prerequisite) =>
+    internal static string[] SelectedGroups(CharacterCreationPrerequisiteDraft prerequisite) =>
         (prerequisite.TalentSelection?.GrantPlan?.SkillGroups ?? [])
             .Select(item => item.CanonicalName).OrderBy(item => item, StringComparer.Ordinal).ToArray();
 
@@ -165,6 +165,7 @@ public static class CharacterCreationSkillsAccessRules
             && (string.IsNullOrEmpty(skill.SkillGroup) || skill.SkillGroup == filter),
         "Adept" or "Aware" or "Explorer" => skill.Category == "Magical Active" && string.IsNullOrEmpty(skill.SkillGroup),
         "Spellcasting" => skill.Category == "Magical Active" && skill.Name == "Spellcasting",
-        _ => false
+        _ => filter.StartsWith("Name:", StringComparison.Ordinal)
+            && filter.Length > 5 && skill.Name == filter[5..]
     };
 }

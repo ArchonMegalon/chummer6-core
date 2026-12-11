@@ -29,7 +29,7 @@ public sealed partial class FileWorkspaceStore
         bool wrote = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return QualityReadFailure(read);
             var prior = CharacterCareerQualityTransaction.Lookup(owner, saved, plan);
@@ -85,7 +85,7 @@ public sealed partial class FileWorkspaceStore
         bool wrote = false;
         try
         {
-            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(path);
+            using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return QualityCorrectionReadFailure(read);
             var prior = CharacterCareerQualityTransaction.LookupCorrection(owner, saved, correction);

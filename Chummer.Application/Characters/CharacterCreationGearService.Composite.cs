@@ -36,8 +36,11 @@ public sealed partial class CharacterCreationGearService
         var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForCompositeEdit(workspace, _sourceData, _completionQueries);
         if (loaded.Value is not { Skills.CompositeBaseline: { } baseline } inputs)
             return new(new(CharacterCreationGearOutcomes.Blocked, null, loaded.Blockers), workspace);
+        // Final source admission rebuilds the proposed basket from the accepted lines,
+        // which Core stores in option-id order. Use that same order for the first review.
+        var basket = request.Basket?.OrderBy(selection => selection?.OptionId, StringComparer.Ordinal).ToArray();
         var reviewed = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(workspace, inputs,
-            baseline.Selections with { Gear = request.Basket }, CharacterCreationCompositeEditStage.Gear);
+            baseline.Selections with { Gear = basket! }, CharacterCreationCompositeEditStage.Gear);
         if (reviewed.Value is not { Lifestyles: not null } shared)
             return new(new(CharacterCreationGearOutcomes.Blocked, null, reviewed.Blockers), workspace);
         var current = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(workspace, inputs,

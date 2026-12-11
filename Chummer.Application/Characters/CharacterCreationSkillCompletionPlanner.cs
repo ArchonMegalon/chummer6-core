@@ -200,6 +200,7 @@ public static class CharacterCreationSkillCompletionPlanner
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (workLimitReached) break;
+                    if (request.ConcentrateActiveSkills && target.Kind == CharacterCreationSkillKinds.Active) continue;
                     if (Remaining(preview, target.Kind) <= Reserve(request, target.Kind)) continue;
                     if (target.Kind == CharacterCreationSkillKinds.Active && preview.SkillGroups.Any(group =>
                             group.Rating > 0 && group.MemberSkillSourceIds.Contains(target.SourceId, StringComparer.Ordinal)))
@@ -207,13 +208,37 @@ public static class CharacterCreationSkillCompletionPlanner
                     if (TryIncrement(target.Kind, target.SourceId)) progress = true;
                 }
             } while (progress && !workLimitReached);
+
+            if (request.ConcentrateActiveSkills)
+            {
+                // A group's member permissions allow the group purchase. They are not
+                // individual spending preferences. Preserve group and free ratings.
+                var groupMembers = authority.SkillGroups
+                    .Where(group => permitted.Contains((CharacterCreationSkillCompletionKinds.Group, group.GroupId))
+                        || preview.SkillGroups.Any(row => row.GroupId == group.GroupId && row.Rating > 0))
+                    .SelectMany(group => group.MemberSkillSourceIds).ToHashSet(StringComparer.Ordinal);
+                var active = request.PermittedTargetOrder
+                    .Where(target => target.Kind == CharacterCreationSkillKinds.Active && !groupMembers.Contains(target.SourceId))
+                    .Select(target => authority.ActiveSkills.Single(skill => skill.SourceSkillId == target.SourceId))
+                    .ToArray();
+                foreach (var skill in active)
+                {
+                    if (workLimitReached || preview.ActiveSkillPointBudget.Remaining <= request.ActivePointsToReserve) break;
+                    TryIncrement(skill.Kind, skill.SourceSkillId, authority.MaxActiveSkillRatingCreate);
+                }
+                foreach (var skill in active.Where(skill => !skill.CanDefault))
+                {
+                    if (workLimitReached || preview.ActiveSkillPointBudget.Remaining <= request.ActivePointsToReserve) break;
+                    TryIncrement(skill.Kind, skill.SourceSkillId, 1);
+                }
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         var blockers = preview.Blockers.ToList();
         if (request.Targets is null || request.FillRemainingPoints)
         {
-            if (preview.ActiveSkillPointBudget.Remaining > request.ActivePointsToReserve)
+            if (!request.ConcentrateActiveSkills && preview.ActiveSkillPointBudget.Remaining > request.ActivePointsToReserve)
                 blockers.Add(CharacterCreationSkillCompletionBlockers.ActivePointsUnallocated);
             if (preview.SkillGroupPointBudget.Remaining > request.GroupPointsToReserve)
             {
@@ -243,7 +268,7 @@ public static class CharacterCreationSkillCompletionPlanner
         return new(plan.Blockers.Count == 0 ? CharacterCreationFoundationOutcomes.Success
             : CharacterCreationFoundationOutcomes.Blocked, plan, plan.Blockers);
 
-        bool TryIncrement(string kind, string sourceId)
+        bool TryIncrement(string kind, string sourceId, int? desiredRating = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             bool isGroup = kind == CharacterCreationSkillCompletionKinds.Group;
@@ -280,7 +305,9 @@ public static class CharacterCreationSkillCompletionPlanner
                 // A native language remains an identity choice, never a rating.
                 if (current.IsNativeLanguage || current.Rating is not int rating || rating == int.MaxValue)
                     return false;
-                var next = current with { Rating = rating + 1 };
+                int nextRating = desiredRating ?? rating + 1;
+                if (nextRating <= rating) return false;
+                var next = current with { Rating = nextRating };
                 if (index < 0) candidateSkills = [.. candidateSkills, next];
                 else candidateSkills[index] = next;
             }
@@ -304,7 +331,7 @@ public static class CharacterCreationSkillCompletionPlanner
     {
         snapshot = request;
         if (request.Binding is null || request.ActivePointsToReserve < 0 || request.GroupPointsToReserve < 0
-            || request.KnowledgePointsToReserve < 0
+            || request.KnowledgePointsToReserve < 0 || (request.ConcentrateActiveSkills && !request.FillRemainingPoints)
             || !CharacterCreationSkillCompletionPermissionRules.TrySnapshot(authority,
                 request.PermittedTargetOrder, out var permissions, cancellationToken))
             return false;

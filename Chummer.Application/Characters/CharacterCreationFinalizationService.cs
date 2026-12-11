@@ -179,7 +179,8 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
             return ReplayOrConflict(existing, commandDigest,
                 initialRead.Success && initialRead.Value!.CanReplayReceipt(existing.Receipt.ContentRevision));
 
-        if (initialRead.Value?.Document.AuxiliaryState.CharacterCreationLoadoutDraft is not null)
+        if (initialRead.Value?.Document.AuxiliaryState.CharacterCreationLoadoutDraft is not null
+            || initialRead.Value?.Document.AuxiliaryState.CharacterCreationAugmentationDraft is not null)
             return _store is ICharacterCreationFinalizationAtomicCommitCapability typed
                 ? typed.CommitFinalization(Chummer.Contracts.Owners.OwnerScope.LocalSingleUser,
                     request, _sourceData, _characterFileQueries)

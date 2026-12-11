@@ -45,7 +45,8 @@ public sealed partial class CharacterCreationLoadoutService(IWorkspaceStore stor
             return Reject<CharacterCreationLoadoutState>(CharacterCreationResourcesBlockers.PurchaseCostAuthorityRequired);
         if (!budget.IsExact || budget.Blockers.Count != 0)
             return new(CharacterCreationFoundationOutcomes.Blocked, null, budget.Blockers);
-        return new(CharacterCreationFoundationOutcomes.Success, new(loadout.Value, gear.Value.Resources, budget), []);
+        return new(CharacterCreationFoundationOutcomes.Success, new(loadout.Value, gear.Value.Resources, budget)
+        { Correction = CharacterCreationLoadoutReceiptLedgerIntegrity.CorrectionFor(loadout.Value) }, []);
     }
 
     public CharacterCreationFoundationResult<CharacterCreationLoadoutPreview> Preview(CharacterCreationLoadoutPreviewRequest request,
@@ -65,13 +66,17 @@ public sealed partial class CharacterCreationLoadoutService(IWorkspaceStore stor
         WorkspaceStoredDocument workspace, ICharacterSourceDataResolver resolver, CharacterCreationLoadoutPreviewRequest request,
         ICharacterFileQueries? queries = null)
     {
+        if (request.Correction is not null && workspace.Document.AuxiliaryState.CharacterCreationCompletionDrafts is not null)
+            return Reject<CharacterCreationLoadoutPreview>(CharacterCreationLoadoutCompletionSchemas.RequestInvalid);
         if (workspace.Document.AuxiliaryState.CharacterCreationCompletionDrafts is not null)
             return PreviewComposite(workspace, resolver, queries, request);
         var prepared = PrepareObservation(store, workspace, resolver);
         if (prepared.Value is not { } state) return new(prepared.Outcome, null, prepared.Blockers);
         if (request.Binding != state.Inputs.Binding || request.SnapshotDigest != state.Inputs.SnapshotDigest)
             return Reject<CharacterCreationLoadoutPreview>(CharacterCreationLoadoutCompletionSchemas.SnapshotConflict);
-        var priced = CharacterCreationLoadoutCompletionService.Preview(state.Inputs, request.Selections);
+        var priced = request.Correction is null
+            ? CharacterCreationLoadoutCompletionService.Preview(state.Inputs, request.Selections)
+            : CharacterCreationLoadoutCompletionService.PreviewCorrection(state.Inputs, request.Selections, request.Correction);
         if (priced.Value is not { } projection) return new(priced.Outcome, null, priced.Blockers);
         if (CharacterCreationLoadoutReceiptLedgerIntegrity.Same(state.Inputs.OriginalSelections, request.Selections))
             return Reject<CharacterCreationLoadoutPreview>(CharacterCreationGearBlockers.NoChange);
@@ -146,7 +151,7 @@ public sealed partial class CharacterCreationLoadoutService(IWorkspaceStore stor
             (state.CharacterCreationLoadoutDraft?.DraftRevision ?? 0) + 1, saved.ContentRevision,
             inputs.Binding.RawCharacterXmlDigest, funding?.DraftRevision ?? 0, funding?.DraftDigest ?? string.Empty, selected!, request.Request.Selections,
             preview.Projection.Lines, CharacterCreationLoadoutReceiptLedgerIntegrity.CreateInstances(saved.Id, saved.ContentRevision,
-                preview.Projection.Lines, state.CharacterCreationLoadoutDraft?.Instances), preview.Projection.PurchaseCost, string.Empty) { CompositePurchase = preview.CompositePurchase };
+                preview.Projection.Lines, state.CharacterCreationLoadoutDraft?.Instances), preview.Projection.PurchaseCost, string.Empty) { CompositePurchase = preview.CompositePurchase, Correction = request.Request.Correction };
         draft = draft with { DraftDigest = CharacterCreationLoadoutDraftRules.DraftDigest(draft) };
         var history = state.CharacterCreationLoadoutReceipts ?? [];
         receipt = new(CharacterCreationLoadoutReceipt.SchemaV1, saved.Id, saved.ContentRevision, saved.ContentRevision + 1,

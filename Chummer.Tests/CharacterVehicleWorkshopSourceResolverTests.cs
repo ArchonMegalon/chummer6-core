@@ -13,6 +13,58 @@ public sealed class CharacterVehicleWorkshopSourceResolverTests
     private const string FullHouseProfileId = "67e25032-2a4e-42ca-97fa-69f7f608236c";
 
     [TestMethod]
+    public void Factory_source_digests_preserve_fresh_xml_across_writer_buffer_reuse()
+    {
+        XElement vehicle = XElement.Parse("""
+            <vehicle><id>11111111-1111-4111-8111-111111111111</id><name>Factory Vehicle</name>
+            <page>1</page><source>SR5</source><accel>1</accel><armor>1</armor><avail>0</avail><body>4</body>
+            <category>Cars</category><cost>1000</cost><handling>1</handling><pilot>1</pilot><sensor>1</sensor>
+            <speed>1</speed><seats>1</seats><gears><gear><name>First Gear</name></gear><gear><name>Second Gear</name></gear></gears>
+            <mods><name>First Mod</name><name>Second Mod</name></mods></vehicle>
+            """);
+        XElement Gear(string id, string name) => XElement.Parse($"""
+            <gear><id>{id}</id><name>{name}</name><category>General</category><rating>0</rating>
+            <source>SR5</source><page>1</page><avail>0</avail><capacity>[0]</capacity><armorcapacity>[0]</armorcapacity><cost>1</cost></gear>
+            """, LoadOptions.PreserveWhitespace);
+        XElement Mod(string id, string name) => XElement.Parse($"""
+            <mod><id>{id}</id><name>{name}</name><page>1</page><source>SR5</source><avail>0</avail>
+            <category>Body</category><cost>0</cost><rating>0</rating><slots>0</slots></mod>
+            """, LoadOptions.PreserveWhitespace);
+        XElement[] gears = [Gear("22222222-2222-4222-8222-222222222221", "First Gear"),
+            Gear("22222222-2222-4222-8222-222222222222", "Second Gear")];
+        XElement[] mods = [Mod("33333333-3333-4333-8333-333333333331", "First Mod"),
+            Mod("33333333-3333-4333-8333-333333333332", "Second Mod")];
+        // Namespace scopes, escaping, CDATA, whitespace and a long-then-short
+        // value must retain XElement's exact encoding, even for unsupported rows.
+        gears[0].Add(new XElement(XName.Get("extra", "urn:first"), new XCData("<&ä\r\n" + new string('x', 8192))));
+        gears[1].Add(new XElement(XName.Get("extra", "urn:second"), "\"&<>\r\nä"));
+        mods[0].Add(new XComment("first"));
+        mods[1].Add(new XElement("extra", new XCData("last")));
+        string digest = new('a', 64);
+        int observations = 0;
+        bool Enabled(string _)
+        {
+            // A source predicate is a caller callback. Its mutation must be
+            // serialized afresh after the predicate, never served from a memo.
+            if (++observations == 2) gears[1].Element("cost")!.Value = "2";
+            return true;
+        }
+        Assert.IsTrue(CharacterVehicleWorkshopCatalogProjector.TryProject(
+            "profile", digest, digest, digest, digest, digest, false,
+            false, 1m, false, 1m, [vehicle], gears, mods, [], Enabled, out var catalog));
+        Assert.AreEqual(5, observations);
+        var chassis = catalog.Chassis.Single();
+        Assert.HasCount(2, chassis.FactoryGears);
+        Assert.HasCount(2, chassis.FactoryModifications);
+        foreach (var source in gears)
+            Assert.AreEqual(CharacterVehicleWorkshopRules.ComputeCharacterDigest(source.ToString(SaveOptions.DisableFormatting)),
+                chassis.FactoryGears.Single(row => row.SourceId.Value == Guid.Parse(source.Element("id")!.Value)).SourceNodeDigest);
+        foreach (var source in mods)
+            Assert.AreEqual(CharacterVehicleWorkshopRules.ComputeCharacterDigest(source.ToString(SaveOptions.DisableFormatting)),
+                chassis.FactoryModifications.Single(row => row.SourceId.Value == Guid.Parse(source.Element("id")!.Value)).SourceNodeDigest);
+    }
+
+    [TestMethod]
     public void Effective_profile_projects_enabled_vehicle_drone_mod_and_mount_rows_with_exact_binding()
     {
         ICharacterSourceDataContext context = CreateContext(FullHouseCharacterXml());

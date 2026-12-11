@@ -71,19 +71,32 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(0, owners.ActiveLeases);
     }
 
+    // Exact-FQN scheduling cannot split DataRows. The four Priority observations
+    // exceeded one hosted batch; each needs its own mutable source/store and budget.
     [TestMethod]
-    [DataRow(false, false)]
-    [DataRow(true, false)]
-    [DataRow(false, true)]
-    [DataRow(true, true)]
-    public void Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity(bool books, bool linked)
-        => AssertPrivateDraftObservation897(books, linked, CharacterCreationBuildMethods.Priority);
+    public void Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_local_without_selection()
+        => AssertPrivateDraftObservation897(false, false, CharacterCreationBuildMethods.Priority);
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void Composite897_SumToTen_private_Draft_observation_preserves_capture_identity(bool books)
-        => AssertPrivateDraftObservation897(books, false, CharacterCreationBuildMethods.SumToTen);
+    public void Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_local_with_selection()
+        => AssertPrivateDraftObservation897(true, false, CharacterCreationBuildMethods.Priority);
+
+    [TestMethod]
+    public void Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_linked_without_selection()
+        => AssertPrivateDraftObservation897(false, true, CharacterCreationBuildMethods.Priority);
+
+    [TestMethod]
+    public void Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_linked_with_selection()
+        => AssertPrivateDraftObservation897(true, true, CharacterCreationBuildMethods.Priority);
+
+    // The later SumToTen rows execute the same full observation helper.
+    [TestMethod]
+    public void Composite897_SumToTen_private_Draft_observation_preserves_capture_identity_without_selection()
+        => AssertPrivateDraftObservation897(false, false, CharacterCreationBuildMethods.SumToTen);
+
+    [TestMethod]
+    public void Composite897_SumToTen_private_Draft_observation_preserves_capture_identity_with_selection()
+        => AssertPrivateDraftObservation897(true, false, CharacterCreationBuildMethods.SumToTen);
 
     private static void AssertPrivateDraftObservation897(bool books, bool linked, string buildMethod)
     {

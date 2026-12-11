@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
 
@@ -16,11 +17,65 @@ public sealed record WorkspaceStoredDocument(
     long SavedRevision,
     DateTimeOffset LastUpdatedUtc)
 {
+    // Detach the complete data observation, never its object-bound receipt proof.
+    // Preserve envelope fields verbatim; constructors can normalize ruleset IDs.
+    /// <summary>
+    /// Returns a detached copy of this already-held data observation.
+    /// Does not transfer object-bound receipt validation or grant authority.
+    /// </summary>
+    public WorkspaceStoredDocument CopyDataOnly()
+    {
+        var captured = WorkspaceDocumentAuxiliaryStateJsonConverter.CaptureAuxiliaryState(Document.State.AuxiliaryState);
+        var auxiliary = WorkspaceDocumentAuxiliaryStateJsonConverter.RestoreAuxiliaryState(captured);
+        if (!JsonElement.DeepEquals(captured,
+                WorkspaceDocumentAuxiliaryStateJsonConverter.CaptureAuxiliaryState(auxiliary)))
+            throw new InvalidDataException("Workspace auxiliary state cannot be copied losslessly.");
+
+        return this with
+        {
+            Document = Document with
+            {
+                State = Document.State with { AuxiliaryState = auxiliary }
+            },
+            // LocalHistory and its nested receipts contain only immutable values.
+            DelegatedGmHistorySegmentStarts = DelegatedGmHistorySegmentStarts.ToArray()
+        };
+    }
+
+    // In-process validated history is intentionally absent from every public DTO,
+    // digest and serializer. A with-expression changing the observation invalidates it.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal Chummer.Application.Characters.CharacterCreationReceiptHistory3659? CreationReceiptHistory3659
+        => Chummer.Application.Characters.CharacterCreationReceiptHistory3659.Find(this);
+
+    // The store invokes this only while its private recovery scope is active.
+    // It validates the entire archive; a public digest cannot issue this proof.
+    public WorkspaceStoredDocument WithValidatedCreationReceiptHistory(
+        Chummer.Application.Characters.ICharacterCreationRuleSourceRecovery? recovery)
+        => Chummer.Application.Characters.CharacterCreationReceiptHistory3659.Attach(this, recovery);
+
     // An observation from the host's store, not part of the portable snapshot.
     // Legacy/other store implementations have not established this capability.
     public WorkspaceLocalHistory? LocalHistory { get; init; }
+
+    // Historical selected replay needs the exact observed origins, but must not
+    // invent a store incarnation or import boundary. These are untrusted replay
+    // data: the skill reader checks them against the original source and receipt
+    // chain. Only the private archived observation carries them; live reads and
+    // portable snapshots never receive a new choice-admission capability.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<Chummer.Contracts.Characters.CharacterCreationSkillChoiceOrigin>?
+        CompletionReplaySkillOrigins { get; init; }
+
+    // Detached completion read only: reconstruct initial Core insertions from
+    // the verified prerequisite plan, never from missing history or submitted
+    // origins. This is absent from portable state and cannot admit live edits.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool ObserveInitialCompletionSkillGrants { get; init; }
     // Validated durable delegation evidence from this store observation;
     // independent of portable XML and auxiliary campaign declarations.
+    // Absent/empty legacy ledgers predate this flag; preserve their wire shape.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HasDelegatedGmHistory { get; init; }
 
     // Portable history grouping only. CanReplayReceipt deliberately ignores it.

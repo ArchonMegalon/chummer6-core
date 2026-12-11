@@ -212,11 +212,11 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
             new Dictionary<string, bool>(), [new(new(fixture.Data(string.Empty).TrimEnd(Path.DirectorySeparatorChar),
                 "*.xml", SearchOption.TopDirectoryOnly, false), true, [fixture.Data("gear.xml")])]));
         Assert.ThrowsExactly<InvalidOperationException>(() => inputs.ReadAllBytes(fixture.Data("unknown.xml")));
-        Assert.ThrowsExactly<InvalidOperationException>(() => inputs.FileExists(fixture.Data("unknown.xml")));
-        Assert.ThrowsExactly<InvalidOperationException>(() => inputs.ReadInventory(new(fixture.Root, "*", SearchOption.AllDirectories, false)));
+        Assert.ThrowsExactly<RetainedCharacterRuleSourceInputs.UnobservedInputException>(() => inputs.FileExists(fixture.Data("unknown.xml")));
+        Assert.ThrowsExactly<RetainedCharacterRuleSourceInputs.UnobservedInputException>(() => inputs.ReadInventory(new(fixture.Root, "*", SearchOption.AllDirectories, false)));
         File.WriteAllText(fixture.Data("vehicles.xml"), "<chummer/>");
         var replay = capture.CreateReplayResolver().TryCreateContext(fixture.Character)!;
-        Assert.ThrowsExactly<InvalidOperationException>(() => replay.TryResolveVehicleWorkshopCatalog(out _));
+        Assert.ThrowsExactly<RetainedCharacterRuleSourceInputs.UnobservedInputException>(() => replay.TryResolveVehicleWorkshopCatalog(out _));
     }
 
     [TestMethod]

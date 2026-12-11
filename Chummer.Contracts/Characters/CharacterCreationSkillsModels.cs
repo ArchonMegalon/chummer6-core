@@ -473,6 +473,9 @@ public sealed record CharacterCreationSkillsBinding(
 public sealed record CharacterCreationSkillsLoadRequest(CharacterWorkspaceId WorkspaceId)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IncludeVehicleCompletion { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool IncludeKarmaPurchasePolicy { get; init; }
 }
 
@@ -520,7 +523,35 @@ public sealed record CharacterCreationSkillsDraft(
     string LastIdempotencyKeyDigest,
     string LastPreviewDigest,
     string LastCommandDigest,
-    string DraftDigest);
+    string DraftDigest)
+{
+    // Historical command evidence, not caller intent or current mutation authority.
+    // Missing metadata is unknown. Never backfill it by comparing grant ratings.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationSkillChoiceOrigin>? ChoiceOrigins { get; init; }
+}
+
+public static class CharacterCreationSkillChoiceOriginKinds
+{
+    public const string AutomaticGrant = "core-inserted-grant";
+    public const string Explicit = "explicit-submission";
+    public const string Group = "skill-group";
+}
+
+/// <summary>Group SourceId is the catalog ID; GrantSourceId is the source-bound
+/// group grant SelectionId (individual grants use their source skill ID). Explicit entries include zero/removal tombstones and carry no grant claim.</summary>
+public sealed record CharacterCreationSkillChoiceOrigin(
+    string Kind, string SourceId, string Origin,
+    string? GrantSourceId, string? GrantPlanDigest, string? GrantEntryDigest);
+
+/// <summary>Captured by Core from the command before grant insertion. Never accepted
+/// on Preview/Confirm requests. The existing command and receipt digests bind it.</summary>
+public sealed record CharacterCreationSkillsChoiceCommand(
+    CharacterCreationSkillsBinding Binding,
+    IReadOnlyList<CharacterCreationSkillAllocation> Allocations,
+    IReadOnlyList<CharacterCreationSkillGroupAllocation> GroupAllocations,
+    IReadOnlyList<CharacterCreationSkillChoiceOrigin> Origins,
+    string? CompositeBaselineDigest);
 
 public sealed record CharacterCreationSkillsState(
     string Schema,
@@ -541,8 +572,17 @@ public sealed record CharacterCreationSkillsState(
     bool CanEdit,
     string SnapshotDigest)
 {
+    /// <summary>Read-only edit admission; saved draft validation and finalization remain available.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsAugmentationContextLocked { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationSkillsCompletionInputs? CompositeInputs { get; init; }
+
+    // Only a fresh owner/source/store observation admits these historical origins.
+    // Consumers must not substitute PendingDraft.ChoiceOrigins or caller hints.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCreationSkillChoiceOrigin>? AdmittedChoiceOrigins { get; init; }
 
     public int SelectedActiveSkillPoints { get; init; }
     public int SelectedSkillGroupPoints { get; init; }
@@ -562,7 +602,12 @@ public sealed record CharacterCreationSkillsPreview(
     IReadOnlyList<string> Blockers,
     bool RequiresExplicitConfirmation,
     bool CanConfirm,
-    string PreviewDigest);
+    string PreviewDigest)
+{
+    // Distinguish omitted grants from explicitly submitted identical projections.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ChoiceOriginsDigest { get; init; }
+}
 
 public sealed record CharacterCreationSkillsReceipt(
     string Schema,
@@ -592,6 +637,9 @@ public sealed record CharacterCreationSkillsReceipt(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationAttributesDraft? AttributesSnapshot { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationSkillsChoiceCommand? ChoiceCommand { get; init; }
 }
 
 /// <summary>
@@ -616,11 +664,23 @@ public static class CharacterCreationSkillsDigest
 
     public static string Compute<T>(T value)
     {
-        JsonElement root = JsonSerializer.SerializeToElement(value);
-        ArrayBufferWriter<byte> buffer = new();
+        // Hash committed output without materializing another complete catalog.
+        // A declared string has exactly the default scalar wire contract; avoid
+        // encoding, parsing and decoding source XML just to write that same scalar.
+        using var buffer = new CreationDigestBufferWriter();
         using (var writer = new Utf8JsonWriter(buffer))
-            WriteCanonical(root, writer);
-        return Prefix + Convert.ToHexStringLower(SHA256.HashData(buffer.WrittenSpan));
+        {
+            if (typeof(T) == typeof(string))
+                writer.WriteStringValue((string?)(object?)value);
+            else
+            {
+                // Every remaining value is captured once with its declared
+                // serializer contract and the unchanged canonical writer.
+                using JsonDocument document = JsonSerializer.SerializeToDocument(value);
+                WriteCanonical(document.RootElement, writer);
+            }
+        }
+        return Prefix + buffer.GetDigest();
     }
 
     public static string ComputeUtf8(string value) =>

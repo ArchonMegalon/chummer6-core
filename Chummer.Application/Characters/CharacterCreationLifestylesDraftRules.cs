@@ -239,7 +239,8 @@ public static partial class CharacterCreationLifestylesDraftRules
                         out var row, out _)) return false;
                 result.Add(row);
             }
-            decimal total = gear.Budget.RemainingNuyen - (state.CharacterCreationLoadoutDraft?.PurchaseCost ?? 0m);
+            decimal total = gear.Budget.RemainingNuyen - (state.CharacterCreationLoadoutDraft?.PurchaseCost ?? 0m)
+                - (state.CharacterCreationAugmentationDraft?.PurchaseCost ?? 0m);
             decimal used = result.Sum(row => row.Economics.TotalCost);
             if (total < 0 || used < 0) return false;
             budget = new(total, used, Math.Max(0, total - used), Math.Max(0, used - total), true, [],

@@ -1,7 +1,9 @@
 using System.Buffers;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Chummer.Contracts.Characters;
 
@@ -12,6 +14,129 @@ public static class CharacterCreationGearRules
 
     public static string ReceiptLedgerRootDigest { get; } = ComputeUtf8(
         "chummer.sr5.creation-gear-receipt-ledger.root.v1");
+
+    public static string ComputeCatalogRulesDigest(int maximumAvailability, bool includesStockComponents)
+    {
+        var rules = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            [nameof(CharacterCreationGearSchemas.RulesV1)] = CharacterCreationGearSchemas.RulesV1,
+            ["MaximumAvailability"] = maximumAvailability,
+            ["MaximumBasketLines"] = 4096,
+            ["MaximumQuantityPerLine"] = 1_000_000,
+            ["FixedNumericCostOnly"] = true,
+            ["FixedNumericAvailabilityOnly"] = true,
+            ["RatingZeroOnly"] = true,
+            ["NoModifiersOrFollowUpPrompts"] = true,
+            ["FullLegacySourceNodeCaptured"] = true,
+            ["SourceNodeDigestBoundToLine"] = true
+        };
+        if (includesStockComponents)
+            rules["IncludedGearSchema"] = "chummer.sr5.creation-included-gear.v1";
+        return Compute(rules);
+    }
+
+    // A saved basket may predate support for source-defined included equipment.
+    // Recognize only the exact earlier catalog for these same live source bytes.
+    // The caller separately reprices every saved line and verifies its funding and ledger.
+    public static bool MatchesRetainedCatalog(CharacterCreationGearDraft draft, CharacterCreationGearAuthority current)
+    {
+        if (!DigestsEqual(draft.SourceDigest, current.SourceDigest) ||
+            !DigestsEqual(draft.RuntimeDigest, current.RuntimeDigest))
+            return false;
+        if (DigestsEqual(draft.RulesDigest, current.RulesDigest))
+            return DigestsEqual(draft.AuthorityDigest, current.AuthorityDigest);
+
+        string legacyRules = ComputeCatalogRulesDigest(current.MaximumAvailability, includesStockComponents: false);
+        if (!current.IsAuthoritative || !DigestsEqual(draft.RulesDigest, legacyRules) ||
+            !DigestsEqual(current.RulesDigest, ComputeCatalogRulesDigest(current.MaximumAvailability, includesStockComponents: true)))
+            return false;
+
+        var legacyOptions = current.Options.Select(option =>
+        {
+            if (option.IncludedSources is null)
+                return option;
+            // The previous catalog treated a stock package as an indivisible,
+            // unsupported row. Focus options used their separate source validation.
+            var blockers = option.FocusSource is null
+                ? option.Blockers.Append(CharacterCreationGearBlockers.UnsupportedSemantics)
+                    .Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray()
+                : option.Blockers;
+            var legacy = option with
+            {
+                IncludedSources = null,
+                SourceAnchorIds = [$"gear.xml#gear:{option.SourceId:D}"],
+                IsSelectable = blockers.Count == 0,
+                Blockers = blockers,
+                OptionDigest = string.Empty
+            };
+            return legacy with { OptionDigest = ComputeOptionDigest(legacy) };
+        }).ToArray();
+        var historical = current with { Options = legacyOptions, RulesDigest = legacyRules, AuthorityDigest = string.Empty };
+        if (DigestsEqual(draft.AuthorityDigest, ComputeAuthorityDigest(historical)))
+            return true;
+
+        // The same pre-stock rules schema also predates rated focus support.
+        // Reconstruct that compiler's unsupported rows from the live source;
+        // only its entire exact authority can admit a retained basket. Never
+        // substitute current focus prices or silently upgrade a saved choice.
+        if (!legacyOptions.Any(option => option.FocusSource is not null))
+            return false;
+        var preFocusOptions = new List<CharacterCreationGearCatalogOption>(legacyOptions.Length);
+        foreach (var option in legacyOptions)
+        {
+            if (option.FocusSource is null)
+            {
+                preFocusOptions.Add(option);
+                continue;
+            }
+            if (!CharacterCreationFocusSelectionRules.TryReadSource(option.SourceNodeXml, out var focus)
+                || focus != option.FocusSource)
+                return false;
+            // Focus source grammar requires a positive rating and excludes
+            // costfor. The earlier unrated compiler always blocked these rows,
+            // but still reported any literal cost/availability it could parse.
+            bool fixedCost = decimal.TryParse(focus.CostExpression, NumberStyles.Number,
+                CultureInfo.InvariantCulture, out decimal cost) && cost >= 0m;
+            Match availabilityMatch = Regex.Match(focus.AvailabilityExpression,
+                "^(?<value>[0-9]+)(?<legality>[RF]?)$", RegexOptions.CultureInvariant);
+            int availability = 0;
+            bool fixedAvailability = availabilityMatch.Success
+                && int.TryParse(availabilityMatch.Groups["value"].Value, NumberStyles.None,
+                    CultureInfo.InvariantCulture, out availability);
+            var blockers = option.Blockers
+                .Where(blocker => blocker != CharacterCreationGearBlockers.AvailabilityExceeded)
+                .Append(CharacterCreationGearBlockers.UnsupportedSemantics);
+            if (fixedAvailability && availability > current.MaximumAvailability)
+                blockers = blockers.Append(CharacterCreationGearBlockers.AvailabilityExceeded);
+            var legacy = option with
+            {
+                FocusSource = null,
+                PackageCost = fixedCost ? cost : 0m,
+                PackageQuantity = 1,
+                Availability = fixedAvailability ? availability : 0,
+                Legality = availabilityMatch.Groups["legality"].Value switch
+                {
+                    "R" => CharacterCreationGearLegality.Restricted,
+                    "F" => CharacterCreationGearLegality.Forbidden,
+                    _ => CharacterCreationGearLegality.Legal
+                },
+                IsSelectable = false,
+                PricingIsExact = false,
+                AvailabilityIsExact = fixedAvailability,
+                Blockers = blockers.Distinct(StringComparer.Ordinal).OrderBy(x => x, StringComparer.Ordinal).ToArray(),
+                OptionDigest = string.Empty
+            };
+            preFocusOptions.Add(legacy with { OptionDigest = ComputeOptionDigest(legacy) });
+        }
+        if (!DigestsEqual(draft.AuthorityDigest,
+                ComputeAuthorityDigest(historical with { Options = preFocusOptions })))
+            return false;
+        // A newly supported focus or stock package was not a legal choice in
+        // that catalog, even if a caller reseals a draft under its old digest.
+        var selectable = preFocusOptions.Where(option => option.IsSelectable)
+            .Select(option => option.OptionId).ToHashSet(StringComparer.Ordinal);
+        return draft.Lines.All(line => selectable.Contains(line.OptionId));
+    }
 
     public static string ComputeSourceNodeDigest(string sourceNodeXml) => ComputeDirect(writer =>
     {
@@ -94,7 +219,7 @@ public static class CharacterCreationGearRules
         out CharacterCreationGearBudget budget,
         out string[] blockers)
         => TryProjectBasketCore(requested, authority?.Options, authority?.MaximumBasketLines ?? 0,
-            authority?.MaximumQuantityPerLine ?? 0, totalStartingNuyen, IsValidAuthority(authority),
+            authority?.MaximumQuantityPerLine ?? 0, authority?.MaximumAvailability ?? 0, totalStartingNuyen, IsValidAuthority(authority),
             out lines, out budget, out blockers);
 
     // Shared pricing kernel. The ordinary and selected-history entry points
@@ -104,6 +229,7 @@ public static class CharacterCreationGearRules
         IReadOnlyList<CharacterCreationGearCatalogOption>? options,
         int maximumBasketLines,
         int maximumQuantityPerLine,
+        int maximumAvailability,
         decimal totalStartingNuyen,
         bool authorityValid,
         out CharacterCreationGearLine[] lines,
@@ -155,6 +281,13 @@ public static class CharacterCreationGearRules
                         : option.Blockers);
                     continue;
                 }
+                if (selection.Focus is not null || option.Category == "Foci")
+                {
+                    if (!CharacterCreationFocusSelectionRules.TryProject(selection, option, options!, maximumAvailability, maximumQuantityPerLine, out var focusLine))
+                        findings.Add(selection.Focus?.Stack is not null ? CharacterCreationFocusSelectionRules.StackUnsupported : CharacterCreationFocusSelectionRules.Invalid);
+                    else projected.Add(focusLine!);
+                    continue;
+                }
                 decimal lineCost;
                 try
                 {
@@ -181,16 +314,19 @@ public static class CharacterCreationGearRules
                     option.SourceAnchorIds,
                     option.SourceNodeXml,
                     option.SourceNodeDigest,
-                    string.Empty);
+                    string.Empty) { IncludedSources = option.IncludedSources?.ToArray() };
                 projected.Add(candidate with { LineDigest = ComputeLineDigest(candidate) });
             }
         }
 
+        decimal retainedCost = 0m;
+        if (!CharacterCreationFocusSelectionRules.TryValidateBasket(projected, out retainedCost))
+            findings.Add(CharacterCreationFocusSelectionRules.OwnedInvalid);
         decimal basketCost = 0m;
         try
         {
             basketCost = projected.Aggregate(
-                0m,
+                retainedCost,
                 (sum, item) => checked(sum + item.TotalCost));
         }
         catch (OverflowException)
@@ -284,7 +420,7 @@ public static class CharacterCreationGearRules
         CharacterCreationSelectedGearAuthority? witness, decimal totalStartingNuyen,
         out CharacterCreationGearLine[] lines, out CharacterCreationGearBudget budget, out string[] blockers)
         => TryProjectBasketCore(requested, witness?.Options, witness?.MaximumBasketLines ?? 0,
-            witness?.MaximumQuantityPerLine ?? 0, totalStartingNuyen, IsValidSelectedAuthority(witness),
+            witness?.MaximumQuantityPerLine ?? 0, witness?.MaximumAvailability ?? 0, totalStartingNuyen, IsValidSelectedAuthority(witness),
             out lines, out budget, out blockers);
 
     private static bool ValidSelectedIds(IReadOnlyList<string>? ids, int maximum)
@@ -326,6 +462,10 @@ public static class CharacterCreationGearRules
         && option.SourceId != Guid.Empty
         && !string.IsNullOrWhiteSpace(option.Name)
         && !string.IsNullOrWhiteSpace(option.Category)
+        && (option.FocusSource is null
+            ? !option.IsSelectable || option.Category != "Foci"
+            : CharacterCreationFocusSelectionRules.TryReadSource(option.SourceNodeXml, out var focusSource)
+                && focusSource == option.FocusSource)
         && option.PackageCost >= 0m
         && option.PackageQuantity > 0
         && option.Availability >= 0
@@ -437,6 +577,16 @@ public static class CharacterCreationGearRules
         writer.WriteBoolean("AvailabilityIsExact", value.AvailabilityIsExact);
         WriteStrings(writer, "Blockers", value.Blockers);
         writer.WriteString("Category", value.Category);
+        if (value.FocusSource is not null)
+        {
+            writer.WritePropertyName("FocusSource");
+            WriteCanonical(JsonSerializer.SerializeToElement(value.FocusSource), writer);
+        }
+        if (value.IncludedSources is not null)
+        {
+            writer.WritePropertyName("IncludedSources");
+            WriteCanonical(JsonSerializer.SerializeToElement(value.IncludedSources), writer);
+        }
         writer.WriteBoolean("IsSelectable", value.IsSelectable);
         writer.WriteString("Legality", value.Legality);
         writer.WriteString("Name", value.Name);

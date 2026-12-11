@@ -20,11 +20,13 @@ public static class WorkspacePrivateRuleSourceClosureCompletion
         => CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
 
     // Full semantic history validation during import, independent of current
-    // campaign admission. No validation memo escapes this synchronous scope.
+    // campaign admission. Join only an existing synchronous Core observation:
+    // exact replayed prefixes can also validate its detached current snapshot.
+    // No validation memo escapes that scope, and every use rechecks live sources.
     public static bool ValidateHistoryObservation(WorkspaceContinuationSnapshot snapshot,
         ICharacterCreationRuleSourceRecovery recovery)
     {
-        using var history = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+        using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         var owner = snapshot.OwnerId == OwnerScope.LocalSingleUser.NormalizedValue
             ? OwnerScope.LocalSingleUser : new OwnerScope(snapshot.OwnerId);
         return WorkspaceContinuationHistoryIntegrity.TryValidate(owner, snapshot, recovery)
