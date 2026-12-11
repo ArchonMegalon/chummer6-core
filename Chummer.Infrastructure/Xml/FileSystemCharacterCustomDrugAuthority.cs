@@ -49,9 +49,18 @@ public sealed class FileSystemCharacterCustomDrugAuthority : ICharacterCustomDru
                 blockers.Add(CharacterCustomDrugBlockers.NotCreation);
             if (!TryReadDecimal(root, "nuyen", out nuyen) || nuyen < 0m)
                 blockers.Add("The saved character has no unique non-negative Nuyen balance.");
-            if (context == CharacterCustomDrugContext.Career
-                && root.Elements("drugs").Take(2).Count() != 1)
-                blockers.Add("The saved custom-drug container is ambiguous.");
+            if (context == CharacterCustomDrugContext.Career)
+            {
+                // Native SR5 creation and legal imports can omit an empty inventory.
+                // A lookalike namespaced container is not an absent canonical one.
+                XElement[] containers = root.Elements()
+                    .Where(node => node.Name.LocalName == "drugs").Take(2).ToArray();
+                if (containers.Length > 1 || containers.Any(node => node.Name != "drugs"
+                    || node.HasAttributes || node.Elements().Any(child => child.Name != "drug")
+                    || node.Nodes().Any(child => child is not XElement && child is not XComment
+                        && (child is not XText text || !string.IsNullOrWhiteSpace(text.Value)))))
+                    blockers.Add("The saved custom-drug container is ambiguous.");
+            }
         }
 
         CharacterCustomDrugCatalogAuthority authority = CharacterCustomDrugCatalogAuthority.Unavailable;
@@ -123,7 +132,12 @@ public sealed class FileSystemCharacterCustomDrugAuthority : ICharacterCustomDru
                 return Blocked(characterXml, currentContentRevision, CharacterCustomDrugBlockers.InvalidIdentity);
 
             XElement drug = CreateSavedDrug(preparation, quote, command);
-            XElement drugs = root.Elements("drugs").Single();
+            XElement? drugs = root.Element("drugs");
+            if (drugs is null)
+            {
+                drugs = new XElement("drugs");
+                root.Add(drugs);
+            }
             drugs.Add(drug);
 
             string output = document.ToString(SaveOptions.DisableFormatting);
