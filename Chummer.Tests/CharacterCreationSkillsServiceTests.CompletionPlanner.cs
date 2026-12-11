@@ -83,7 +83,9 @@ public sealed partial class CharacterCreationSkillsServiceTests
     }
 
     [TestMethod]
-    public void Skill_completion_balanced_fill_preserves_omitted_manual_zero_specialization_and_native_choices()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Skill_completion_balanced_fill_preserves_omitted_manual_zero_specialization_and_native_choices(bool explicitZero)
     {
         WithReadySkillsContext((store, service, id, _, _, resolver) =>
         {
@@ -91,18 +93,21 @@ public sealed partial class CharacterCreationSkillsServiceTests
             [new(LanguageId, CharacterCreationSkillKinds.Knowledge, null, null, true),
                 new(ActiveIds[2], CharacterCreationSkillKinds.Active, 2, "spec-2", false),
                 new(KnowledgeIds[0], CharacterCreationSkillKinds.Knowledge, 3, null, false)];
-            // The ordinary skill contract represents zero by omission, not a
-            // saved numeric-zero row. Withholding permission for that identity
-            // must preserve the zero choice while other rows are completed.
-            var explicitZero = service.Preview(new(Load(service, id).Binding,
-                [.. chosen, new(ActiveIds[3], CharacterCreationSkillKinds.Active, 0, null, false)], [])).Value!;
-            Assert.IsFalse(explicitZero.CanConfirm);
-            CollectionAssert.Contains(explicitZero.Blockers.ToArray(), CharacterCreationSkillsBlockers.RatingInvalid);
+            // Both omission and a saved numeric zero are valid untrained choices.
+            // Withholding permission must preserve the exact choice, while a
+            // specialization still requires a trained skill.
+            var zero = new CharacterCreationSkillAllocation(ActiveIds[3], CharacterCreationSkillKinds.Active, 0, null, false);
+            var invalid = service.Preview(new(Load(service, id).Binding,
+                [.. chosen, zero with { SpecializationOptionId = "spec-3" }], [])).Value!;
+            Assert.IsFalse(invalid.CanConfirm);
+            CollectionAssert.Contains(invalid.Blockers.ToArray(), CharacterCreationSkillsBlockers.RatingInvalid);
+            if (explicitZero) chosen = [.. chosen, zero];
             SaveCompletionSkills(service, id, chosen, []);
             var skills = Load(service, id);
             var attributes = new CharacterCreationAttributesService(store, resolver).Load(new(id)).Value!;
             var before = store.Get(id).Value!;
-            Assert.IsFalse(skills.PendingDraft!.Allocations.Any(row => row.SourceSkillId == ActiveIds[3]));
+            Assert.AreEqual(explicitZero, skills.PendingDraft!.Allocations.Any(row => row.SourceSkillId == ActiveIds[3]));
+            if (explicitZero) Assert.AreEqual(zero, skills.PendingDraft.Allocations.Single(row => row.SourceSkillId == ActiveIds[3]));
             var request = SkillCompletionRequest(attributes, skills,
                 [new(CharacterCreationSkillKinds.Active, ActiveIds[4]), new(CharacterCreationSkillKinds.Active, ActiveIds[5]),
                     new(CharacterCreationSkillKinds.Knowledge, KnowledgeIds[1]),
@@ -119,7 +124,7 @@ public sealed partial class CharacterCreationSkillsServiceTests
             Assert.AreEqual(3, plan.Allocations.Single(row => row.SourceSkillId == ActiveIds[4]).Rating);
             Assert.AreEqual(3, plan.Allocations.Single(row => row.SourceSkillId == ActiveIds[5]).Rating);
             Assert.AreEqual(6, plan.Allocations.Single(row => row.SourceSkillId == KnowledgeIds[1]).Rating);
-            Assert.IsFalse(plan.Allocations.Any(row => row.SourceSkillId == ActiveIds[3]));
+            Assert.AreEqual(explicitZero, plan.Allocations.Any(row => row.SourceSkillId == ActiveIds[3]));
             foreach (var original in skills.PendingDraft.Allocations)
                 Assert.AreEqual(original, plan.Allocations.Single(row => row.Kind == original.Kind && row.SourceSkillId == original.SourceSkillId));
             Assert.AreEqual(19m, plan.Preview.ActiveSkillPointBudget.Remaining);
@@ -127,7 +132,13 @@ public sealed partial class CharacterCreationSkillsServiceTests
             Assert.AreEqual(3m, plan.Preview.KnowledgeSkillPointBudget.Remaining);
             AssertCompletionProjectionMatches(plan.Preview,
                 service.Preview(new(skills.Binding, plan.Allocations, plan.GroupAllocations)).Value!);
-            AssertCompletionWorkspaceUnchanged(before, store.Get(id).Value!);
+            var after = store.Get(id).Value!;
+            Assert.AreEqual(before.ContentRevision, after.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, after.SavedRevision);
+            Assert.AreEqual(before.Document.Content, after.Document.Content);
+            // Reopening reconstructs collection-backed ledger digests.
+            Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                before.Document.AuxiliaryStateDigest, after.Document.AuxiliaryStateDigest));
         });
     }
 
