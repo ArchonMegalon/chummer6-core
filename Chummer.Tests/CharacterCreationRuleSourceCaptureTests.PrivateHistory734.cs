@@ -3,6 +3,7 @@ using System.Text;
 using System.Xml;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
