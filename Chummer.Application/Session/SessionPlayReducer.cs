@@ -326,6 +326,10 @@ public static class SessionPlayReducer
         Conflict(checkpointIndex == checkpoints.Count, "recovery-checkpoint-order-divergence");
         int adjustment = Wound(authority, values);
         var derived = authority.Derived;
+        int? doseSocialWound = authority.StandardWoundRules && derived.DrugDoseSocialTolerance?.Condition is { } tolerance
+            ? tolerance.WithDamage(values["physical"], values["stun"]).WoundModifier : null;
+        int SkillWound(CharacterSheetSkillValue skill) => doseSocialWound is { } dose
+            && Chummer.Application.Characters.CharacterSheetDerivedQuery.IsDoseSocialSkill(skill) ? dose : adjustment;
         var aiCondition10904 = SessionPlayAiCondition10904.Project(authority, values);
         if (aiCondition10904 is not null) derived = derived with { AiCondition = aiCondition10904.Current };
         if (authority.StandardWoundRules)
@@ -335,23 +339,23 @@ public static class SessionPlayReducer
                     ? CharacterInitiativeModes.WithWounds(m.Mode, value, adjustment) : null }).ToArray(),
                 Condition = derived.Condition?.WithDamage(values["physical"], values["stun"]),
                 DefensePool = Adjust(derived.DefensePool, adjustment),
-                Skills = derived.Skills.Select(s => s with { DicePool = Adjust(s.DicePool, adjustment),
-                    Specializations = s.Specializations.Select(p => p with { DicePool = Math.Max(0, checked(p.DicePool + adjustment)) }).ToArray() }).ToArray(),
+                Skills = derived.Skills.Select(s => s with { DicePool = Adjust(s.DicePool, SkillWound(s)),
+                    Specializations = s.Specializations.Select(p => p with { DicePool = Math.Max(0, checked(p.DicePool + SkillWound(s))) }).ToArray() }).ToArray(),
                 PhysicalInitiative = derived.PhysicalInitiative is { } i ? i with {
                     Value = Math.Max(0, checked(i.Value + adjustment)), WoundModifier = adjustment } : null };
         }
         var mechanicalProjection = authority.SustainingAuthority is { } sustaining
             ? SessionPlaySustainingEffects.Project(sustaining, mechanical!) : null;
         if (mechanicalProjection is not null)
-            derived = SessionPlaySustainingEffects.Recalculate(derived, authority.SustainingAuthority!, mechanicalProjection, adjustment);
-        // The admitted dose slice covers attribute inputs and Social limit, not
-        // High Pain Tolerance. Do not publish a wounded social pool that omits it.
-        // Apply after sustaining so neither replay path can restore a stale pool.
-        if (adjustment < 0 && authority.Diagnostics.Any(d => d.Code == "drug-dose-play-pools"))
+            derived = SessionPlaySustainingEffects.Recalculate(derived, authority.SustainingAuthority!, mechanicalProjection, adjustment, doseSocialWound);
+        // Historical authorities and unproved selected-source variants keep the
+        // narrow wounded-pool guard. Sustaining cannot restore an unknown pool.
+        if (doseSocialWound is null && adjustment < 0 && authority.Diagnostics.Any(d => d.Code == "drug-dose-play-pools"))
             derived = derived with { Skills = derived.Skills.Select(s =>
                 Chummer.Application.Characters.CharacterSheetDerivedQuery.IsDoseSocialSkill(s)
                     ? s with { DicePool = null, Specializations = [],
-                        UnavailableReason = "Active dose: wounded Con/Negotiation needs High Pain Tolerance resolution at the table." }
+                        UnavailableReason = derived.DrugDoseSocialTolerance?.UnavailableReason
+                            ?? "Active dose: wounded Con/Negotiation needs High Pain Tolerance resolution at the table." }
                     : s).ToArray() };
         // Project from the captured signed pool once, after the ordinary skill overlays.
         // Rows lacking this evidence retain historical replay bytes, not live-total authority.

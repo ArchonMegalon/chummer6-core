@@ -59,8 +59,11 @@ The saved use and contributions survive reopen. Pending/Active/Expired follow th
 saved clock, never wall time. The owner-bound retained Play path now applies the active CHA/WIL inputs to
 source-resolved Charisma-linked Con and Negotiation pools and their Social limit. This is a bounded action
 projection; the ordinary sheet attribute totals and other action pools stay
-unchanged. High Pain Tolerance remains a rated review contribution. Consequently
-these two skill pools are withheld whenever the current run has a wound penalty.
+unchanged. The active social projection also resolves the selected High Pain
+Tolerance definition, its complete grant limit and conflicts. A supported grant
+feeds the existing condition-offset channel and current-track wound reducer for
+these two skills only. A source or grant limitation is reported in typed
+`DrugDoseSocialTolerance` evidence; it does not become an assumed zero effect.
 Crash and addiction obligations remain visible after expiry in the typed review
 and HTML sheet. No subsequent dose is allowed while they are outstanding. This
 patch does not implement a way to discharge them or automated stacking.
@@ -122,10 +125,12 @@ clock, or receipt is written during projection.
 
 The returned sheet authority digest includes the owner, workspace revision,
 retained environment, saved lifecycle and calculated slice. Sustaining replay
-receives the same recalculated raw skill basis. `SessionPlayReducer` withholds
-both pools **after** ordinary wound and sustaining overlays when a wound penalty
-is present; a later overlay cannot accidentally restore a partially calculated
-pool. Expiry is `[StartsAtSeconds, ExpiresAtSeconds)` on the saved campaign clock.
+receives the same recalculated raw skill basis. `SessionPlayReducer` uses the
+action-scoped tolerance condition against the current Physical/Stun values, and
+the existing sustaining recalculation uses that same wound modifier before its
+zero floor and specialization addition. Raw condition, other skill wounds and
+defense remain outside this bounded dose projection. Old authorities without
+this evidence retain their wounded-pool guard. Expiry is `[StartsAtSeconds, ExpiresAtSeconds)` on the saved campaign clock.
 An existing journal retains its version binding; this change does not bypass
 stale-origin checks or rewrite past rolls when campaign time changes.
 
@@ -152,18 +157,88 @@ Con 2 and Negotiation 4. Its explicitly confirmed TEST campaign dose starts at
 `FileWorkspaceStoreAppliedAmend9976Tests.DrugDosePlay.cs` exercises ordinary
 preview/commit, the real `WorkspaceSessionPlaySource`, owner-leased Play reads,
 reducer replay, file-store reopens, an unaffected second runner, unchanged saved
-allocations, and zero stock. It also checks withholding after damage and the
-zero-effective-Charisma case (Con 3 before, 0 active; not a blind subtraction to 1).
+allocations, and zero stock. It also checks independently expected injury values,
+owned tolerance, selected-source limits, expiry, unsupported-source withholding,
+and the zero-effective-Charisma case (Con 3 before, 0 active; not a blind subtraction to 1).
 Use the normal test runner with a `DrugDose` test-name filter; the private worker
 handoff records the separate bounded local harness and its actual results.
+
+### Active tolerance source boundary
+
+The selected `qualities.xml` definition, not the review label, owns the effect.
+Stock SR5 p.74 quality `b7866fb4-3747-4caf-9240-69cbdd79ce78` has a three-level
+limit and `<conditionmonitor><thresholdoffset>1</thresholdoffset></conditionmonitor>`.
+Its source blob at the patch base is `63c0ef316dbf236a39c13ff2a78a049bc67ed465`.
+The checked-in custom-data quality amendments contain no replacement for that ID
+or its threshold offset. The calculation still reads and rechecks the actual
+retained selected-source receipt, including catalog/custom/profile/policy digests.
+
+The existing stock mechanisms are:
+
+- `Backend/Equipment/Drugs.cs:GenerateImprovement` resolves `qualities.xml`,
+  creates one ordinary Quality instance per requested rating, and calls
+  `RequirementsMet` for each one. Failure throws before installing the drug's
+  custom attribute improvements. Blob `f8001749d7536922c75d5426e380d5279f67af5d`.
+- `Backend/Static/SelectionShared.cs:RequirementsMetCoreAsync` counts existing
+  matching quality instances against the limit and evaluates forbidden owners.
+  Blob `cadf47b6a09f0f86f6f01839b78b5ffa3e569880`.
+- `Backend/Improvements/AddImprovementCollection.cs:CONDITIONMONITOR` maps
+  `thresholdoffset` to `CMThresholdOffset`. Blob
+  `50be3efb5b376411d8a2768e6920e863a2b53094`.
+- `Backend/Characters/Character.cs` supplies the offset/wound semantics already
+  extracted by `CharacterSheetOwnerGraph.Condition` and
+  `CharacterSheetConditionValues.WithDamage`. Blob
+  `6824f35ad963d2e3156443a3b2495935efc8d728`.
+
+`DoseSocialTolerance` uses those existing channels, including normal
+unique/precedence selection, other personal offsets, shared offsets, ignored
+tracks and per-track rounding. The ephemeral Quality contribution is not a custom
+Drug attribute improvement. The ordinary Career source serializer now retains a
+single literal `conditionmonitor/thresholdoffset` bonus; this closes the retained
+quality-removal comparison that previously rejected an otherwise supported
+personal High Pain Tolerance owner. The exact stock forbidden shape is recognized
+only for retained owned-quality serialization; the original requirement XML is
+preserved. The acquisition graph still rejects requirement-bearing purchases.
+This does not enable Creation's separately versioned selectable-quality grammar.
+
+Supported selected-source variants keep the stock identity/forbidden shape and
+have a literal nonnegative threshold offset and a positive integer limit (or the
+existing native `False` unlimited flag). New effects, expressions, precedence on
+the quality bonus itself, first-level effects, extra requirements, suppression,
+or missing sources remain unavailable. A typed reason identifies the exact
+limitation. No new quality instances are saved and no acquisition is performed.
+
+For the natural CHA 3 / Con 2 / Negotiation 4 fixture, the stock accepted rating
+is 3 and the offset is 3 boxes on each track. Each track rounds separately:
+
+| Physical / Stun | Before or expired Con / Negotiation | Active Con / Negotiation |
+| --- | ---: | ---: |
+| 2 / 2 | 5 / 7 | 3 / 5 |
+| 3 / 0 or 0 / 3 | 4 / 6 | 3 / 5 |
+| 5 / 5 | 3 / 5 | 3 / 5 |
+| 6 / 0 | 3 / 5 | 2 / 4 |
+| 6 / 6 | 1 / 3 | 1 / 3 |
+| 9 / 9 or 10 / 10 | 0 / 1 | 0 / 1 |
+
+An existing personal level plus the stock requested three exceeds stock limit
+three. There is no proved partial-grant rule, so that active case is unavailable.
+A retained **test variant** with literal limit four admits all three requested
+levels alongside the existing one: at P7/S7, Con is 1 and Negotiation 3; after
+expiry only the personal offset remains. This is a selected-source variant test,
+not a claim that stock SR5 allows four levels. The sustaining kernel test checks
+P6/S0 with one ordinary -2 sustaining penalty: Con 0, Fast Talk specialization 2,
+Negotiation 2, while an unrelated five-die skill and defense remain 1.
 
 ### Remaining scope
 
 No general drug stacking, re-dose, new recipe/grade/profile, automatic duration,
-crash, addiction outcome, or obligation resolution is added. High Pain Tolerance
-requires source-backed quality acquisition/limit/conflict rules (including its
-three-rating limit and forbidden Damage Compensators/Pain Resistance cases), so
-wounded social pools remain unavailable. Other skills, drain/fading, resistance,
+crash, addiction outcome, or obligation resolution is added. A complete High Pain
+Tolerance grant must fit the selected quality limit and its stock forbidden
+Damage Compensators/Pain Resistance requirements. A failed requirement or unknown
+quality bonus withholds this dose's two social pools and Social limit, including
+uninjured reads: native drug generation aborts on a failed requirement rather
+than admitting partial quality or attribute improvements. This does not undo an
+already recorded consumption or resolve its pending aftermath. Other skills, drain/fading, resistance,
 condition capacities, base sheet attributes, Physical/Mental limits and printed
 sheet totals are unchanged. In particular,
 `CharacterSheetOwnerGraph.CapturePlayCasting5296` still uses
