@@ -21,6 +21,11 @@ public sealed record CharacterSheetDerivedSection(
     // Absent on older records. Omit null to preserve their durable JSON/digest shape.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterSheetRuleModifier>? RuleModifiers { get; init; }
+    // Review of admitted, persisted dose state at its explicit saved clock.
+    // Contributions are not included in sheet totals or mechanical Play pools.
+    // Null preserves the JSON/digest shape of runners without lifecycle state.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Chummer.Contracts.Workspaces.WorkspaceDrugDoseProjection>? DrugDoseReview { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterSpiritFocusTest10937>? SpiritFocusTests { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
