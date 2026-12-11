@@ -268,7 +268,7 @@ class SourceShardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unsupported'):
             shards.partition([case('bad', method='Run|FullyQualifiedName~Other')])
 
-    def test_slow_policy_pack_is_split_without_losing_or_splitting_data_rows(self):
+    def test_slow_policy_pack_retains_every_row_and_isolates_timed_out_drift_cases(self):
         # Source reconstruction of timed-out run 48365289309, batch 65.
         # IDs below are synthetic unit inputs, never candidate execution proof.
         fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
@@ -286,11 +286,19 @@ class SourceShardTests(unittest.TestCase):
                 for name, count in methods.items() for i in range(count)]
         self.assertEqual(22, len(rows))
         batches = shards.partition(rows)
-        self.assertEqual(8, len(batches))
-        self.assertEqual([9, 4, 2, 2, 2, 1, 1, 1], [len(batch) for batch in batches])
+        drift_method = fixture + '.Attributes774_stale_authority_does_not_write'
+        drift_batches = [batch for batch in batches if batch[0]['fqn'] == drift_method]
+        self.assertEqual(9, len(drift_batches))
         self.assertEqual(batches, shards.partition(list(reversed(rows))))
         self.assertCountEqual(rows, [row for batch in batches for row in batch])
-        for batch in batches:
+        for batch in drift_batches:
+            self.assertEqual(1, len(batch))
+            row = batch[0]
+            self.assertIn('FullyQualifiedName=' + drift_method + '&Name=', shards.test_filter(batch))
+            self.assertEqual({row['id']}, self.verify(trx(batch), batch))
+        other = [batch for batch in batches if batch[0]['fqn'] != drift_method]
+        self.assertEqual([4, 2, 2, 2, 1, 1, 1], [len(batch) for batch in other])
+        for batch in other:
             self.assertEqual(1, len({row['fqn'] for row in batch}))
             self.assertEqual('FullyQualifiedName=' + batch[0]['fqn'], shards.test_filter(batch))
 

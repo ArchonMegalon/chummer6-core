@@ -37,12 +37,13 @@ BATCH_SECONDS = 45 * 60
 # Isolate this fixture's methods, keeping every DataRow under its exact FQN.
 # This fixes pack granularity, not total capacity; deadlines still fail closed.
 METHOD_ISOLATED_FIXTURES = frozenset({"Chummer.Tests.CharacterCreationEffectivePolicyTests"})
-# This method's four independent corruption cases exceeded one VSTest session's
-# time limit together. Select their discovered display names individually so
-# each keeps its original MSTest identity, assertions and time budget.
+# These policy methods exceeded one VSTest session's time budget. Check each
+# original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
     "Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Attributes774_stale_authority_does_not_write",
 })
 NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 RETAINED_FIXTURE_VARIABLE = "CHUMMER_RETAINED_SOURCES_FIXTURE"
