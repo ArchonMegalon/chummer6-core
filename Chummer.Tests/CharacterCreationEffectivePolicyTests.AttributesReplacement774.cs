@@ -649,8 +649,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             || blocked.Blockers.Contains(CharacterCreationSkillsBlockers.ActiveBudgetExceeded), string.Join(",", blocked.Blockers));
         CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
         var retained = Success425(skills.Load(new(context.WorkspaceId)));
+        // A saved point draft orders its rows by skill kind and source ID.
+        var expectedAllocations = allocations.OrderBy(row => row.Kind, StringComparer.Ordinal)
+            .ThenBy(row => row.SourceSkillId, StringComparer.Ordinal).ToArray();
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
-            allocations, retained.CompositeInputs!.Allocations));
+            expectedAllocations, retained.CompositeInputs!.Allocations));
         Assert.AreEqual(0, owners.ActiveLeases);
     }
 
