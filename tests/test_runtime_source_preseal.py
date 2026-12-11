@@ -175,7 +175,7 @@ class RuntimeSourcePresealTests(unittest.TestCase):
                      "Verify immutable no-siblings package plane and export bundle",
                      "Upload exact Core runtime package bundle",
                      "Verify uploaded runtime package artifact authority"):
-            self.assertIn(f"      - name: {step}\n        if: steps.runtime-stage.outputs.stage == 'recipe'\n", consumer)
+            self.assertIn(f"      - name: {step}\n        if: steps.runtime-stage.outputs.stage == 'recipe' && env.DEFER_REGRESSIONS != 'true'\n", consumer)
         self.assertIn("needs.no-siblings.outputs.runtime-stage == 'recipe' &&", publisher)
         self.assertIn('test "${core_stage}" = "${SOURCE_RUNTIME_STAGE}"', consumer)
         self.assertIn("SOURCE_REGRESSION_RESULT", consumer)

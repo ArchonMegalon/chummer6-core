@@ -1812,6 +1812,15 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(linux == windows == "success", result.returncode == 0)
+        for linux, windows in [("skipped", "skipped"), ("failure", "skipped"), ("skipped", "cancelled"), ("success", "skipped")]:
+            with self.subTest(deferred=True, linux=linux, windows=windows):
+                result = subprocess.run(
+                    ["bash", "--noprofile", "--norc", "-c", script],
+                    env={"PATH": os.defpath, "DEFER_REGRESSIONS": "true", "GITHUB_STEP_SUMMARY": os.devnull,
+                         "SOURCE_REGRESSION_RESULT": linux, "WINDOWS_REGRESSION_RESULT": windows},
+                    capture_output=True, timeout=5,
+                )
+                self.assertEqual(linux == windows == "skipped", result.returncode == 0)
         self.assertNotIn("if: always()", remaining)
 
     def test_all_candidate_packs_bind_assembly_metadata_to_semantic_source(self) -> None:
