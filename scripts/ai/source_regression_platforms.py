@@ -269,7 +269,7 @@ def owner_status(inputs, required, *, get=github_get, environ=None):
     raise ValueError("missing authenticated owner native status")
 
 
-def assess_coverage(selected, batches, completed, verify_trx, inputs):
+def verify_linux_originals(selected, batches, completed, verify_trx):
     linux, windows = partition_platforms(selected)
     if Counter((r['id'], *case_key(r)) for batch in batches for r in batch) != Counter(
             (r['id'], *case_key(r)) for r in linux):
@@ -284,6 +284,11 @@ def assess_coverage(selected, batches, completed, verify_trx, inputs):
         if receipt['rows'] != len(rows) or receipt['sha256'] != digest(raw):
             raise ValueError("Linux TRX changed or row count differs")
         verify_trx(io.BytesIO(raw), rows)
+    return linux, windows
+
+
+def assess_coverage(selected, batches, completed, verify_trx, inputs):
+    linux, windows = verify_linux_originals(selected, batches, completed, verify_trx)
     try:
         native = owner_status(inputs, windows)
     except (ValueError, KeyError, TypeError, OSError) as exc:

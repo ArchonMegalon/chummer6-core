@@ -1786,7 +1786,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
 
     def test_required_consumer_check_rejects_failed_cancelled_or_skipped_source(self) -> None:
         _, consumer, _ = self.workflow_jobs()
-        self.assertIn("    needs: source-regressions\n", consumer)
+        self.assertIn("    needs: [source-regressions, windows-source-regressions]\n", consumer)
         self.assertIn("    if: always()\n", consumer)
         self.assertIn(
             "SOURCE_REGRESSION_RESULT: ${{ needs.source-regressions.result }}",
@@ -1800,17 +1800,18 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         )[0])
         script = textwrap.dedent(admission.split("        run: |\n", 1)[1])
         self.assertIn("Verify immutable no-siblings package plane and export bundle", remaining)
-        for state in ("success", "failure", "cancelled", "skipped", "", "unknown"):
-            with self.subTest(state=state):
+        states = ("success", "failure", "cancelled", "skipped", "", "unknown")
+        for linux, windows in [(state, "success") for state in states] + [("success", state) for state in states[1:]]:
+            with self.subTest(linux=linux, windows=windows):
                 result = subprocess.run(
                     ["bash", "--noprofile", "--norc", "-c", script],
-                    env={"PATH": os.defpath, "SOURCE_REGRESSION_RESULT": state},
+                    env={"PATH": os.defpath, "SOURCE_REGRESSION_RESULT": linux, "WINDOWS_REGRESSION_RESULT": windows},
                     text=True,
                     capture_output=True,
                     timeout=5,
                     check=False,
                 )
-                self.assertEqual(state == "success", result.returncode == 0)
+                self.assertEqual(linux == windows == "success", result.returncode == 0)
         self.assertNotIn("if: always()", remaining)
 
     def test_all_candidate_packs_bind_assembly_metadata_to_semantic_source(self) -> None:

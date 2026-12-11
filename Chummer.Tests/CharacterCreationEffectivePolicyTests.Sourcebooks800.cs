@@ -211,6 +211,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     {
         string rootPath = string.Empty, overlayPath = string.Empty;
         using var context = Ready800.Create(includeGearReview: true, qualityName: "Ambidextrous",
+            beforeDrafts: selected ? character => character.Add(new XElement("customdatadirectorynames",
+                new XElement("directoryname", "sourcebooks800"))) : null,
             prepareSource: root =>
             {
                 rootPath = root;
@@ -221,7 +223,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     "{\"id\":\"sourcebooks800\",\"mode\":\"merge-catalog\",\"enabled\":true}");
                 var book = new XElement("book", new XElement("id", "158253c7-fdc0-4355-b265-e57507c57fd5"),
                     new XElement("name", "Sourcebooks800 novel catalogue entry"), new XElement("code", "NOVEL800"));
-                new XDocument(new XElement("chummer", new XElement("books", book))).Save(Path.Combine(directory, "custom_books.xml"));
+                // Global overlays use catalog stems; selected legacy directories use custom_/amend_ prefixes.
+                new XDocument(new XElement("chummer", new XElement("books", book)))
+                    .Save(Path.Combine(directory, selected ? "custom_books.xml" : "books.sourcebooks800.xml"));
                 var gear = XDocument.Load(Path.Combine(root, "data", "gear.xml")).Root!.Element("gears")!.Elements("gear").First();
                 XElement changed;
                 if (selected)
@@ -229,7 +233,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                         new XElement("source", new XAttribute("amendoperation", "replace"), "NOVEL800"));
                 else { changed = new XElement(gear); changed.SetElementValue("source", "NOVEL800"); }
                 new XDocument(new XElement("chummer", new XElement("gears", changed)))
-                    .Save(Path.Combine(directory, selected ? "amend_gear.xml" : "custom_gear.xml"));
+                    .Save(Path.Combine(directory, selected ? "amend_gear.xml" : "gear.sourcebooks800.xml"));
                 EditProfile800(root, profile =>
                 {
                     profile.Element("books")!.Add(new XElement("book", "NOVEL800"));

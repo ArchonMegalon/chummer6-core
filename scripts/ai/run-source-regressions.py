@@ -466,6 +466,8 @@ def main():
     parser.add_argument('--assembly', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--plan-only', action='store_true')
+    parser.add_argument('--hosted-windows', action='store_true',
+                        help='verify the Linux results and export the exact nine cases for the Windows Actions job')
     parser.add_argument('--reconcile', action='store_true', help='recheck preserved Linux originals and live owner status; no execution')
     parser.add_argument('--sdk-version', default=SDK, help='override only for explicit cached-binary discovery')
     args = parser.parse_args()
@@ -520,7 +522,12 @@ def main():
     completed = run_batches(batches, output, dotnet, seed, relative, resources['workers'])
     if platforms.bind_candidate_inputs(root, seed, relative, discovery, args.sdk_version) != plan['inputs']:
         raise ValueError('candidate inputs changed during Linux execution')
-    finish_coverage(output, plan, completed)
+    if args.hosted_windows:
+        linux, windows = platforms.verify_linux_originals(selected, batches, completed, verify_trx)
+        write_json(output / 'windows-selection.json', {'inputs': plan['inputs'], 'cases': windows})
+        print(f'{len(linux)} Linux rows passed. The Windows job runs the {len(windows)} NTFS rows.', flush=True)
+    else:
+        finish_coverage(output, plan, completed)
     shutil.rmtree(seed)
 
 
