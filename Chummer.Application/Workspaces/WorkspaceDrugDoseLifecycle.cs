@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Owners;
 using Chummer.Contracts.Owners;
+using Chummer.Contracts.Characters;
 using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Application.Workspaces;
@@ -231,6 +232,19 @@ public static class WorkspaceDrugDoseLifecycle
                 : state.Time.Seconds < i.Plan.ExpiresAtSeconds ? WorkspaceDrugDosePhase.Active : WorkspaceDrugDosePhase.Expired,
             state.Time.Seconds >= i.Plan.StartsAtSeconds && state.Time.Seconds < i.Plan.ExpiresAtSeconds
                 ? i.Plan.Contributions : [])).ToArray() ?? [];
+    }
+
+    public const string ReviewNotice = "Dose status uses the saved game clock. Active contributions are shown for review only; they are not included in sheet totals or Play dice pools. Ordinary dose application remains unavailable.";
+
+    // Called at owner-bound sheet/Play read boundaries after their normal source
+    // projection. Do not turn target labels into modifiers: that requires the
+    // conditional-effect owner. Even an unavailable sheet can display these
+    // independently validated saved facts. Invalid lifecycle data fails closed.
+    public static CharacterSheetDerivedSection ProjectSheetReview(WorkspaceStoredDocument saved,
+        OwnerScope owner, CharacterSheetDerivedSection sheet)
+    {
+        var doses = Project(saved, owner);
+        return sheet with { DrugDoseReview = doses.Count == 0 ? null : doses };
     }
 
     public static WorkspaceWizardResult Lookup(WorkspaceStoredDocument saved, OwnerScope owner, WorkspaceWizardRequest request)

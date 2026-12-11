@@ -262,7 +262,8 @@ public sealed class WorkspaceDrugDoseLifecycleTests
         internal FileWorkspaceStore Store;
         internal readonly CharacterWorkspaceId Id = new("dose-lifecycle-test");
         private readonly bool cleanup;
-        internal Context(decimal quantity = 1, Fault? fault = null, string? directory = null, bool reopen = false)
+        internal Context(decimal quantity = 1, Fault? fault = null, string? directory = null, bool reopen = false,
+            string? characterXml = null)
         {
             DirectoryPath = directory ?? Path.Combine(Path.GetTempPath(), "chummer-dose-lifecycle-" + Guid.NewGuid().ToString("N"));
             cleanup = directory is null;
@@ -271,7 +272,7 @@ public sealed class WorkspaceDrugDoseLifecycleTests
             Assert.IsTrue(Owners.TryAcquire(Stamp, out var lease)); Lease = lease!;
             Store = fault is null ? new(DirectoryPath) : new(DirectoryPath, fault);
             if (reopen) return;
-            var doc = new WorkspaceDocument($"<character><created>True</created><unknown>keep unknown</unknown><drugs><drug><guid>{Target}</guid><quantity>{quantity}</quantity><recipe>synthetic-preserved</recipe></drug></drugs></character>", "sr5");
+            var doc = new WorkspaceDocument(characterXml ?? $"<character><created>True</created><unknown>keep unknown</unknown><drugs><drug><guid>{Target}</guid><quantity>{quantity}</quantity><recipe>synthetic-preserved</recipe></drug></drugs></character>", "sr5");
             var created = Store.CreateWorkspaceDocument(Id, doc);
             Assert.IsTrue(created.Success, created.Error);
             Assert.IsTrue(Store.SaveCheckpoint(Id, 1).Success);

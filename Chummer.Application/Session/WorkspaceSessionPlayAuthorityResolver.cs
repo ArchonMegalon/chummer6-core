@@ -137,6 +137,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
     {
         Identity(owner.NormalizedValue, "owner-required"); Identity(characterId, "character-required");
         Require(!owner.UsesLocalSingleUserValue || owner.IsLocalSingleUser, "trusted-local-owner-required");
+        Conflict(workspace.Id.Value == characterId, "session-workspace-mismatch");
         var document = workspace.Document;
         Conflict(document.State.RulesetId == "sr5", "edition-not-supported");
         var runtimeFingerprint = CurrentRuntimeFingerprint(owner, characterId);
@@ -236,6 +237,9 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             }
             derived = neutral;
         }
+        derived = WorkspaceDrugDoseLifecycle.ProjectSheetReview(workspace, owner, derived);
+        if (derived.DrugDoseReview is { Count: > 0 })
+            diagnostics.Add(new("drug-dose-review-only", "consumables", WorkspaceDrugDoseLifecycle.ReviewNotice));
         diagnostics.Add(new("local-owner-overlay-only", "campaign-session",
             "This local owner overlay does not authorize campaign roles, lifecycle transitions or canonical settlement."));
         diagnostics.Add(new("portable-runtime-bundle-unavailable", "runtime-bundle",
