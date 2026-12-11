@@ -19,7 +19,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = Ready696.Create(includeGearReview: true, includeNonEmptyPurchases: true,
             qualityName: "Ambidextrous", prepareSource: _ => { });
         string before = CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!);
-        var prepared = PrepareSources696(context);
+        // Category gunnery specializations enter the source ledger in V3. The V2 replay test
+        // in Sources832 verifies that the historical reader still leaves them unconsumed.
+        var prepared = PrepareSources832(context);
         var request = SourceRequest696(prepared.Inputs);
         var reviewed = ReviewSources696(prepared, request);
         Assert.AreEqual(true, reviewed.CompleteAssessment!.MechanicalSucceeded);
