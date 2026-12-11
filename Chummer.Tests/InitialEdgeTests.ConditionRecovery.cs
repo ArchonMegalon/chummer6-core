@@ -281,7 +281,7 @@ public sealed partial class InitialEdgeTests
         public ConditionRecoveryFixture()
         {
             context = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true);
-            Finalize(context);
+            InitialEdgeTests.Finalize(context);
             var owners = new ReadbackOwners1414();
             var stamp = owners.Capture();
             Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
