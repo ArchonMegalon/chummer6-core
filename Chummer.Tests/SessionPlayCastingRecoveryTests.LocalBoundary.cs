@@ -165,8 +165,19 @@ public sealed partial class SessionPlayCastingRecoveryTests
             var recovery = f.Play(broken).RecoverCharacterOperation(OwnerScope.LocalSingleUser, Fixture.Id, request.OperationId!);
             Assert.AreEqual(UncertainCode(route), recovery.Failure!.Code);
             Assert.AreEqual(0, broken.Reads);
-            Assert.AreEqual(SessionPlayLookupStatus.PreparedOnly, f.Play().InspectCharacterOperation(
-                OwnerScope.LocalSingleUser, Fixture.Id, request).Payload!.Status);
+            var inspection = f.Play().InspectCharacterOperation(OwnerScope.LocalSingleUser, Fixture.Id, request);
+            if (sync)
+            {
+                // This lookup takes a patch request. A sync batch with the same ID has a different digest.
+                Assert.AreEqual("operation-payload-mismatch", inspection.Failure?.Code);
+                Assert.IsNull(inspection.Payload);
+                Assert.IsNull(f.Stored().Single().Result);
+            }
+            else
+            {
+                Assert.IsNull(inspection.Failure);
+                Assert.AreEqual(SessionPlayLookupStatus.PreparedOnly, inspection.Payload!.Status);
+            }
             Assert.AreEqual("pending-operation-requires-recovery", f.Play().GetCharacterProjection(
                 OwnerScope.LocalSingleUser, Fixture.Id).Failure!.Code);
             Assert.AreEqual(bytes, f.JournalBytes());
