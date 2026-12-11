@@ -28,7 +28,10 @@ public sealed class WorkspaceDrugDoseReadTests
         $"<character><name>Dose reader</name><gameedition>SR5</gameedition><created>True</created>"
         + "<physicalcmfilled>0</physicalcmfilled><stuncmfilled>0</stuncmfilled>"
         + $"<drugs><drug><guid>{WorkspaceDrugDoseLifecycleTests.Target}</guid><quantity>1</quantity>"
-        + "<recipe>synthetic-preserved</recipe></drug></drugs></character>");
+        + "<recipe>synthetic-preserved</recipe></drug></drugs></character>",
+        // Print admission requires the codec's canonical envelope even when
+        // the synthetic fixture deliberately has no sheet calculation sources.
+        payloadKind: Sr5WorkspaceCodec.Sr5PayloadKind);
 
     private static IRulesetWorkspaceCodecResolver Codecs() => new RulesetWorkspaceCodecResolver([
         new Sr5WorkspaceCodec(new XmlCharacterFileQueries(new CharacterFileService()),
@@ -80,7 +83,7 @@ public sealed class WorkspaceDrugDoseReadTests
             string html = Print(context);
             StringAssert.Contains(html, "Saved dose review");
             StringAssert.Contains(html, phase.ToString());
-            StringAssert.Contains(html, "not included in sheet totals or Play dice pools");
+            StringAssert.Contains(html, "This review does not apply contributions to sheet totals");
             Assert.AreEqual(phase == WorkspaceDrugDosePhase.Active,
                 html.Contains("synthetic-attribute: +1", StringComparison.Ordinal));
             var ordinaryPrint = Service(context).Print(context.Stamp.Owner, context.Id);
