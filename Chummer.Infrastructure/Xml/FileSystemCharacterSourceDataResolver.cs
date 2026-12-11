@@ -6356,6 +6356,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             authority = CharacterCreationQualitiesAuthority.Unavailable;
             if (_buildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen))
                 return false;
+            // Until talent selection, historical drafts use the unbound quality catalogue.
+            if (prerequisite?.TalentSelection is null)
+                return TryResolveCreationQualitySources(out authority);
             int? armCount = HasUnmodifiedCreationArms(prerequisite) ? 2 : null;
             return TryResolveCreationQualitySources(out authority, armCount, prerequisite: prerequisite);
         }
