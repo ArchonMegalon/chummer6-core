@@ -26,6 +26,6 @@ public sealed record WorkspaceDrugDoseReview(
 {
     // Recipe arithmetic is not an active-state authority. In particular zero
     // Speed/Duration modifiers do not mean instant onset or unlimited duration.
-    public bool CanApply => false;
-    public decimal RequestedDoses => 1m;
+    public bool CanApply { get; }
+    public decimal RequestedDoses { get; } = 1m;
 }
