@@ -6,10 +6,6 @@ namespace Chummer.Application.Session;
 
 public sealed partial class DurableSessionPlayService
 {
-    private static bool UnpublishedDirectCastSourceFailure(SessionPlayOperation intent, Exception error)
-        => intent.Events.Count == 1 && intent.Events[0].EventType == SessionPlayEventTypes.SpellCast
-            && error is IOException or UnauthorizedAccessException or SessionPlayException { Failure.Kind: "unavailable" };
-
     private static SessionPlayFailure DirectCastNotApplied()
         => new("casting-operation-not-applied", "unavailable", new(
             "session-play", SessionOperationFailureClasses.Interrupted,

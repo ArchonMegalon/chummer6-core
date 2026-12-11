@@ -73,6 +73,14 @@ public interface ISessionPlayReader
 }
 public interface ISessionPlayTransaction : ISessionPlayReader
 {
+    // Evidence only about this active writable lifetime, never an old PreparedOnly record.
+    // Stores without write-attempt tracking must fail closed.
+    bool CanProveNoWriteAttempted => false;
+    // Under the writer lock, prove the exact pending intent is the only unfinished
+    // publication in a known local journal. This is not permission to replay an
+    // external/mechanical command or evidence that an arbitrary old intent had no effect.
+    bool CanReconcilePreparedLocal(SessionPlayStoredOperation operation) => false;
+    ISessionPlayReader AsReadOnly() => new SessionPlayReadOnlyReader(this);
     void AcknowledgeCalendarContinuation(SessionCalendarContinuation value)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("calendar-continuation-store-unavailable"));
     SessionFocusContinuationStored7490 PrepareFocusContinuation7490(SessionFocusContinuationIntent7490 intent)
@@ -95,6 +103,18 @@ public interface ISessionPlayTransaction : ISessionPlayReader
     bool TryReplaceUnusedOrigin(SessionPlayOrigin expected, SessionPlayOrigin replacement) => false;
     SessionPlayStoredOperation Prepare(SessionPlayOperation intent);
     void Complete(SessionPlayStoredOperation operation, SessionPlayOperationResult result);
+}
+
+// Deliberately does not implement ISessionPlayTransaction: projection code cannot
+// acquire write authority by casting its reader. The owning store controls lifetime.
+internal sealed class SessionPlayReadOnlyReader(ISessionPlayReader reader) : ISessionPlayReader
+{
+    public SessionPlayOrigin? ReadOrigin() => reader.ReadOrigin();
+    public IReadOnlyList<SessionPlayStoredOperation> ReadOperations() => reader.ReadOperations();
+    public IReadOnlyList<SessionConditionTransferStored> ReadConditionTransfers() => reader.ReadConditionTransfers();
+    public IReadOnlyList<SessionNaturalRecoveryStored> ReadNaturalRecoveries() => reader.ReadNaturalRecoveries();
+    public IReadOnlyList<SessionCalendarContinuation> ReadCalendarContinuations() => reader.ReadCalendarContinuations();
+    public IReadOnlyList<SessionFocusContinuationStored7490> ReadFocusContinuations7490() => reader.ReadFocusContinuations7490();
 }
 public sealed class SessionPlayException : Exception
 {

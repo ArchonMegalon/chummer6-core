@@ -34,7 +34,8 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         _ = ScopeExists(scope);
         // Recovery can read an absent journal under this lock without consuming a character slot.
         // The first durable write allocates the scope while the same lease is still held.
-        return action(new Transaction(_root, scope, owner.NormalizedValue, characterId));
+        using var transaction = new Transaction(_root, scope, owner.NormalizedValue, characterId);
+        return action(transaction);
     }
 
     public T Inspect<T>(OwnerScope owner, string characterId, Func<ISessionPlayReader?, T> action)
@@ -48,7 +49,9 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         // No mkdir, OpenOrCreate, chmod, archive repair or source capture.
         using var lease = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None);
         string scope = Path.Combine(_root, Hash(JsonSerializer.Serialize(new[] { owner.NormalizedValue, characterId }, Json)));
-        return action(ScopeExists(scope) ? new Transaction(_root, scope, owner.NormalizedValue, characterId) : null);
+        if (!ScopeExists(scope)) return action(null);
+        using var transaction = new Transaction(_root, scope, owner.NormalizedValue, characterId, writable: false);
+        return action(((ISessionPlayTransaction)transaction).AsReadOnly());
     }
 
     public ISessionLedgerStore ForOwner(OwnerScope owner, string characterId) => new LedgerView(this, owner, characterId);
@@ -82,8 +85,45 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
     }
 
     private sealed record Record<T>(string Schema, string Digest, T Payload);
-    private sealed partial class Transaction(string root, string scope, string owner, string character) : ISessionPlayTransaction
+    private sealed partial class Transaction(string root, string scope, string owner, string character, bool writable = true)
+        : ISessionPlayTransaction, IDisposable
     {
+        private bool active = true;
+        private bool writeAttempted;
+        public bool CanProveNoWriteAttempted
+        {
+            // Retained temporary bytes may belong to a prior interrupted write.
+            // A new transaction does not turn that history into no-effect evidence.
+            get { EnsureActive(); return writable && !writeAttempted && !ScopeFiles(".pending-*.tmp").Any(); }
+        }
+        public bool CanReconcilePreparedLocal(SessionPlayStoredOperation operation)
+        {
+            EnsureActive();
+            if (!writable || writeAttempted || operation.Result is not null) return false;
+            var origin = ReadOrigin();
+            var operations = ReadOperations();
+            var pending = operations.LastOrDefault();
+            if (origin is null || pending is null || pending.Result is not null
+                || Digest(pending) != Digest(operation)) return false;
+            ValidateOperationScope(pending.Intent, origin);
+            // Only the original v1 local layout proves that the missing result is the
+            // sole publication to reconcile. Preserve temporary bytes, future records,
+            // and canonical continuation journals for their own recovery protocols.
+            var expected = new HashSet<string>(StringComparer.Ordinal) { "origin.json" };
+            foreach (var row in operations)
+            {
+                string prefix = row.Ordinal.ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+                expected.Add(prefix + ".intent.json");
+                if (row.Result is not null) expected.Add(prefix + ".result.json");
+            }
+            var entries = Directory.EnumerateFileSystemEntries(scope).ToArray();
+            foreach (string entry in entries) EnsureNoLinks(entry);
+            return entries.Length == expected.Count && entries.All(path =>
+                expected.Contains(Path.GetFileName(path)) && (File.GetAttributes(path) & FileAttributes.Directory) == 0);
+        }
+        public void Dispose() => active = false;
+        private void EnsureActive() => Conflict(active, "journal-transaction-closed");
+
         public SessionPlayOrigin? ReadOrigin()
         {
             var origin = Read<SessionPlayOrigin>("origin.json");
@@ -101,6 +141,7 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         }
         public bool TryReplaceUnusedOrigin(SessionPlayOrigin expected, SessionPlayOrigin replacement)
         {
+            EnsureActive();
             // Execute holds the cross-process writer lock. Any extra entry can be a
             // decision, an uncertain write, or a record from a newer application.
             if (!ScopeExists(scope)) return false;
@@ -146,6 +187,9 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         }
         public SessionPlayStoredOperation Prepare(SessionPlayOperation intent)
         {
+            var origin = ReadOrigin();
+            Conflict(origin is not null, "journal-origin-missing");
+            ValidateOperationScope(intent, origin!);
             Conflict(ReadFocusContinuations7490().All(x => x.Receipt is not null
                 && x.Intent.ExpectedReceipt.Command.Request.OperationId.ToString("D") != intent.OperationId),
                 "focus-continuation-requires-original-recovery");
@@ -172,6 +216,7 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         }
         private T? Read<T>(string file) where T : class
         {
+            EnsureActive();
             string path = Path.Combine(scope, file);
             EnsureNoLinks(path);
             if (!File.Exists(path)) return null;
@@ -184,11 +229,24 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
                 && record.Digest == Digest(record.Payload), "journal-record-corrupt");
             return record!.Payload;
         }
+        private void ValidateOperationScope(SessionPlayOperation intent, SessionPlayOrigin origin)
+            => Conflict(intent.BaseCharacterVersion.CharacterId == character && intent.OverlayId == origin.OverlayId
+                && intent.Events.All(e => e.ActorId == owner && e.OverlayId == origin.OverlayId
+                    && e.BaseCharacterVersion.CharacterId == character), "operation-owner-character-mismatch");
+
         private IEnumerable<string> ScopeFiles(string pattern = "*")
-            => ScopeExists(scope) ? Directory.EnumerateFiles(scope, pattern) : [];
+        {
+            EnsureActive();
+            return ScopeExists(scope) ? Directory.EnumerateFiles(scope, pattern) : [];
+        }
 
         private void Write<T>(string file, T payload, long reserve, bool completesPending, bool replaceOrigin = false)
         {
+            EnsureActive();
+            Conflict(writable, "journal-read-only-inspection");
+            // Sticky even when serialization, flush or rename throws. A failed write is
+            // not evidence of no publication; only a later durable read can reconcile it.
+            writeAttempted = true;
             var bytes = JsonSerializer.SerializeToUtf8Bytes(new Record<T>(Schema, Digest(payload), payload), Json);
             Require(bytes.Length <= SessionPlayLimits.MaxRecordBytes, "journal-record-capacity-reached");
             var all = Files(root).Take(16385).ToArray();
