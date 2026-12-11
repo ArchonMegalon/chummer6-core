@@ -12,8 +12,8 @@ public static partial class CharacterSheetDerivedQuery
 {
     // Called only inside the retained, owner-bound Play observation. The input
     // sheet is the complete neutral projection from that same observation.
-    // Only Con/Negotiation and their Social limit are replaced. Wounded action
-    // pools are withheld by the reducer until High Pain Tolerance is resolved.
+    // Only Con/Negotiation and their Social limit are replaced. Their tolerance
+    // uses the same source channels and current-track wound calculation.
     internal static CharacterSheetDerivedSection ProjectActiveDoseSocialPools(
         OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
         string environmentDigest, CharacterCurrentRuleEnvironmentContext? current,
@@ -56,6 +56,7 @@ public static partial class CharacterSheetDerivedQuery
 
         Dictionary<string, CharacterSheetSkillValue>? selected = null;
         int social = 0;
+        CharacterSheetDrugDoseTolerance? tolerance = null;
         var play = new SessionPlaySustainingCapture();
         var capture = new ImportedCareerOwnerCapture5688 { Completed = (baseline, graph, root, settings, context, checks) =>
         {
@@ -73,6 +74,7 @@ public static partial class CharacterSheetDerivedQuery
             RequireDose(sheet.Skills.Where(IsDoseSocialSkill)
                 .All(s => selected.ContainsKey(s.Guid)));
             social = SocialLimit(effective, sheet.Essence!.Value, graph);
+            tolerance = graph.DoseSocialTolerance(instance.Plan, baseline);
         } };
         RequireDose(current is null || ReferenceEquals(current.Current, saved) && current.VerifyRetainedArchive());
         var imported = current is null ? null : ParseImportedCareerCore5688(current,
@@ -80,9 +82,15 @@ public static partial class CharacterSheetDerivedQuery
         var baseline = imported?.Sheet ?? ParseCore2912(saved.Document.Content, resolver, false, out _,
             CharacterCreationPriorityGrantAuthority3563.Capture(saved, resolver),
             projectUninjured: true, observation: saved, retainOverflow5412: true, importedOwners5688: capture);
-        RequireDose(baseline.UnavailableReason is null && selected is not null
+        RequireDose(baseline.UnavailableReason is null && selected is not null && tolerance is not null
             && (current is null || current.VerifyRetainedArchive()));
         var replacements = sheet.Skills.Select(s => selected!.TryGetValue(s.Guid, out var value) ? value : s).ToArray();
+        // An unknown bonus can change uninjured pools too. Native drug quality
+        // generation aborts on a failed requirement; it does not license a
+        // partial grant or the rest of that drug's attribute improvements.
+        bool unavailableGrant = tolerance!.Condition is null;
+        if (unavailableGrant) replacements = replacements.Select(s => IsDoseSocialSkill(s)
+            ? s with { DicePool = null, Specializations = [], UnavailableReason = tolerance!.UnavailableReason } : s).ToArray();
         if (sustaining is not null)
         {
             var raw = play.Skills.Where(s => selected!.ContainsKey(s.Id)).ToDictionary(s => s.Id);
@@ -91,11 +99,11 @@ public static partial class CharacterSheetDerivedQuery
             sustaining = sustaining with { Digest = WorkspaceWizardTransaction.Hash(sustaining) };
         }
         applied = true;
-        return sheet with { Skills = replacements, SocialLimit = social,
+        return sheet with { Skills = replacements, SocialLimit = unavailableGrant ? null : social, DrugDoseSocialTolerance = tolerance,
             AuthorityDigest = CharacterCreationFinalizationDigest.Compute(new {
-                Semantics = "chummer.core.sr5-dose-social-pools/v1", sheet.AuthorityDigest,
+                Semantics = "chummer.core.sr5-dose-social-pools/v2", sheet.AuthorityDigest,
                 Owner = owner.NormalizedValue, saved.Id, saved.ContentRevision, environmentDigest,
-                Lifecycle = state!.Digest, instance.PlanDigest, Skills = selected, SocialLimit = social }) };
+                Lifecycle = state!.Digest, instance.PlanDigest, Skills = selected, SocialLimit = social, Tolerance = tolerance }) };
     }
 
     internal static bool IsDoseSocialSkill(CharacterSheetSkillValue skill)
@@ -117,6 +125,67 @@ public static partial class CharacterSheetDerivedQuery
 
 internal sealed partial class CharacterSheetOwnerGraph
 {
+    internal CharacterSheetDrugDoseTolerance DoseSocialTolerance(WorkspaceDrugDosePlan plan,
+        CharacterSheetDerivedSection baseline)
+    {
+        const string name = "High Pain Tolerance";
+        Guid id = Guid.Parse("b7866fb4-3747-4caf-9240-69cbdd79ce78");
+        int requested = checked((int)plan.Contributions.Single(c => c.Target == "quality:" + name).Delta);
+        int existing = owners.Count(o => o.Kind == "Quality" && (o.SourceId == id || Text(o.Source, "name") == name));
+        string? digest = null;
+        int? limit = null;
+        CharacterSheetDrugDoseTolerance Unknown(string reason) => new(requested, existing, null, limit, digest, null,
+            "Active dose High Pain Tolerance: " + reason);
+        if (sources is null || !sources.TryResolveSheetOwnerSource("Quality", id, out var receipt) || receipt is null)
+            return Unknown("the selected quality source is unavailable.");
+        Need(receipt.Kind == "Quality" && receipt.SourceId == id && receipt.Name == name && receipt.SourceBook == "SR5"
+            && new[] { receipt.CatalogDigest, receipt.CustomDataDigest, receipt.ProfileDigest, receipt.PolicyDigest }
+                .All(CharacterCreationFinalizationDigest.IsCanonical), "dose-tolerance-source-receipt", "qualities");
+        digest = CharacterCreationFinalizationDigest.Compute(receipt);
+        checks.Add(() => sources.TryResolveSheetOwnerSource("Quality", id, out var final) && final == receipt);
+        var source = Parse(receipt.SourceXml);
+        Need(Id(source, "id") == id && Text(source, "name") == name && Text(source, "source") == "SR5",
+            "dose-tolerance-source-identity", "qualities");
+        // Stock SR5 74 and literal selected-source variants only. Do not silently
+        // discard new requirements, first-level effects, suppression or overrides.
+        string[] fields = ["id", "name", "karma", "category", "limit", "bonus", "forbidden", "source", "page", "translate", "altpage", "notes"];
+        var offset = Node(source, "bonus")?.Element("conditionmonitor")?.Element("thresholdoffset");
+        string cap = Text(source, "limit", "1");
+        if (cap != "False")
+        {
+            if (!int.TryParse(cap, NumberStyles.None, CultureInfo.InvariantCulture, out int maximum) || maximum < 1)
+                return Unknown("the selected quality limit needs rule resolution.");
+            limit = maximum;
+        }
+        if (source.HasAttributes || source.Elements().Any(e => !fields.Contains(e.Name.LocalName))
+            || source.Elements().GroupBy(e => e.Name).Any(g => g.Count() != 1)
+            || source.Elements().Where(e => e.Name != "bonus" && e.Name != "forbidden").Any(e => e.HasAttributes || e.HasElements)
+            || !CharacterCreationLegacySourceProjector.HasRetainedPainToleranceRequirements(source)
+            || offset is null || offset.HasAttributes || offset.HasElements
+            || !decimal.TryParse(offset.Value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out decimal perRating)
+            || perRating < 0 || !XNode.DeepEquals(Node(source, "bonus"),
+                new XElement("bonus", new XElement("conditionmonitor", new XElement(offset)))))
+            return Unknown("the selected quality bonus or requirements are outside the supported literal threshold-offset rule.");
+        if (Flag(root, "ignorerules", false) || Effects.Any(e => Active(e) && Text(e, "improvementttype") == "DisableQuality"
+            && (Text(e, "improvedname") == id.ToString("D") || Text(e, "improvedname") == name)))
+            return Unknown("ignore-rules or quality suppression needs explicit resolution.");
+        if (limit is { } maximumRating && existing + requested > maximumRating)
+            return Unknown($"existing rating {existing} plus requested rating {requested} exceeds the selected limit {maximumRating}; partial grants are not admitted.");
+        bool Named(Owner o, params string[] names) => names.Contains(Text(o.Source, "name")) || names.Contains(Text(o.Saved, "name"));
+        if (owners.Any(o => o.Kind == "Bioware" && Named(o, "Damage Compensators", "Damage Compensators (2050)")
+            || o.Kind == "Power" && Named(o, "Pain Resistance")))
+            return Unknown("the selected quality forbids an owned Damage Compensators or Pain Resistance source.");
+        if (baseline.Condition is not { } condition) return Unknown("biological condition authority is unavailable.");
+        // Drugs.GenerateImprovement creates ordinary Quality effects per level;
+        // they are not the custom Drug attribute rows. Stock literal effects sum
+        // to this transient value before the existing unique/precedence selector.
+        var transient = Improvement("Quality", plan.TargetDrugId.ToString("D"), true, "CMThresholdOffset", "",
+            checked(requested * perRating), 0, 0, 0, 0, false, "", 1, "", "");
+        return new(requested, existing, requested, limit, digest,
+            (condition with { ThresholdOffset = Channel("CMThresholdOffset", transient: transient) }).WithDamage(0, 0), null);
+    }
+
     internal IReadOnlyDictionary<string, int> DoseEffectiveAttributes(WorkspaceDrugDosePlan plan,
         CharacterSheetDerivedSection baseline, bool unclamp)
     {
