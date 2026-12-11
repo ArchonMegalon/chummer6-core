@@ -382,6 +382,8 @@ public static partial class CharacterCreationLegacySourceProjector
         return true;
     }
 
+    // Match ParseBoundedSource's LoadOptions.None on the first read so the
+    // detached scalar tree can use the same guards without an XML round trip.
     private static bool TryReadCareerGearSourceShape(CharacterCareerGearPurchaseSource authority,
         out XElement? source, out string error)
     {
@@ -391,7 +393,8 @@ public static partial class CharacterCreationLegacySourceProjector
         try
         {
             using var reader = XmlReader.Create(new StringReader(authority.SourceXml), new XmlReaderSettings
-                { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = CharacterCreationGearRules.MaximumSourceNodeLength });
+                { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = CharacterCreationGearRules.MaximumSourceNodeLength,
+                    IgnoreWhitespace = true });
             var original = XElement.Load(reader);
             if (original.Name != "gear" || original.HasAttributes || original.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value))) return false;
             if (original.Element("gears") is not null)
@@ -410,7 +413,7 @@ public static partial class CharacterCreationLegacySourceProjector
             // they constrain future attachment UI and are not saved instance fields.
             if (original.Elements("addoncategory").Any(e => e.HasAttributes || e.HasElements || string.IsNullOrWhiteSpace(e.Value))) return false;
             original.Elements("addoncategory").Remove();
-            source = ParseBoundedSource(original.ToString(SaveOptions.DisableFormatting), "gear", s_GearSourceChildren);
+            source = ValidateBoundedSource(original, "gear", s_GearSourceChildren);
             if (source is null || !TryReadGuid(source, "id", out var id) || id != authority.SourceId
                 || ReadOptionalScalar(source, "name") != authority.Name || ReadOptionalScalar(source, "source") != authority.SourceBook) return false;
             if (authority.Name == "Custom Item") { error = "gear_custom_name_selection_unsupported"; return false; }
