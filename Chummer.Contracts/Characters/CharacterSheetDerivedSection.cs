@@ -22,7 +22,8 @@ public sealed record CharacterSheetDerivedSection(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterSheetRuleModifier>? RuleModifiers { get; init; }
     // Review of admitted, persisted dose state at its explicit saved clock.
-    // Contributions are not included in sheet totals or mechanical Play pools.
+    // Review labels alone grant no arithmetic authority. The owner-bound Play
+    // calculator separately admits its bounded active-dose action projection.
     // Null preserves the JSON/digest shape of runners without lifecycle state.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<Chummer.Contracts.Workspaces.WorkspaceDrugDoseProjection>? DrugDoseReview { get; init; }

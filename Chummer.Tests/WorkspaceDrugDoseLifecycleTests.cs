@@ -263,7 +263,7 @@ public sealed class WorkspaceDrugDoseLifecycleTests
         internal readonly CharacterWorkspaceId Id = new("dose-lifecycle-test");
         private readonly bool cleanup;
         internal Context(decimal quantity = 1, Fault? fault = null, string? directory = null, bool reopen = false,
-            string? characterXml = null)
+            string? characterXml = null, string? payloadKind = null)
         {
             DirectoryPath = directory ?? Path.Combine(Path.GetTempPath(), "chummer-dose-lifecycle-" + Guid.NewGuid().ToString("N"));
             cleanup = directory is null;
@@ -273,6 +273,8 @@ public sealed class WorkspaceDrugDoseLifecycleTests
             Store = fault is null ? new(DirectoryPath) : new(DirectoryPath, fault);
             if (reopen) return;
             var doc = new WorkspaceDocument(characterXml ?? $"<character><created>True</created><unknown>keep unknown</unknown><drugs><drug><guid>{Target}</guid><quantity>{quantity}</quantity><recipe>synthetic-preserved</recipe></drug></drugs></character>", "sr5");
+            if (payloadKind is not null)
+                doc = doc with { State = new WorkspaceDocumentState("sr5", 1, payloadKind, doc.Content) };
             var created = Store.CreateWorkspaceDocument(Id, doc);
             Assert.IsTrue(created.Success, created.Error);
             Assert.IsTrue(Store.SaveCheckpoint(Id, 1).Success);

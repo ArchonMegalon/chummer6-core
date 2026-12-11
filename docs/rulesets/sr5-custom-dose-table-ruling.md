@@ -56,17 +56,20 @@ component field only; it is never converted to `ResolvedNone`.
    revision and exact choices. Changing a choice requires a new review.
 
 The saved use and contributions survive reopen. Pending/Active/Expired follow the
-saved clock, never wall time. Contributions are review data; the existing shared
-conditional-effect owner has not been integrated into sheet totals or Play dice
-pools. High Pain Tolerance is retained as a rated contribution, not dropped.
+saved clock, never wall time. The owner-bound retained Play path now applies the active CHA/WIL inputs to
+source-resolved Charisma-linked Con and Negotiation pools and their Social limit. This is a bounded action
+projection; the ordinary sheet attribute totals and other action pools stay
+unchanged. High Pain Tolerance remains a rated review contribution. Consequently
+these two skill pools are withheld whenever the current run has a wound penalty.
 Crash and addiction obligations remain visible after expiry in the typed review
 and HTML sheet. No subsequent dose is allowed while they are outstanding. This
 patch does not implement a way to discharge them or automated stacking.
 
-The existing Android 466 inspector supplies no ruling or campaign time. It needs
-explicit inputs, confirmation, the returned apply request and saved-clock
-controls before a native consume-to-empty journey can use this Core capability.
-No Android source, SDK, package recipe or release configuration is changed here.
+The host must supply explicit campaign inputs, confirmation, the returned apply
+request and saved-clock controls. The emitted ordinary467 inspector includes
+that mutation route. No Android source, SDK, package recipe or release
+configuration is changed here; a native consume-to-empty journey still needs
+host integration acceptance.
 
 ## Regressions and verification scope
 
@@ -78,6 +81,93 @@ progression and reopened outstanding aftermath. A real Charmer recipe proves
 confirmation cannot enable an unsupported recipe. It uses the repository's
 existing pinned applied-amend fixture.
 
-These service regressions require the repository test runner. This worker did
-not run them, a product build, native/device acceptance or hosted checks. The
-handoff verification receipt separately records only checks actually executed.
+These service regressions are included in the repository test runner. The
+private handoff records the selected tests actually executed in a bounded local
+harness, including its prebuilt persistence dependency. The full repository
+suite, product build, native/device acceptance and hosted checks were not run.
+
+## Active Play calculation slice
+
+The numeric input enters `CharacterSheetOwnerGraph.Channel` before the existing
+custom/unique/precedence selector and `CharacterCreationEssenceRules1222.Native`
+attribute calculation. It never adds a drug delta to a final dice pool. The
+private calculation uses the original allocated Base/Karma, reconciled modifiers,
+augmented cap and zero floor. Only the resulting Con/Negotiation skill rows and
+Social limit replace the neutral Play projection. `ResolveSkills` computes the
+pool, defaulting, specialization and sustaining basis again; zero effective
+Charisma disables the test, as in native `Skill.PoolOtherAttribute`.
+
+Additional frozen compatibility evidence (unchanged between
+`0ada76e0160a8eaf37f75dc888cbbb16718c0855` and product base
+`3ad00f815f54819af7cc176423ee3387d8144eba`):
+
+| Rule | Frozen source and actual consumer |
+| --- | --- |
+| Drug attributes enter the augmented channel, rating 1, nonunique, `Custom=true` | `Chummer/Backend/Equipment/Drugs.cs`, `GenerateImprovement`; default rating in `Backend/Improvements/Improvement.cs`. Campaign activation supplies the enabled lifetime; inventory's disabled legacy rows do not. |
+| Existing contributions are selected before rounding and the augmented cap | `Backend/Static/Managers/ImprovementManager.cs`, `AugmentedValueOf`; reusable Core `CharacterCareerReputationProjector.ResolvePhysicalChannel886` and `CharacterCreationEssenceRules1222.Native`. Custom drug contributions are a separate selector partition, not appended after selection. |
+| Negative custom improvements can lower an attribute to zero | `Backend/Attributes/Attribute.Core.cs`, `AttributeModifiers` and `GetTotalValueCoreAsync`. This does not change allocated or unaugmented values. |
+| A zero attribute gives zero skill dice, including specialization | `Backend/Skills/Skill.cs`, `PoolOtherAttribute`; the dose-specific call to Core `ResolveSkills` enables this guard without changing historical projections. |
+| Social limit uses effective CHA/WIL and Essence | `Backend/Characters/Character.cs`, `LimitSocial`; the ordinary and dose projections share Core's extracted `SocialLimit` calculation. |
+
+`WorkspaceSessionPlayAuthorityResolver.ResolveObserved5262` performs the new
+projection only within its existing retained, owner-bound saved observation.
+`CharacterSheetDerivedQuery.ProjectActiveDoseSocialPools` validates the lifecycle
+against wizard receipts, requires the confirmed table profile, then re-reads the
+post-consumption recipe (zero stock is valid) and compares its digest, catalog,
+rules and settings evidence to the saved admission. A changed recipe/source
+fails closed. Synthetic/legacy plans without table evidence stay review-only.
+The complete owner graph still rejects existing Drug improvements; a legacy
+modifier cannot be counted a second time. No XML, advancement allocation, stock,
+clock, or receipt is written during projection.
+
+The returned sheet authority digest includes the owner, workspace revision,
+retained environment, saved lifecycle and calculated slice. Sustaining replay
+receives the same recalculated raw skill basis. `SessionPlayReducer` withholds
+both pools **after** ordinary wound and sustaining overlays when a wound penalty
+is present; a later overlay cannot accidentally restore a partially calculated
+pool. Expiry is `[StartsAtSeconds, ExpiresAtSeconds)` on the saved campaign clock.
+An existing journal retains its version binding; this change does not bypass
+stale-origin checks or rewrite past rolls when campaign time changes.
+
+Production consumer inspection used the emitted ordinary467 owner sources:
+`android/.../Native/Sr5LocalPlayPanel.cs` renders `play.Derived.Skills` and its
+specializations; those existing identities and selectors are unchanged. The
+separate `RunnerSessionSr5TableWizardPhoneAuthority.LoadAsync` /
+`Sr5TableWizardProjector.Project` route offers Edge and ammunition-only actions;
+it has no skill-effect/rules input. This patch does not change those transactions
+or claim their counts are drug-modified. Native APK rendering was not executed.
+
+### Exact supported test case
+
+The production retained-source fixture has natural CHA 3, WIL 3, Essence 6,
+Con 2 and Negotiation 4. Its explicitly confirmed TEST campaign dose starts at
+109 and expires at 169; 60 seconds is a test ruling, not published duration.
+
+| Saved phase | Con | Negotiation | Social limit |
+| --- | ---: | ---: | ---: |
+| Before / inspection only / pending (100) | 5 | 7 | 5 |
+| Active (109) | 3 | 5 | 4 |
+| Expired (169) | 5 | 7 | 5 |
+
+`FileWorkspaceStoreAppliedAmend9976Tests.DrugDosePlay.cs` exercises ordinary
+preview/commit, the real `WorkspaceSessionPlaySource`, owner-leased Play reads,
+reducer replay, file-store reopens, an unaffected second runner, unchanged saved
+allocations, and zero stock. It also checks withholding after damage and the
+zero-effective-Charisma case (Con 3 before, 0 active; not a blind subtraction to 1).
+Use the normal test runner with a `DrugDose` test-name filter; the private worker
+handoff records the separate bounded local harness and its actual results.
+
+### Remaining scope
+
+No general drug stacking, re-dose, new recipe/grade/profile, automatic duration,
+crash, addiction outcome, or obligation resolution is added. High Pain Tolerance
+requires source-backed quality acquisition/limit/conflict rules (including its
+three-rating limit and forbidden Damage Compensators/Pain Resistance cases), so
+wounded social pools remain unavailable. Other skills, drain/fading, resistance,
+condition capacities, base sheet attributes, Physical/Mental limits and printed
+sheet totals are unchanged. In particular,
+`CharacterSheetOwnerGraph.CapturePlayCasting5296` still uses
+`TryEvaluateCurrentDrain` for native characters; that path reads natural attributes
+and has no temporary dose input. It must not be relabeled as effective drain.
+Native Composure/Memory include wounds while Core's current `Other` and sustaining
+replay omit them; this patch does not silently broaden that inconsistent path.
