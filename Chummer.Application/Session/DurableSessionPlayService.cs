@@ -163,10 +163,19 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
     private SessionPlayOperationResult Finish(ISessionPlayTransaction tx, OwnerScope owner, string characterId,
         SessionPlayOrigin origin, IReadOnlyList<SessionPlayStoredOperation> operations, SessionPlayStoredOperation operation, ISessionPlayOperationAuthority1139? observation = null)
     {
-        // Recovery creates a new lifetime; completed or failed dispatches never donate evidence.
-        using var recoveryObservation = observation is null ? authority.BeginOperation1139(owner, characterId) : null;
-        observation ??= recoveryObservation;
         var intent = operation.Intent;
+        // Recovery creates a new lifetime; completed or failed dispatches never donate evidence.
+        // A resolver without a reusable observation can also fail while opening this lifetime.
+        ISessionPlayOperationAuthority1139? recoveryObservation;
+        try { recoveryObservation = observation is null ? authority.BeginOperation1139(owner, characterId) : null; }
+        catch (Exception e) when (IsConditionOperation5412(intent) && ExpectedConditionSourceFailure5412(e))
+        {
+            var rejected = Rejected(origin, intent, ConditionNotApplied5412());
+            tx.Complete(operation, rejected);
+            return rejected;
+        }
+        using var ownedObservation = recoveryObservation;
+        observation ??= ownedObservation;
         SessionPlayOperationResult result;
         try
         {
@@ -244,6 +253,14 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
         {
             result = Rejected(origin, intent, SessionPlayFailures.Invalid("arithmetic-boundary"));
         }
+        catch (Exception e) when (IsConditionOperation5412(intent) && ExpectedConditionSourceFailure5412(e))
+        {
+            // Condition reduction changes only the candidate snapshot. Until Complete is called,
+            // this dispatch has not published any condition effect, even if the final authority
+            // read fails after reduction. Retain the identity with a durable no-effect result.
+            // Do not extend this catch across Complete: a failed publication can have committed.
+            result = Rejected(origin, intent, ConditionNotApplied5412());
+        }
         // Refuse an oversized projection as a small durable rejected outcome; do not strand an intent
         // whose result could never fit the reserved record. The envelope margin covers schema/hash metadata.
         if (JsonSerializer.SerializeToUtf8Bytes(result, Json).Length > SessionPlayLimits.MaxRecordBytes - 512)
@@ -252,6 +269,17 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
         tx.Complete(operation, result);
         return result;
     }
+
+    private static SessionPlayFailure ConditionNotApplied5412()
+        => new("condition-operation-not-applied", "unavailable", new(
+            "session-play", SessionOperationFailureClasses.Interrupted,
+            SessionOperationRetryClasses.ContinueWithCurrentState, false, false, true,
+            "session.play.condition-operation-not-applied",
+            [new(SessionOperationSafeActionIds.Continue, "session.recovery.action.continue_current_state", true)]));
+
+    private static bool ExpectedConditionSourceFailure5412(Exception error)
+        => error is IOException or UnauthorizedAccessException or JsonException or XmlException
+            or ArgumentException or InvalidOperationException or SessionPlayException;
 
     private static SessionPlayOperationResult Rejected(SessionPlayOrigin origin, SessionPlayOperation intent, SessionPlayFailure failure)
     {
