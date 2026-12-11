@@ -258,7 +258,8 @@ public static class WorkspaceDrugDoseLifecycle
                 ? i.Plan.Contributions : []) { TableEvidence = i.Plan.TableEvidence }).ToArray() ?? [];
     }
 
-    public const string ReviewNotice = "Dose status uses the saved game clock. Active contributions are shown for review only; they are not included in sheet totals or Play dice pools. Table rulings and outstanding aftermath remain part of the saved review after expiry. Automatic published-rule dose resolution remains unavailable.";
+    public const string ReviewNotice = "Dose status uses the saved game clock. This review does not apply contributions to sheet totals. Retained, owner-bound Play reads can calculate source-resolved Charisma-linked Con and Negotiation pools without wound penalties, with their Social limit for an admitted active Standard/Tank campaign dose. Other pools, High Pain Tolerance, other limits and condition capacities are not included. Table rulings and outstanding aftermath remain part of the saved review after expiry. Automatic published-rule dose resolution remains unavailable.";
+    public const string PlayPoolsNotice = "The admitted active Standard/Tank campaign dose is included in source-resolved Charisma-linked Con and Negotiation pools and the Social limit, using effective attributes and the saved game clock. These pools are unavailable when wound penalties apply. Other pools, sheet attribute totals, other limits, condition capacities and High Pain Tolerance remain unchanged and require table resolution. Crash/addiction remain outstanding; stacking and re-dose are unsupported.";
 
     // Called at owner-bound sheet/Play read boundaries after their normal source
     // projection. Do not turn target labels into modifiers: that requires the
