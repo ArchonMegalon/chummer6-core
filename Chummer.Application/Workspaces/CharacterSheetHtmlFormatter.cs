@@ -304,7 +304,13 @@ internal sealed class CharacterSheetHtmlFormatter
             Items("Saved doses", doses, dose => new Entry("Dose " + dose.ApplicationId.ToString("D"),
                 Fields(("Status", dose.Phase.ToString()),
                     ("Active contributions (review only)", dose.Contributions.Count == 0 ? "None"
-                        : string.Join("; ", dose.Contributions.Select(value => value.Target + ": " + Signed(value.Delta)))))));
+                        : string.Join("; ", dose.Contributions.Select(value => value.Target + ": " + Signed(value.Delta)))))
+                + (dose.TableEvidence is not { } table ? "" : Fields(
+                    ("Timing and delivery authority", "Explicit campaign ruling: " + table.Ruling.RulingReference),
+                    ("Duration (seconds)", table.Ruling.DurationSeconds), ("Delivery", table.Ruling.Delivery),
+                    ("Recipe addiction rating / threshold", table.AddictionRating + " / " + table.AddictionThreshold),
+                    ("Outstanding aftermath", string.Join(" ", table.OutstandingObligations)),
+                    ("Rule evidence", string.Join("; ", table.SourceReferences))))));
         }
         bool exact = _derived is { UnavailableReason: null };
         Items("Conditional limit modifiers", exact ? _derived!.OwnedConditionalLimits : null,
