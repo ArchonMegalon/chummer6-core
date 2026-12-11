@@ -96,11 +96,17 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         var quality = inputs.Lifestyles.Qualities.Authority.Options.Single(row => row.SourceId == (qualityId ?? CollegeEducationId) && row.Rating == 1);
         Assert.IsTrue(quality.IsSelectable);
         var baseline = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs);
+        var allocations = baseline.SkillAllocations.ToList();
+        int existing = allocations.FindIndex(row => row.SourceSkillId == source.SourceSkillId && row.Kind == source.Kind);
+        if (existing < 0)
+            allocations.Add(new CharacterCreationSkillAllocation(source.SourceSkillId, source.Kind, pointRating, null, false));
+        else
+            allocations[existing] = allocations[existing] with { Rating = pointRating };
         return baseline with
         {
-            QualityOptionIds = baseline.QualityOptionIds.Append(quality.OptionId).ToArray(),
-            SkillAllocations = baseline.SkillAllocations.Append(
-                new CharacterCreationSkillAllocation(source.SourceSkillId, source.Kind, pointRating, null, false)).ToArray(),
+            QualityOptionIds = baseline.QualityOptionIds.Contains(quality.OptionId)
+                ? baseline.QualityOptionIds : baseline.QualityOptionIds.Append(quality.OptionId).ToArray(),
+            SkillAllocations = allocations.ToArray(),
             SkillKarmaPurchases = finalRating == pointRating && !specialization ? [] :
                 [new(source.SourceSkillId, source.Kind, source.SourceNodeDigest, finalRating,
                     specialization ? source.Specializations[0].OptionId : null)]
