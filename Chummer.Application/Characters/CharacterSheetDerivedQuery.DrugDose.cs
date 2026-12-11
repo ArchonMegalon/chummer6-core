@@ -162,7 +162,8 @@ internal sealed partial class CharacterSheetOwnerGraph
             || source.Elements().Where(e => e.Name != "bonus" && e.Name != "forbidden").Any(e => e.HasAttributes || e.HasElements)
             || !CharacterCreationLegacySourceProjector.HasRetainedPainToleranceRequirements(source)
             || offset is null || offset.HasAttributes || offset.HasElements
-            || !decimal.TryParse(offset.Value, NumberStyles.Number, CultureInfo.InvariantCulture, out decimal perRating)
+            || !decimal.TryParse(offset.Value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out decimal perRating)
             || perRating < 0 || !XNode.DeepEquals(Node(source, "bonus"),
                 new XElement("bonus", new XElement("conditionmonitor", new XElement(offset)))))
             return Unknown("the selected quality bonus or requirements are outside the supported literal threshold-offset rule.");

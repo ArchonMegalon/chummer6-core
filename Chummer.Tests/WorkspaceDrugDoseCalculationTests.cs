@@ -38,7 +38,8 @@ public sealed class WorkspaceDrugDoseCalculationTests
             unknownRequirement.ToString(SaveOptions.DisableFormatting), id, Guid.NewGuid(), null, true,
             out _, out _, out _, importedCareerEffects5698: true));
         foreach (string unsupported in new[] {
-            "<thresholdoffset>Rating</thresholdoffset>", "<thresholdoffset precedence=\"0\">1</thresholdoffset>",
+            "<thresholdoffset>Rating</thresholdoffset>", "<thresholdoffset>1,2</thresholdoffset>",
+            "<thresholdoffset precedence=\"0\">1</thresholdoffset>",
             "<sharedthresholdoffset>1</sharedthresholdoffset>", "<thresholdoffset>1</thresholdoffset><thresholdoffset>1</thresholdoffset>" })
         {
             var variant = new XElement(source);

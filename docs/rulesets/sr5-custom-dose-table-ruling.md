@@ -127,8 +127,8 @@ The returned sheet authority digest includes the owner, workspace revision,
 retained environment, saved lifecycle and calculated slice. Sustaining replay
 receives the same recalculated raw skill basis. `SessionPlayReducer` uses the
 action-scoped tolerance condition against the current Physical/Stun values, and
-the existing sustaining recalculation uses that same wound modifier before its
-zero floor and specialization addition. Raw condition, other skill wounds and
+the existing sustaining recalculation uses that same wound modifier before
+flooring each ordinary or specialized pool. Raw condition, other skill wounds and
 defense remain outside this bounded dose projection. Old authorities without
 this evidence retain their wounded-pool guard. Expiry is `[StartsAtSeconds, ExpiresAtSeconds)` on the saved campaign clock.
 An existing journal retains its version binding; this change does not bypass
@@ -202,7 +202,7 @@ preserved. The acquisition graph still rejects requirement-bearing purchases.
 This does not enable Creation's separately versioned selectable-quality grammar.
 
 Supported selected-source variants keep the stock identity/forbidden shape and
-have a literal nonnegative threshold offset and a positive integer limit (or the
+have a literal nonnegative, ungrouped threshold offset and a positive integer limit (or the
 existing native `False` unlimited flag). New effects, expressions, precedence on
 the quality bonus itself, first-level effects, extra requirements, suppression,
 or missing sources remain unavailable. A typed reason identifies the exact

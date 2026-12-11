@@ -280,28 +280,34 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
     [TestMethod]
     public void DrugDose_unknown_selected_tolerance_bonus_withholds_only_social_projection()
     {
-        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: sources => {
-            string xml = SocialDoseImport(sources);
-            string path = Path.Combine(sources, "data", "qualities.xml");
-            var catalog = XDocument.Load(path);
-            var quality = catalog.Descendants("quality").Single(q => q.Element("name")?.Value == "High Pain Tolerance");
-            quality.Element("bonus")!.ReplaceNodes(XElement.Parse("<conditionmonitor><sharedthresholdoffset>1</sharedthresholdoffset></conditionmonitor>"));
-            catalog.Save(path);
-            return xml;
-        });
-        var active = ActivateSocialDose(f);
-        string saved = JsonSerializer.Serialize(f.ReadCurrent());
-        Assert.IsNull(active.Derived.Skills.Single(s => s.Name == "Con").DicePool);
-        Assert.IsNull(active.Derived.Skills.Single(s => s.Name == "Negotiation").DicePool);
-        Assert.IsNull(active.Derived.DrugDoseSocialTolerance!.AcceptedRating);
-        StringAssert.Contains(active.Derived.DrugDoseSocialTolerance.UnavailableReason!, "selected quality bonus");
-        Assert.IsTrue(active.Diagnostics.Any(d => d.Code == "drug-dose-tolerance-unavailable"));
-        var injured = ReplayDoseDamage(active, 3, 0).Play!.Derived;
-        Assert.IsNull(injured.Skills.Single(s => s.Name == "Con").DicePool);
-        Assert.IsNull(injured.Skills.Single(s => s.Name == "Negotiation").DicePool);
-        Assert.IsNull(injured.SocialLimit);
-        Assert.IsNotNull(injured.DefensePool);
-        Assert.AreEqual(saved, JsonSerializer.Serialize(f.ReadCurrent()));
+        foreach (string bonus in new[] {
+            "<conditionmonitor><sharedthresholdoffset>1</sharedthresholdoffset></conditionmonitor>",
+            // Native/Core expressions do not interpret grouped digits as a scalar.
+            "<conditionmonitor><thresholdoffset>1,2</thresholdoffset></conditionmonitor>" })
+        {
+            using var f = new SavedRunner(false, authenticatedHistory: true, createImport: sources => {
+                string xml = SocialDoseImport(sources);
+                string path = Path.Combine(sources, "data", "qualities.xml");
+                var catalog = XDocument.Load(path);
+                var quality = catalog.Descendants("quality").Single(q => q.Element("name")?.Value == "High Pain Tolerance");
+                quality.Element("bonus")!.ReplaceNodes(XElement.Parse(bonus));
+                catalog.Save(path);
+                return xml;
+            });
+            var active = ActivateSocialDose(f);
+            string saved = JsonSerializer.Serialize(f.ReadCurrent());
+            Assert.IsNull(active.Derived.Skills.Single(s => s.Name == "Con").DicePool);
+            Assert.IsNull(active.Derived.Skills.Single(s => s.Name == "Negotiation").DicePool);
+            Assert.IsNull(active.Derived.DrugDoseSocialTolerance!.AcceptedRating);
+            StringAssert.Contains(active.Derived.DrugDoseSocialTolerance.UnavailableReason!, "selected quality bonus");
+            Assert.IsTrue(active.Diagnostics.Any(d => d.Code == "drug-dose-tolerance-unavailable"));
+            var injured = ReplayDoseDamage(active, 3, 0).Play!.Derived;
+            Assert.IsNull(injured.Skills.Single(s => s.Name == "Con").DicePool);
+            Assert.IsNull(injured.Skills.Single(s => s.Name == "Negotiation").DicePool);
+            Assert.IsNull(injured.SocialLimit);
+            Assert.IsNotNull(injured.DefensePool);
+            Assert.AreEqual(saved, JsonSerializer.Serialize(f.ReadCurrent()));
+        }
     }
 
     private sealed class DosePlayRuntime : IActiveRuntimeStatusService
