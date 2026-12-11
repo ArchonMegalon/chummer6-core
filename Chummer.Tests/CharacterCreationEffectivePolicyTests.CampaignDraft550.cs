@@ -292,9 +292,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var stored = store.Get(context.WorkspaceId);
         Assert.IsTrue(stored.Success, $"stage=history588-store-read;outcome={stored.Outcome}");
         byte[] record = File.ReadAllBytes(Record418(context));
-        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        const int transferLimit = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes;
+        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, transferLimit);
         byte[] bytes = exported.ExportPrivateBytes();
-        var importedClosure = WorkspacePrivateRuleSourceClosure.Import(bytes, exported.Binding, 4 * 1024 * 1024, context.Queries);
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            WorkspacePrivateRuleSourceClosure.Import(bytes, exported.Binding, bytes.Length - 1, context.Queries));
+        var importedClosure = WorkspacePrivateRuleSourceClosure.Import(bytes, exported.Binding, transferLimit, context.Queries);
         Assert.AreEqual(stored.Value!.Document.AuxiliaryState.CharacterCreationCompletionDrafts!.Count,
             importedClosure.Binding.CampaignCount);
         CharacterCreationCompletionReviewInputs? detached = null;
