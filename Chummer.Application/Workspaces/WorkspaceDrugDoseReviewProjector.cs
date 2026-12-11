@@ -44,7 +44,30 @@ public static class WorkspaceDrugDoseReviewProjector
             action.TargetDrugId, snapshot.QuantityBefore, binding.RecipeDigest, binding.CatalogDigest,
             binding.RulesDigest, binding.SettingsProfileId, binding.RuleStateDigest,
             quote.Components, quote.Effects, LifecycleCode, LifecycleReason);
-        error = LifecycleReason;
+        if (WorkspaceDrugDoseTableRules.TryPlan(review, quote, action.Time, action.TableRuling, out var plan, out var reason))
+        {
+            var old = WorkspaceDrugDoseLifecycle.Read(saved, owner);
+            if (old is not null && (old.Time.ClockId != plan!.ConsumedAt.ClockId
+                || old.Time.Seconds != plan.ConsumedAt.Seconds
+                || old.Instances.Any(i => i.Plan.ExpiresAtSeconds > plan.ConsumedAt.Seconds
+                    || i.Plan.Aftermath == WorkspaceDrugDoseAftermath.PendingTableResolution)))
+            {
+                reason = "Resolve outstanding aftermath and overlapping use before another dose; campaign time cannot move backwards or change clocks.";
+            }
+            else
+            {
+                var apply = new WorkspaceDrugDoseApply(action.TargetDrugId, WorkspaceDrugDoseLifecycle.PlanDigest(plan!), plan!.ConsumedAt)
+                { TableRuling = action.TableRuling };
+                var operation = WorkspaceDrugDoseTableRules.OperationIdentity(owner, saved.Id, saved.ContentRevision, apply);
+                review = review with { BlockerCode = "", BlockerReason = "", Plan = plan,
+                    ApplyRequest = new(saved.Id, saved.ContentRevision, operation, apply) };
+                error = "";
+                return true;
+            }
+        }
+        review = review with { BlockerCode = WorkspaceDrugDoseTableRules.Supports(quote)
+            ? WorkspaceDrugDoseTableRules.ChoiceCode : "drug-dose-recipe-unsupported", BlockerReason = reason };
+        error = reason;
         return true;
     }
 

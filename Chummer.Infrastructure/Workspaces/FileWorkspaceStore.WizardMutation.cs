@@ -114,7 +114,20 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 WorkspaceDrugDoseReviewProjector.TryReview(expected.Owner, saved, request,
                     WizardSources(current, cancellationToken), out var dose, out var reason);
                 CheckRead();
-                return new(WorkspaceWizardOutcome.Rejected, Error: reason) { DrugDose = dose };
+                return new(dose?.CanApply == true ? WorkspaceWizardOutcome.Available : WorkspaceWizardOutcome.Rejected,
+                    Error: dose?.CanApply == true ? null : reason) { DrugDose = dose };
+            }
+            if (request.Action is WorkspaceDrugDoseApply { TableRuling: not null } apply)
+            {
+                // Recompile from the current retained recipe for both preview and
+                // commit. A client digest or confirmation never supplies effects.
+                var inspect = request with { Action = new WorkspaceDrugDoseInspect(apply.TargetDrugId, apply.Time, apply.TableRuling) };
+                if (!WorkspaceDrugDoseReviewProjector.TryReview(expected.Owner, saved, inspect,
+                    WizardSources(current, cancellationToken), out var dose, out var reason)
+                    || dose?.Plan is null || dose.ApplyRequest != request)
+                    return WizardRefused(reason.Length == 0 ? "The reviewed dose or stable operation identity changed." : reason);
+                admittedDose = WorkspaceDrugDoseLifecycle.AdmitResolvedPlan((IOwnerContextLeaseAccessor)owners,
+                    expected, lease, saved, dose.Plan);
             }
             // Exact retained source bytes, never an ambient resolver or supplied settings.
             WorkspaceWizardReceipt receipt;

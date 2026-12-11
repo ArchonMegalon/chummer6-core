@@ -121,7 +121,7 @@ public sealed class WorkspaceDrugDoseReadTests
             Assert.AreEqual(JsonSerializer.Serialize(legacy.Derived), JsonSerializer.Serialize(play.Derived with { DrugDoseReview = null }));
             var notice = play.Diagnostics.Single(value => value.Code == "drug-dose-review-only");
             Assert.IsFalse(notice.AuthorizesMutation);
-            StringAssert.Contains(notice.Message, "Ordinary dose application remains unavailable");
+            StringAssert.Contains(notice.Message, "Automatic published-rule dose resolution remains unavailable");
             Assert.AreEqual(before, JsonSerializer.Serialize(context.Saved));
         }
         Assert.AreEqual(3, source.Reads);
