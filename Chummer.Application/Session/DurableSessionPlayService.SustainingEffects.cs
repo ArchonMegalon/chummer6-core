@@ -6,6 +6,9 @@ namespace Chummer.Application.Session;
 
 public sealed partial class DurableSessionPlayService
 {
+    private static bool IsConditionOperation5412(SessionPlayOperation intent)
+        => intent.Events.Any(e => e.EventType is SessionPlayConditionCommand5412.EventType or SessionPlayAiDamageCommand.EventType);
+
     private static void RefuseMechanicalReplay5262(SessionPlayOperation intent)
     {
         if (intent.Events.Any(e => e.EventType == SessionPlayAmmunitionUpgrade11207.EventType))
@@ -13,8 +16,14 @@ public sealed partial class DurableSessionPlayService
             { OperationId = intent.OperationId });
         if (intent.Events.Any(e => e.EventType == SessionRccConfiguration.EventType))
             throw new SessionPlayException(SessionPlayFailures.Unavailable("rcc-typed-recovery-required") with { OperationId = intent.OperationId });
-        if (intent.Events.Any(e => e.EventType is SessionPlayConditionCommand5412.EventType or SessionPlayAiDamageCommand.EventType))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-prepared-outcome-uncertain")
+        if (IsConditionOperation5412(intent))
+            // A legacy intent, or an interrupted Complete, is not proof of no effect.
+            // Inspection remains available; resolving it needs evidence about the original write.
+            throw new SessionPlayException(new SessionPlayFailure("condition-prepared-outcome-uncertain", "unavailable", new(
+                "session-play", SessionOperationFailureClasses.Interrupted,
+                SessionOperationRetryClasses.DoNotRetry, false, false, false,
+                "session.play.condition-prepared-outcome-uncertain",
+                [new(SessionOperationSafeActionIds.OpenSupport, "session.recovery.action.open_support", true)]))
                 with { OperationId = intent.OperationId });
         if (intent.Events.Any(e => e.EventType == SessionPlayEventTypes.ElementalFollowup))
             throw new SessionPlayException(SessionPlayFailures.Unavailable("elemental-followup-prepared-outcome-uncertain")

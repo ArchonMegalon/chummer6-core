@@ -13,9 +13,9 @@ public sealed partial class FileSessionLedgerStore
     {
         public IReadOnlyList<SessionConditionTransferStored> ReadConditionTransfers()
         {
-            var files = Directory.EnumerateFiles(scope, "*.transfer-intent.json").Order(StringComparer.Ordinal).ToArray();
+            var files = ScopeFiles("*.transfer-intent.json").Order(StringComparer.Ordinal).ToArray();
             Require(files.Length <= SessionConditionTransferRules.MaximumTransfers, "condition-transfer-capacity-invalid");
-            var acknowledgements = Directory.EnumerateFiles(scope, "*.transfer-ack.json").ToArray();
+            var acknowledgements = ScopeFiles("*.transfer-ack.json").ToArray();
             Conflict(acknowledgements.All(f => File.Exists(f.Replace(".transfer-ack.json", ".transfer-intent.json", StringComparison.Ordinal))),
                 "condition-transfer-orphan-ack");
             var origin = ReadOrigin();
