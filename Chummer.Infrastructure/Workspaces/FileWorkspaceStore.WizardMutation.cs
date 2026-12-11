@@ -103,7 +103,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 return WizardRefused("Save or reopen the exact reviewed runner revision before this action.");
             string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
             string? slot = ReadContinuationSlotUnderLease(path);
-            string binding = WorkspaceWizardTransaction.Hash(new { before, slot, expected, Request = WorkspaceWizardTransaction.RequestDigest(request),
+            string binding = WorkspaceWizardTransaction.Hash(new { before, slot, expected, request,
                 current.Capture.IntegrityDigest, current.Execution.ExecutionProfile, current.Execution.ExecutionProfileFingerprint,
                 Runtime = typeof(WorkspaceWizardTransaction).Module.ModuleVersionId });
             if (command is not null && command.BindingDigest != binding) return WizardRefused("The reviewed owner, source or character changed.");
@@ -212,7 +212,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
         var monitor = ReadCondition(saved);
         string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
         string? slot = ReadContinuationSlotUnderLease(path);
-        string binding = WorkspaceWizardTransaction.Hash(new { before, slot, expected, Request = WorkspaceWizardTransaction.RequestDigest(request), monitor,
+        string binding = WorkspaceWizardTransaction.Hash(new { before, slot, expected, request, monitor,
             Runtime = typeof(WorkspaceWizardTransaction).Module.ModuleVersionId });
         if (command is not null && command.BindingDigest != binding) return WizardRefused("The reviewed condition authority changed.");
         var replacement = WorkspaceWizardTransaction.Build(saved, request, expected.Owner.NormalizedValue,
