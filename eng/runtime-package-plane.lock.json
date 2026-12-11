@@ -6,10 +6,10 @@
     "archive_url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.103/dotnet-sdk-10.0.103-linux-x64.tar.gz",
     "archive_sha512": "bab94f13c57b2ac821d4924fe66084be9b44c41761ff7ff64522c8f7aba345659d31258401dcec31cc3cf6ccae1d012623075aca1c9b9165bcfe5ba9abda1c0c"
   },
-  "package_version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda",
+  "package_version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e",
   "runtime_source": {
     "repository": "https://github.com/ArchonMegalon/chummer6-core.git",
-    "commit": "0855309090cda4d4a8fac5fd3e7e441a6bf45799"
+    "commit": "5762fd619153e3fb8b47e05aaf93662336abc074"
   },
   "allowed_recipe_delta": [
     "eng/runtime-package-plane.lock.json",
@@ -60,11 +60,11 @@
     },
     {
       "path": "scripts/ai/runtime-package-plane.py",
-      "sha256": "75a654b9ffa72b9bb9448b6c041bec2352ad4792bfd40ef0de1edd10934b81b2"
+      "sha256": "94fba0ce7067c3fd3ab2f81712c94dfe5231ef019f9b6be5c2db5d68b4f9236a"
     },
     {
       "path": "scripts/ai/verify-no-siblings-package-plane.sh",
-      "sha256": "1f9d671d1bcfbf48063f4d341cb9ac654ae2b893a04d042bd06e634bb84949ca"
+      "sha256": "15a695aee07b63c12206e845db6f0d605e691079b97b838a1fe148faf0d019e5"
     },
     {
       "path": "Chummer.Application/Build/MatrixLifecycle.targets",
@@ -195,7 +195,7 @@
       "dependencies": [
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Hub.Registry.Contracts",
@@ -216,11 +216,11 @@
       "dependencies": [
         {
           "id": "Chummer.Application",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Run.Contracts",
@@ -241,11 +241,11 @@
       "dependencies": [
         {
           "id": "Chummer.Application",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Run.Contracts",
@@ -266,11 +266,11 @@
       "dependencies": [
         {
           "id": "Chummer.Application",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Run.Contracts",
@@ -291,11 +291,11 @@
       "dependencies": [
         {
           "id": "Chummer.Application",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Hub.Registry.Contracts",
@@ -303,15 +303,15 @@
         },
         {
           "id": "Chummer.Rulesets.Hosting",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Rulesets.Sr5",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Rulesets.Sr6",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Run.Contracts",
@@ -336,15 +336,15 @@
       "dependencies": [
         {
           "id": "Chummer.Application",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Infrastructure",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Run.Contracts",
@@ -365,11 +365,11 @@
       "dependencies": [
         {
           "id": "Chummer.Application",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Engine.Contracts",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Hub.Registry.Contracts",
@@ -377,19 +377,19 @@
         },
         {
           "id": "Chummer.Infrastructure",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Rulesets.Hosting",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Rulesets.Sr5",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Rulesets.Sr6",
-          "version": "0.0.0-packageplane.candidate.v20261211.163.sh0855309090cda"
+          "version": "0.0.0-packageplane.candidate.v20261211.164.sh5762fd619153e"
         },
         {
           "id": "Chummer.Run.Contracts",
