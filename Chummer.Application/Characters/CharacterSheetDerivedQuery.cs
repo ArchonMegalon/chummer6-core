@@ -136,7 +136,8 @@ public static partial class CharacterSheetDerivedQuery
     private static ImportedCareerSheet5699 ParseImportedCareerCore5688(CharacterCurrentRuleEnvironmentContext current,
         bool projectUninjured, bool retainOverflow5412, PlayAmmunitionCapture5701? ammunition5701 = null,
         CharacterCurrentRuleEnvironmentConsumers.RetainedEvaluation2764? evaluation6371 = null,
-        ICharacterSourceDataContext? source6371 = null, bool allowOwnedOperation6371 = true)
+        ICharacterSourceDataContext? source6371 = null, bool allowOwnedOperation6371 = true,
+        ImportedCareerOwnerCapture5688? doseCapture = null)
     {
         if (evaluation6371 is not null && (source6371 is null || !evaluation6371.Allows(current, source6371)))
             return Failed("The imported retained evaluation no longer agrees with this source.");
@@ -182,7 +183,7 @@ public static partial class CharacterSheetDerivedQuery
             if (!grants.IsImported5693)
                 return Failed("The imported prioritytalent, priorityspecial and priorityskills/priorityskill selection must resolve uniquely in retained sources.");
         }
-        var capture = new ImportedCareerOwnerCapture5688();
+        var capture = doseCapture ?? new ImportedCareerOwnerCapture5688();
         var play = projectUninjured ? new SessionPlaySustainingCapture() : null;
         var threading = projectUninjured ? new ComplexFormThreadingCapture() : null;
         // Keep both context requests and all source queries. Only the privately
@@ -352,6 +353,10 @@ public static partial class CharacterSheetDerivedQuery
     private sealed class ImportedCareerOwnerCapture5688
     {
         internal CharacterSheetOwnerGraph? Owners { get; set; }
+        // A private read callback; imported source contexts must be consumed
+        // before their owning operation is disposed. No context escapes to Play.
+        internal Action<CharacterSheetDerivedSection, CharacterSheetOwnerGraph, XElement, XElement,
+            ICharacterSourceDataContext, List<Func<bool>>>? Completed { get; init; }
     }
 
     private static CharacterSheetDerivedSection ParseCore2912(string xml, ICharacterSourceDataResolver? resolver,
@@ -555,7 +560,7 @@ public static partial class CharacterSheetDerivedQuery
             int defense = Math.Max(0, checked(rawDefense + initiative.WoundModifier + authority.SustainingPenalty5064));
             int physical = checked(CeilingThird(2 * attributes["STR"] + attributes["BOD"] + attributes["REA"]) + authority.Rounded("PhysicalLimit"));
             int mental = checked(CeilingThird(2 * attributes["LOG"] + attributes["INT"] + attributes["WIL"]) + authority.Rounded("MentalLimit"));
-            int social = checked(CeilingThird(2 * attributes["CHA"] + attributes["WIL"] + StandardRound(essence)) + authority.Rounded("SocialLimit"));
+            int social = SocialLimit(attributes, essence, authority);
             var result = new CharacterSheetDerivedSection(attributeValues, skills, initiative, authority.DefenseUnavailableReason is null ? defense : null, physical, mental, social, essence, null)
             {
                 Condition = condition, GrantedTraits = authority.GrantedTraits, UnlockedSkills = authority.UnlockedSkills, OwnedConditionalLimits = authority.ConditionalLimits, OtherPoolsAndModifiers = authority.Other(attributes),
@@ -591,7 +596,15 @@ public static partial class CharacterSheetDerivedQuery
                 ammunition5701.Project(root, authority);
                 CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "ammunition-source-checks");
             }
-            if (importedOwners5688 is not null) importedOwners5688.Owners = authority;
+            if (importedOwners5688 is not null)
+            {
+                importedOwners5688.Owners = authority;
+                if (importedOwners5688.Completed is { } completed)
+                {
+                    completed(result, authority, root, settings, context, sourceChecks);
+                    CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "completed-source-checks");
+                }
+            }
             if (!includeOwnerValues) return result;
             var observedOwners = authority.RuleEffectOwners2912();
             CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "rule-effect-source-checks");
@@ -694,10 +707,13 @@ public static partial class CharacterSheetDerivedQuery
         return true;
     }
 
+    private static int SocialLimit(IReadOnlyDictionary<string, int> attributes, decimal essence, CharacterSheetOwnerGraph authority)
+        => checked(CeilingThird(2 * attributes["CHA"] + attributes["WIL"] + StandardRound(essence)) + authority.Rounded("SocialLimit"));
+
     private static IReadOnlyList<CharacterSheetSkillValue> ResolveSkills(XElement root, XElement settings,
         ICharacterSourceDataContext context, IReadOnlyDictionary<string, int> attributes, int wound,
         bool created, List<Func<bool>> checks, CharacterSheetOwnerGraph authority, CharacterSheetMovementValues movement,
-        SessionPlaySustainingCapture? playCapture = null)
+        SessionPlaySustainingCapture? playCapture = null, bool requirePositiveAttribute = false)
     {
         var result = new List<CharacterSheetSkillValue>();
         var newSkills = One(root, "newskills");
@@ -805,7 +821,8 @@ public static partial class CharacterSheetDerivedQuery
                 // Keep the unclamped pool for situational specialization additions: a
                 // negative base cannot gain dice by clamping before the addition.
                 bool defaultBlocked = rating == 0 && authority.BlocksDefaulting(category);
-                bool canRoll = movementKnown && (rating > 0 || Boolean(sourceXml, "default", false) && !defaultBlocked);
+                bool canRoll = movementKnown && (!requirePositiveAttribute || attribute > 0)
+                    && (rating > 0 || Boolean(sourceXml, "default", false) && !defaultBlocked);
                 int rawPool = checked((rating > 0 ? rating : -1) + attribute + wound + authority.SustainingPenalty5064 + bonus);
                 int pool = canRoll ? Math.Max(0, rawPool) : 0;
                 var specs = ReadSpecializations(row, settings, rating, rawPool, movementKnown && canRoll);

@@ -66,8 +66,8 @@ class RuntimePackageLockTests(unittest.TestCase):
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
     def test_next_wave_candidate_is_bound_to_locally_validated_semantic_commit(self) -> None:
-        self.assertEqual("e25620c84f5dc26f87df1155928953da6fc87850", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261211.170.she25620c84f5d", runtime.PACKAGE_VERSION)
+        self.assertEqual("e32ba53a2d1fa9fd3c3e91ca605186fa035b8b65", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261211.181.she32ba53a2d1fa", runtime.PACKAGE_VERSION)
 
     def test_career_magic_intake_is_in_runtime_and_required_consumer_tests(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
@@ -1751,7 +1751,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(
             encoding="utf-8"
         )
-        source, rest = workflow.split("  source-regressions:\n", 1)[1].split(
+        source, rest = workflow.split("  prepare-source-regressions:\n", 1)[1].split(
             "  no-siblings:\n", 1
         )
         consumer, publisher = rest.split(
@@ -1772,7 +1772,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
                 self.assertIn("--extract-sdk-archive", job)
                 self.assertIn('test "$(dotnet --version)" = "10.0.103"', job)
         for step in (
-            "Build and run affected authority tests",
+            "Build and prepare affected authority tests",
             "Build and run workspace rule question tests",
             "Run Career Calendar authority tests",
             "Revalidate locked owner feed after early test graphs",
@@ -1846,7 +1846,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
 
     def test_bootstrap_freshness_runs_in_the_affected_authority_filter(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(encoding="utf-8")
-        affected_step = workflow.split("- name: Build and run affected authority tests", 1)[1]
+        affected_step = workflow.split("- name: Build and prepare affected authority tests", 1)[1]
         affected_step = affected_step.split("- name:", 1)[0]
         self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected_step)
         self.assertIn("run-source-regressions.py", affected_step)

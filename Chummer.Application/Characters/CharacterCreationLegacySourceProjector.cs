@@ -447,7 +447,7 @@ public static partial class CharacterCreationLegacySourceProjector
     private static XElement? ParseBoundedSource(
         string sourceNodeXml,
         string expectedName,
-        IReadOnlySet<string> allowedChildren, bool allowOwnedRequirements = false)
+        IReadOnlySet<string> allowedChildren, bool allowOwnedRequirements = false, bool allowRetainedPainTolerance = false)
     {
         try
         {
@@ -466,6 +466,7 @@ public static partial class CharacterCreationLegacySourceProjector
             if (source.Elements("required").Any()
                 && (!allowOwnedRequirements || !CharacterCreationOwnedQualityPrerequisites.TryRead(source, out _))) return null;
             if (source.Elements("forbidden").Any()
+                && !(allowRetainedPainTolerance && HasRetainedPainToleranceRequirements(source))
                 && (!allowOwnedRequirements || !CharacterCreationForbiddenQualities.TryRead(source, out _))) return null;
             return source;
         }
@@ -688,6 +689,20 @@ public static partial class CharacterCreationLegacySourceProjector
             {
                 if (!TryReadCareerLiteralAttribute(effect, out var attribute)) return false;
                 compiled.Add(attribute);
+                continue;
+            }
+            // The complete owner graph already consumes literal CM offsets.
+            // Retained Career reads also compare an owned quality's ordinary
+            // removal delta; keep High Pain Tolerance in that same serializer
+            // instead of dropping its bonus or rejecting the whole runner.
+            if (importedCareerEffects5698 && effect.Name == "conditionmonitor")
+            {
+                if (effect.Elements().ToArray() is not [var offset] || offset.Name != "thresholdoffset"
+                    || offset.HasAttributes || offset.HasElements
+                    || effect.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))
+                    || !decimal.TryParse(offset.Value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                        CultureInfo.InvariantCulture, out decimal boxes) || boxes is < -100 or > 100) return false;
+                compiled.Add(new CompiledEffect("CMThresholdOffset", string.Empty, boxes));
                 continue;
             }
             // Literal recovery effects already have a saved-owner sheet consumer.

@@ -74,6 +74,9 @@ internal static partial class CharacterCareerQualityGraph
                 || rows.Select(row => row.Instance.Identity.InternalId).Distinct().Count() != rows.Length)
                 return false;
             bool acquiring = operation == CharacterCareerQualityOperation.AcquireLevel;
+            // Retained HPT serialization supports current reads/removal quotes;
+            // it does not supply the missing acquisition requirement authority.
+            if (acquiring && Parse(source.RawSourceXml).Elements().Any(e => e.Name == "required" || e.Name == "forbidden")) return false;
             var target = rows.SingleOrDefault(row => row.Instance.Identity.InternalId == identity.InternalId);
             if (acquiring ? target.Xml is not null : target.Xml is null || target.Instance.Identity != identity)
                 return false;

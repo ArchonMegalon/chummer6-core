@@ -9,9 +9,10 @@ internal sealed partial class CharacterSheetOwnerGraph
 {
     // Reuse the canonical enabled/lifecycle/unique/precedence selector. It expects
     // scalar values; attribute channels project their inspected native fields here.
-    internal decimal Channel(string type, string? target = null, string field = "val")
+    internal decimal Channel(string type, string? target = null, string field = "val", XElement? transient = null)
     {
-        var rows = Effects.Where(e => Text(e, "improvementttype") == type
+        var inputs = transient is null ? Effects : Effects.Append(transient);
+        var rows = inputs.Where(e => Text(e, "improvementttype") == type
             && (target is null || Text(e, "improvedname") == target)).Select(e =>
         {
             var copy = new XElement(e);
@@ -29,7 +30,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         CharacterCreationEssenceRules1222.Round(Channel(type, target, field));
 
     internal CharacterCreationEssenceRules1222.NativeValue Attribute(string name, int min, int max, int aug,
-        int allocated, int karma, bool unclamp)
+        int allocated, int karma, bool unclamp, XElement? transient = null)
     {
         // Attribute.Core Value consumes the Base target; TotalValue consumes the
         // ordinary target. Minimum/maximum deltas use their own canonical channels.
@@ -37,7 +38,7 @@ internal sealed partial class CharacterSheetOwnerGraph
             FreeBase: Math.Min(Rounded("Attributelevel", name), max - min),
             MinimumModifier: Rounded("Attribute", name, "min") + Rounded("Attribute", name + "Base", "min"),
             MaximumModifier: Rounded("Attribute", name, "max") + Rounded("Attribute", name + "Base", "max"),
-            ValueModifier: Rounded("Attribute", name + "Base", "aug"), AugmentedModifier: Channel("Attribute", name, "aug"),
+            ValueModifier: Rounded("Attribute", name + "Base", "aug"), AugmentedModifier: Channel("Attribute", name, "aug", transient),
             AugmentedMaximumModifier: Rounded("Attribute", name, "augmax")));
     }
 
