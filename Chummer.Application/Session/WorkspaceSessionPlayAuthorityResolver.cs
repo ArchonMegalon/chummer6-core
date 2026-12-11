@@ -137,6 +137,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
     {
         Identity(owner.NormalizedValue, "owner-required"); Identity(characterId, "character-required");
         Require(!owner.UsesLocalSingleUserValue || owner.IsLocalSingleUser, "trusted-local-owner-required");
+        Conflict(workspace.Id.Value == characterId, "session-workspace-mismatch");
         var document = workspace.Document;
         Conflict(document.State.RulesetId == "sr5", "edition-not-supported");
         var runtimeFingerprint = CurrentRuntimeFingerprint(owner, characterId);
@@ -236,6 +237,9 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             }
             derived = neutral;
         }
+        derived = WorkspaceDrugDoseLifecycle.ProjectSheetReview(workspace, owner, derived);
+        if (derived.DrugDoseReview is { Count: > 0 })
+            diagnostics.Add(new("drug-dose-review-only", "consumables", WorkspaceDrugDoseLifecycle.ReviewNotice));
         diagnostics.Add(new("local-owner-overlay-only", "campaign-session",
             "This local owner overlay does not authorize campaign roles, lifecycle transitions or canonical settlement."));
         diagnostics.Add(new("portable-runtime-bundle-unavailable", "runtime-bundle",
@@ -250,7 +254,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         if (derived.PhysicalInitiative is null || !wounds)
             diagnostics.Add(new("initiative-authority-unavailable", "initiative", "Physical initiative needs an exact source projection and supported wound authority."));
         diagnostics.Add(new("effects-annotation-only", "effects", "Effect labels are private annotations; they do not authorize mechanical dice or tracker changes."));
-        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize drug/equipment consumption effects."));
+        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize drug/equipment consumption effects. WorkspaceDrugDoseInspect can review an exact saved custom recipe; application remains blocked until its complete dose lifecycle is supported."));
         diagnostics.Add(new("external-sync-unavailable", "external-sync", "Local replica reconciliation has no remote transport or server receipt."));
         ammunition = SessionAmmunitionSettlementRules5712.RetainFeed(ammunition, document.AuxiliaryState.SessionPlaySettlement5712);
         diagnostics.AddRange(ammunitionDiagnostics5701);

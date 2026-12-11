@@ -22,9 +22,11 @@ internal sealed class CharacterSheetHtmlFormatter
     private CharacterSheetDerivedSection? _derived;
     private bool IsSr5 => string.Equals(_envelope.RulesetId, "sr5", StringComparison.OrdinalIgnoreCase);
 
-    private CharacterSheetHtmlFormatter(IRulesetWorkspaceCodec codec, WorkspacePayloadEnvelope envelope)
+    private CharacterSheetHtmlFormatter(IRulesetWorkspaceCodec codec, WorkspacePayloadEnvelope envelope,
+        CharacterSheetDerivedSection? derived)
     {
-        _readSection = sectionId => codec.ParseSection(sectionId, envelope);
+        _readSection = sectionId => sectionId == "sheetderived" && derived is not null
+            ? derived : codec.ParseSection(sectionId, envelope);
         _envelope = envelope;
     }
 
@@ -32,8 +34,9 @@ internal sealed class CharacterSheetHtmlFormatter
         IRulesetWorkspaceCodec codec,
         WorkspacePayloadEnvelope envelope,
         DataExportBundle bundle,
-        string title)
-        => new CharacterSheetHtmlFormatter(codec, envelope).Build(bundle, title);
+        string title,
+        CharacterSheetDerivedSection? derived = null)
+        => new CharacterSheetHtmlFormatter(codec, envelope, derived).Build(bundle, title);
 
     private CharacterSheetHtmlFormatter(ICharacterSectionQueries sections, WorkspaceStoredDocument observation)
     {
@@ -293,6 +296,16 @@ internal sealed class CharacterSheetHtmlFormatter
 
     private void DerivedEffects()
     {
+        if (_derived?.DrugDoseReview is { Count: > 0 } doses)
+        {
+            Start("Saved dose review");
+            Availability(WorkspaceDrugDoseLifecycle.ReviewNotice);
+            End();
+            Items("Saved doses", doses, dose => new Entry("Dose " + dose.ApplicationId.ToString("D"),
+                Fields(("Status", dose.Phase.ToString()),
+                    ("Active contributions (review only)", dose.Contributions.Count == 0 ? "None"
+                        : string.Join("; ", dose.Contributions.Select(value => value.Target + ": " + Signed(value.Delta)))))));
+        }
         bool exact = _derived is { UnavailableReason: null };
         Items("Conditional limit modifiers", exact ? _derived!.OwnedConditionalLimits : null,
             limit => new Entry(LimitName(limit.Limit), Fields(("Modifier", Signed(limit.Modifier)),

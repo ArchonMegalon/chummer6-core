@@ -22,6 +22,9 @@ namespace Chummer.Contracts.Workspaces;
 [JsonDerivedType(typeof(WorkspaceNuyenExpenseEdit), "nuyen-expense-edit")]
 [JsonDerivedType(typeof(WorkspaceManualNuyenEdit), "manual-nuyen")]
 [JsonDerivedType(typeof(WorkspaceRunContacts), "run-contacts")]
+[JsonDerivedType(typeof(WorkspaceDrugDoseApply), "drug-dose-apply")]
+[JsonDerivedType(typeof(WorkspaceDrugDoseAdvanceTime), "drug-dose-time")]
+[JsonDerivedType(typeof(WorkspaceDrugDoseInspect), "drug-dose-review")]
 public abstract record WorkspaceWizardAction;
 
 // Complete replacement, including an explicit empty selection. RewardId is the
@@ -89,6 +92,8 @@ public sealed record WorkspaceWizardResult(WorkspaceWizardOutcome Outcome, Works
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterRunContactsReview? RunContacts { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WorkspaceDrugDoseReview? DrugDose { get; init; }
     public bool Applied => Outcome is WorkspaceWizardOutcome.Applied or WorkspaceWizardOutcome.Replayed;
 }
 public sealed record WorkspaceWizardAdvancementCatalog(WorkspaceWizardOutcome Outcome, CharacterWorkspaceId WorkspaceId,

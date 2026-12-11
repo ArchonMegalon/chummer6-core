@@ -528,6 +528,8 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
         object? section = string.Equals(sectionId?.Trim(), "sheetderived", StringComparison.OrdinalIgnoreCase)
             ? codec.ParseSection(sectionId!, observation) : codec.ParseSection(sectionId!, envelope);
+        if (section is CharacterSheetDerivedSection sheet)
+            section = WorkspaceDrugDoseLifecycle.ProjectSheetReview(observation, access.Owner, sheet);
         return section is BuildLabConceptIntakeProjection projection
             ? BuildLabWorkspaceProjectionFactory.BindWorkspaceId(projection, id.Value)
             : section;
@@ -1149,7 +1151,15 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
         DataExportBundle bundle = codec.BuildExportBundle(envelope);
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
-        WorkspacePrintReceipt receipt = BuildPrintReceipt(id, codec, envelope, bundle, payloadSha256);
+        CharacterSheetDerivedSection? doseReview = null;
+        if (envelope.RulesetId == "sr5"
+            && document.AuxiliaryState.ExtensionData?.ContainsKey(WorkspaceDrugDoseLifecycle.StateKey) == true)
+        {
+            var sheet = codec.ParseSection("sheetderived", stored) as CharacterSheetDerivedSection
+                ?? CharacterSheetDerivedSection.Unavailable("The sheet read authority is unavailable.");
+            doseReview = WorkspaceDrugDoseLifecycle.ProjectSheetReview(stored, access.Owner, sheet);
+        }
+        WorkspacePrintReceipt receipt = BuildPrintReceipt(id, codec, envelope, bundle, payloadSha256, doseReview);
 
         return new CommandResult<WorkspacePrintReceipt>(
             Success: true,
@@ -1219,14 +1229,15 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         IRulesetWorkspaceCodec codec,
         WorkspacePayloadEnvelope envelope,
         DataExportBundle bundle,
-        string payloadSha256)
+        string payloadSha256,
+        CharacterSheetDerivedSection? doseReview = null)
     {
         string rulesetId = envelope.RulesetId;
         string payload = envelope.Payload;
         string title = string.IsNullOrWhiteSpace(bundle.Summary.Name)
             ? $"Character {id.Value}"
             : bundle.Summary.Name;
-        string html = CharacterSheetHtmlFormatter.Format(codec, envelope, bundle, title);
+        string html = CharacterSheetHtmlFormatter.Format(codec, envelope, bundle, title, doseReview);
         return BuildPrintReceiptCore(id, envelope, bundle, payloadSha256, title, html);
     }
 
