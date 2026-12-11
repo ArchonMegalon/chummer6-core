@@ -1751,7 +1751,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(
             encoding="utf-8"
         )
-        source, rest = workflow.split("  source-regressions:\n", 1)[1].split(
+        source, rest = workflow.split("  prepare-source-regressions:\n", 1)[1].split(
             "  no-siblings:\n", 1
         )
         consumer, publisher = rest.split(
@@ -1772,7 +1772,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
                 self.assertIn("--extract-sdk-archive", job)
                 self.assertIn('test "$(dotnet --version)" = "10.0.103"', job)
         for step in (
-            "Build and run affected authority tests",
+            "Build and prepare affected authority tests",
             "Build and run workspace rule question tests",
             "Run Career Calendar authority tests",
             "Revalidate locked owner feed after early test graphs",
@@ -1846,7 +1846,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
 
     def test_bootstrap_freshness_runs_in_the_affected_authority_filter(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(encoding="utf-8")
-        affected_step = workflow.split("- name: Build and run affected authority tests", 1)[1]
+        affected_step = workflow.split("- name: Build and prepare affected authority tests", 1)[1]
         affected_step = affected_step.split("- name:", 1)[0]
         self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected_step)
         self.assertIn("run-source-regressions.py", affected_step)
