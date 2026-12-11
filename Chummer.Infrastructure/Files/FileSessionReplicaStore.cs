@@ -11,7 +11,8 @@ public sealed class FileSessionReplicaStore(FileSessionLedgerStore store, OwnerS
     public Task<CachedClientPayload<SessionReplicaState>?> GetAsync(string overlayId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        var value = store.Execute(owner, characterId, tx => {
+        var value = store.Inspect(owner, characterId, tx => {
+            if (tx is null) return null;
             var origin = tx.ReadOrigin();
             if (origin is null || origin.OverlayId != overlayId) return null;
             var operations = tx.ReadOperations();
