@@ -250,7 +250,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         if (derived.PhysicalInitiative is null || !wounds)
             diagnostics.Add(new("initiative-authority-unavailable", "initiative", "Physical initiative needs an exact source projection and supported wound authority."));
         diagnostics.Add(new("effects-annotation-only", "effects", "Effect labels are private annotations; they do not authorize mechanical dice or tracker changes."));
-        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize drug/equipment consumption effects."));
+        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize drug/equipment consumption effects. WorkspaceDrugDoseInspect can review an exact saved custom recipe; application remains blocked until its complete dose lifecycle is supported."));
         diagnostics.Add(new("external-sync-unavailable", "external-sync", "Local replica reconciliation has no remote transport or server receipt."));
         ammunition = SessionAmmunitionSettlementRules5712.RetainFeed(ammunition, document.AuxiliaryState.SessionPlaySettlement5712);
         diagnostics.AddRange(ammunitionDiagnostics5701);

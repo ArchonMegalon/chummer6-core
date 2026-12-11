@@ -207,6 +207,18 @@ public static class CharacterCareerCustomDrugPurchaseTransaction
     public static bool TryRead(OwnerScope owner, WorkspaceStoredDocument saved, Guid target,
         ICharacterSourceDataResolver sources, ICharacterCareerCustomDrugPurchaseComponentValidator validator, string runtime,
         out CharacterCareerCustomDrugPurchaseSnapshot? snapshot, out string error)
+        => ReadRecipeSnapshot(owner, saved, target, sources, validator, runtime, false, out snapshot, out error);
+
+    // Dose review shares exact saved-recipe/source admission, without imposing
+    // the purchase-only requirement that the stack have room for another dose.
+    public static bool TryReadDoseRecipe(OwnerScope owner, WorkspaceStoredDocument saved, Guid target,
+        ICharacterSourceDataResolver sources, ICharacterCareerCustomDrugPurchaseComponentValidator validator, string runtime,
+        out CharacterCareerCustomDrugPurchaseSnapshot? snapshot, out string error)
+        => ReadRecipeSnapshot(owner, saved, target, sources, validator, runtime, true, out snapshot, out error);
+
+    private static bool ReadRecipeSnapshot(OwnerScope owner, WorkspaceStoredDocument saved, Guid target,
+        ICharacterSourceDataResolver sources, ICharacterCareerCustomDrugPurchaseComponentValidator validator, string runtime,
+        bool inventoryOnly, out CharacterCareerCustomDrugPurchaseSnapshot? snapshot, out string error)
     {
         snapshot = null; error = "custom_drug_input_unresolved";
         try
@@ -216,7 +228,10 @@ public static class CharacterCareerCustomDrugPurchaseTransaction
             if (!TryAuthority(context, saved, nuyen, out var p, out var settings, out var authority, out error)) return false;
             var drug = xml!.Root!.Element("drugs")!.Elements("drug").SingleOrDefault(e => Guid.Parse(Scalar(e, "guid")) == target);
             if (drug is null) { error = "custom_drug_target_not_found"; return false; }
-            if (!TryRecipe(drug, p!, validator, identities, out var recipe, out var quantity, out error)) return false;
+            if (!TryRecipe(drug, p!, validator, identities, out var recipe, out var quantity, out error, inventoryOnly)) return false;
+            // A dose review cannot ignore an unrecognized use/timing field.
+            if (inventoryOnly && !TryReadSavedInventory(saved.Document.Content, drug, Catalog(p!), out _))
+            { error = "custom_drug_use_or_timing_data_unsupported"; return false; }
             string drugXml = drug.ToString(SaveOptions.DisableFormatting);
             if (drugXml.Length > MaximumRecipeLength) return false;
             var binding = Binding(owner, saved, p!, settings, authority, drugXml, runtime);

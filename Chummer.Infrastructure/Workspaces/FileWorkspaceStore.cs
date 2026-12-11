@@ -1579,7 +1579,8 @@ public sealed partial class FileWorkspaceStore :
         // draft-prefix memo for nested ordinary readers. The record-only cache
         // has no replay inputs and cannot stand in for that validation.
         if ((campaignTagged || recovery is not null || !HasReadValidation(validationKey))
-            && (!IsValidAuxiliaryState(id, contentRevision, document.AuxiliaryState, authorityRecovery)
+            && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
+                || !IsValidAuxiliaryState(id, contentRevision, document.AuxiliaryState, authorityRecovery)
                 || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                 || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
                 || !CharacterCreationCompletionTransaction.IsValidCurrentDocument(document, contentRevision, authorityRecovery)
@@ -1927,6 +1928,8 @@ public sealed partial class FileWorkspaceStore :
             return false;
         }
 
+        // Only the leased dose lifecycle writer may change its persisted state.
+        if (!WorkspaceDrugDoseLifecycle.SameState(currentState, replacementState)) return false;
         if (!CharacterCareerGearEquipmentTransaction.Same(currentState.CharacterCareerLoadoutPresets,
                 replacementState.CharacterCareerLoadoutPresets)) return false;
         if (!CharacterCareerGearEquipmentTransaction.Same(currentState.RunContactPlan,
