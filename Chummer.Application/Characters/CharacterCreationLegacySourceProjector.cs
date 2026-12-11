@@ -452,23 +452,8 @@ public static partial class CharacterCreationLegacySourceProjector
         try
         {
             XElement source = XElement.Parse(sourceNodeXml ?? string.Empty, LoadOptions.None);
-            if (source.Name.NamespaceName.Length != 0
-                || !string.Equals(source.Name.LocalName, expectedName, StringComparison.Ordinal)
-                || source.HasAttributes
-                || source.Elements().Any(child => child.Name.NamespaceName.Length != 0)
-                || source.Elements().Any(child => !allowedChildren.Contains(child.Name.LocalName))
-                || source.Elements().Any(child => child.Name.LocalName
-                       is not ("bonus" or "firstlevelbonus" or "naturalweapons" or "required" or "forbidden")
-                       && (child.HasAttributes || child.Elements().Any()))
-                || source.Elements().GroupBy(child => child.Name.LocalName, StringComparer.Ordinal)
-                    .Any(group => group.Count() > 1))
-                return null;
-            if (source.Elements("required").Any()
-                && (!allowOwnedRequirements || !CharacterCreationOwnedQualityPrerequisites.TryRead(source, out _))) return null;
-            if (source.Elements("forbidden").Any()
-                && !(allowRetainedPainTolerance && HasRetainedPainToleranceRequirements(source))
-                && (!allowOwnedRequirements || !CharacterCreationForbiddenQualities.TryRead(source, out _))) return null;
-            return source;
+            return ValidateBoundedSource(source, expectedName, allowedChildren,
+                allowOwnedRequirements, allowRetainedPainTolerance);
         }
         catch (Exception exception) when (exception is ArgumentException
                                           or InvalidOperationException
@@ -476,6 +461,32 @@ public static partial class CharacterCreationLegacySourceProjector
         {
             return null;
         }
+    }
+
+    // The caller must have parsed with whitespace handling equivalent to LoadOptions.None.
+    // Validate the detached tree without serializing and parsing the same source again.
+    private static XElement? ValidateBoundedSource(
+        XElement source,
+        string expectedName,
+        IReadOnlySet<string> allowedChildren, bool allowOwnedRequirements = false, bool allowRetainedPainTolerance = false)
+    {
+        if (source.Name.NamespaceName.Length != 0
+            || !string.Equals(source.Name.LocalName, expectedName, StringComparison.Ordinal)
+            || source.HasAttributes
+            || source.Elements().Any(child => child.Name.NamespaceName.Length != 0)
+            || source.Elements().Any(child => !allowedChildren.Contains(child.Name.LocalName))
+            || source.Elements().Any(child => child.Name.LocalName
+                   is not ("bonus" or "firstlevelbonus" or "naturalweapons" or "required" or "forbidden")
+                   && (child.HasAttributes || child.Elements().Any()))
+            || source.Elements().GroupBy(child => child.Name.LocalName, StringComparer.Ordinal)
+                .Any(group => group.Count() > 1))
+            return null;
+        if (source.Elements("required").Any()
+            && (!allowOwnedRequirements || !CharacterCreationOwnedQualityPrerequisites.TryRead(source, out _))) return null;
+        if (source.Elements("forbidden").Any()
+            && !(allowRetainedPainTolerance && HasRetainedPainToleranceRequirements(source))
+            && (!allowOwnedRequirements || !CharacterCreationForbiddenQualities.TryRead(source, out _))) return null;
+        return source;
     }
 
     private static bool TryReadQualityDefinition(
