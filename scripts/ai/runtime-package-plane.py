@@ -36,9 +36,9 @@ CANDIDATE_ENGINE_INVENTORY_NAME = "chummer-core-candidate-engine-contract.invent
 CANDIDATE_GM_INVENTORY_NAME = "chummer-core-candidate-gm-edit-runtime.inventory.json"
 # Date/sequence must advance for new candidates; commit hashes do not sort by
 # release order. Keep the source suffix for identity, not version precedence.
-PACKAGE_VERSION = "0.0.0-packageplane.candidate.v20261211.157.sh42376b4bbfad9"
+PACKAGE_VERSION = "0.0.0-packageplane.candidate.v20261211.158.sh9affe14def8a5"
 SOURCE_REPOSITORY = "https://github.com/ArchonMegalon/chummer6-core.git"
-SOURCE_COMMIT = "42376b4bbfad914fcb6b063b166630c0ba5c5fbb"
+SOURCE_COMMIT = "9affe14def8a5afcf6eb11f96756c5261986881a"
 SDK_VERSION = "10.0.103"
 SDK_RID = "linux-x64"
 SDK_ARCHIVE_URL = (
@@ -244,6 +244,9 @@ BUILD_AUTHORITY_PATHS = (
     "scripts/ai/run-source-regressions.py",
     "scripts/ai/runtime-source-preseal.py",
     "scripts/ai/source_regression_platforms.py",
+    "scripts/ai/run-hosted-ntfs.ps1",
+    "scripts/ai/run-ordinary-windows-tests.ps1",
+    "scripts/ai/verify-hosted-ntfs.py",
     "tests/test_source_regression_platforms.py",
     "tests/test_source_regression_shards.py",
 )
