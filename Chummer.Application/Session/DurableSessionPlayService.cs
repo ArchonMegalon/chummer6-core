@@ -174,6 +174,12 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
             tx.Complete(operation, rejected);
             return rejected;
         }
+        catch (Exception e) when (UnpublishedDirectCastSourceFailure(intent, e))
+        {
+            var rejected = Rejected(origin, intent, DirectCastNotApplied());
+            tx.Complete(operation, rejected);
+            return rejected;
+        }
         using var ownedObservation = recoveryObservation;
         observation ??= ownedObservation;
         SessionPlayOperationResult result;
@@ -260,6 +266,13 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
             // read fails after reduction. Retain the identity with a durable no-effect result.
             // Do not extend this catch across Complete: a failed publication can have committed.
             result = Rejected(origin, intent, ConditionNotApplied5412());
+        }
+        catch (Exception e) when (UnpublishedDirectCastSourceFailure(intent, e))
+        {
+            // Direct casting only reduces a candidate snapshot (including caster drain).
+            // This dispatch has not published it. Preserve its identity as no effect;
+            // never extend this catch across Prepare or Complete, whose outcome can be uncertain.
+            result = Rejected(origin, intent, DirectCastNotApplied());
         }
         // Refuse an oversized projection as a small durable rejected outcome; do not strand an intent
         // whose result could never fit the reserved record. The envelope margin covers schema/hash metadata.
