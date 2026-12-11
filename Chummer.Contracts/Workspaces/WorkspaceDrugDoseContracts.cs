@@ -4,8 +4,10 @@ namespace Chummer.Contracts.Workspaces;
 
 // One exact saved custom-drug stack. The owner, revision and stable operation
 // identity are supplied by WorkspaceWizardRequest and the workspace capability.
-// This first increment exposes recipe evidence only; it cannot issue a command.
-public sealed record WorkspaceDrugDoseInspect(Guid TargetDrugId) : WorkspaceWizardAction;
+// With explicit table choices, review can return the ordinary apply request.
+// It never consumes inventory or returns a commit command itself.
+public sealed record WorkspaceDrugDoseInspect(Guid TargetDrugId,
+    WorkspaceDrugDoseTime? Time = null, WorkspaceDrugDoseTableRuling? TableRuling = null) : WorkspaceWizardAction;
 
 public sealed record WorkspaceDrugDoseReview(
     CharacterWorkspaceId WorkspaceId,
@@ -24,8 +26,9 @@ public sealed record WorkspaceDrugDoseReview(
     string BlockerCode,
     string BlockerReason)
 {
-    // Recipe arithmetic is not an active-state authority. In particular zero
-    // Speed/Duration modifiers do not mean instant onset or unlimited duration.
-    public bool CanApply { get; }
+    // Missing choices cannot turn zero recipe modifiers into timing authority.
+    public bool CanApply => ApplyRequest is not null;
     public decimal RequestedDoses { get; } = 1m;
+    public WorkspaceDrugDosePlan? Plan { get; init; }
+    public WorkspaceWizardRequest? ApplyRequest { get; init; }
 }

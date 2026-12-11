@@ -10,8 +10,8 @@ namespace Chummer.Application.Workspaces;
 
 /// <summary>
 /// Once-only consumption and timed-state persistence for an already admitted
-/// plan. This is not a pharmacology compiler. The ordinary wizard Apply route
-/// stays closed until a retained-source rule owner can call BuildAdmitted.
+/// plan. This is not a pharmacology compiler. The retained-source rule owner
+/// admits the ordinary table-ruling route through BuildAdmitted.
 /// </summary>
 public static class WorkspaceDrugDoseLifecycle
 {
@@ -25,7 +25,8 @@ public static class WorkspaceDrugDoseLifecycle
     public static bool IsAction(WorkspaceWizardAction? action) => action is WorkspaceDrugDoseApply or WorkspaceDrugDoseAdvanceTime;
     public static bool ValidAction(WorkspaceWizardAction? action) => action switch
     {
-        WorkspaceDrugDoseApply a => a.TargetDrugId != Guid.Empty && Hex(a.PlanDigest) && Time(a.Time),
+        WorkspaceDrugDoseApply a => a.TargetDrugId != Guid.Empty && Hex(a.PlanDigest) && Time(a.Time)
+            && (a.TableRuling is null || WorkspaceDrugDoseTableRules.ValidRuling(a.TableRuling)),
         WorkspaceDrugDoseAdvanceTime a => Time(a.ExpectedTime) && Time(a.Time)
             && a.ExpectedTime.ClockId == a.Time.ClockId && a.Time.Seconds > a.ExpectedTime.Seconds,
         _ => false
@@ -35,6 +36,8 @@ public static class WorkspaceDrugDoseLifecycle
     // is registered. No caller-supplied plan/effect object is in this digest.
     public static string RequestDigest(WorkspaceWizardRequest r) => r.Action switch
     {
+        WorkspaceDrugDoseApply { TableRuling: not null } a => Hash(new { r.WorkspaceId, r.ExpectedContentRevision, r.OperationId,
+            Operation = "drug-dose-table-apply-v1", a.TargetDrugId, a.PlanDigest, a.Time, a.TableRuling }),
         WorkspaceDrugDoseApply a => Hash(new { r.WorkspaceId, r.ExpectedContentRevision, r.OperationId,
             Operation = "drug-dose-apply-v1", a.TargetDrugId, a.PlanDigest, a.Time }),
         WorkspaceDrugDoseAdvanceTime a => Hash(new { r.WorkspaceId, r.ExpectedContentRevision, r.OperationId,
@@ -42,6 +45,16 @@ public static class WorkspaceDrugDoseLifecycle
         _ => throw new InvalidOperationException("Unsupported dose lifecycle action.")
     };
     public static string PlanDigest(WorkspaceDrugDosePlan plan) => Hash(plan);
+
+    public static WorkspaceWizardRequest CreateTimeRequest(WorkspaceStoredDocument saved, OwnerScope owner,
+        WorkspaceDrugDoseTime time)
+    {
+        var state = Read(saved, owner) ?? throw new InvalidOperationException("No saved dose clock exists.");
+        var action = new WorkspaceDrugDoseAdvanceTime(state.Time, time);
+        Require(ValidAction(action));
+        return new(saved.Id, saved.ContentRevision,
+            WorkspaceDrugDoseTableRules.OperationIdentity(owner, saved.Id, saved.ContentRevision, action), action);
+    }
 
     // A server-side admission bound to the exact owner lease and complete saved
     // image. It is intentionally not serializable or accepted by workspace APIs.
@@ -107,13 +120,14 @@ public static class WorkspaceDrugDoseLifecycle
         if (request.Action is WorkspaceDrugDoseApply apply)
         {
             if (admitted is null) throw new InvalidOperationException(MissingAuthority);
-            Require(ValidPlan(admitted) && admitted.TargetDrugId == apply.TargetDrugId
+            Require(ValidPlan(admitted) && admitted.TableEvidence?.Ruling == apply.TableRuling && admitted.TargetDrugId == apply.TargetDrugId
                 && PlanDigest(admitted) == apply.PlanDigest && admitted.ConsumedAt == apply.Time);
             next = apply.Time;
             // This primitive supports only an empty/fully expired effect set.
             // Re-dose/stacking and outstanding aftermath require another owner.
             Require(old is null || old.Time == next
-                && old.Instances.All(i => i.Plan.ExpiresAtSeconds <= next.Seconds));
+                && old.Instances.All(i => i.Plan.ExpiresAtSeconds <= next.Seconds
+                    && i.Plan.Aftermath != WorkspaceDrugDoseAftermath.PendingTableResolution));
             var document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
             var root = document.Root;
             Require(root?.Name == "character");
@@ -136,6 +150,8 @@ public static class WorkspaceDrugDoseLifecycle
         {
             var advance = (WorkspaceDrugDoseAdvanceTime)request.Action;
             Require(old is not null && old.Time == advance.ExpectedTime);
+            if (old!.Instances.Any(i => i.Plan.TableEvidence is not null))
+                Require(request.OperationId == WorkspaceDrugDoseTableRules.OperationIdentity(owner, saved.Id, saved.ContentRevision, advance));
             next = advance.Time;
         }
         receipt = new(saved.Id, owner.NormalizedValue, request.OperationId, RequestDigest(request),
@@ -189,6 +205,7 @@ public static class WorkspaceDrugDoseLifecycle
         WorkspaceDrugDoseTime? prior = null;
         long revision = 0;
         long previousExpiry = -1;
+        bool pendingAftermath = false;
         var instances = state.Instances.ToDictionary(i => i.ApplicationId);
         foreach (var change in state.ClockChanges)
         {
@@ -206,14 +223,21 @@ public static class WorkspaceDrugDoseLifecycle
                     && item.QuantityBefore >= item.Plan.Doses && item.QuantityAfter == item.QuantityBefore - item.Plan.Doses
                     && Hex(item.TargetBeforeDigest) && Hex(item.TargetAfterDigest)
                     && (prior is null || prior == change.After));
-                Require(previousExpiry <= item.Plan.ConsumedAt.Seconds);
+                Require(!pendingAftermath && previousExpiry <= item.Plan.ConsumedAt.Seconds);
+                pendingAftermath = item.Plan.Aftermath == WorkspaceDrugDoseAftermath.PendingTableResolution;
                 previousExpiry = item.Plan.ExpiresAtSeconds;
-                action = new WorkspaceDrugDoseApply(item.Plan.TargetDrugId, item.PlanDigest, item.Plan.ConsumedAt);
+                action = new WorkspaceDrugDoseApply(item.Plan.TargetDrugId, item.PlanDigest, item.Plan.ConsumedAt)
+                { TableRuling = item.Plan.TableEvidence?.Ruling };
+                if (item.Plan.TableEvidence is not null)
+                    Require(row!.OperationId == WorkspaceDrugDoseTableRules.OperationIdentity(owner, saved.Id,
+                        row.PreviousRevision, (WorkspaceDrugDoseApply)action));
             }
             else
             {
                 Require(prior is not null && change!.After.Seconds > prior.Seconds);
                 action = new WorkspaceDrugDoseAdvanceTime(prior!, change!.After);
+                if (pendingAftermath)
+                    Require(row!.OperationId == WorkspaceDrugDoseTableRules.OperationIdentity(owner, saved.Id, row.PreviousRevision, action));
             }
             Require(row!.CommandDigest == RequestDigest(new(saved.Id, row.PreviousRevision, row.OperationId, action)));
             revision = row.CommittedRevision;
@@ -231,10 +255,10 @@ public static class WorkspaceDrugDoseLifecycle
             state.Time.Seconds < i.Plan.StartsAtSeconds ? WorkspaceDrugDosePhase.Pending
                 : state.Time.Seconds < i.Plan.ExpiresAtSeconds ? WorkspaceDrugDosePhase.Active : WorkspaceDrugDosePhase.Expired,
             state.Time.Seconds >= i.Plan.StartsAtSeconds && state.Time.Seconds < i.Plan.ExpiresAtSeconds
-                ? i.Plan.Contributions : [])).ToArray() ?? [];
+                ? i.Plan.Contributions : []) { TableEvidence = i.Plan.TableEvidence }).ToArray() ?? [];
     }
 
-    public const string ReviewNotice = "Dose status uses the saved game clock. Active contributions are shown for review only; they are not included in sheet totals or Play dice pools. Ordinary dose application remains unavailable.";
+    public const string ReviewNotice = "Dose status uses the saved game clock. Active contributions are shown for review only; they are not included in sheet totals or Play dice pools. Table rulings and outstanding aftermath remain part of the saved review after expiry. Automatic published-rule dose resolution remains unavailable.";
 
     // Called at owner-bound sheet/Play read boundaries after their normal source
     // projection. Do not turn target labels into modifiers: that requires the
@@ -267,7 +291,8 @@ public static class WorkspaceDrugDoseLifecycle
         && Hex(plan.SourceAuthorityDigest) && !string.IsNullOrWhiteSpace(plan.RuleProfileId) && plan.RuleProfileId.Length <= 256
         && !string.IsNullOrWhiteSpace(plan.Delivery) && plan.Delivery.Length <= 128 && Time(plan.ConsumedAt)
         && plan.StartsAtSeconds >= plan.ConsumedAt.Seconds && plan.ExpiresAtSeconds > plan.StartsAtSeconds
-        && plan.Aftermath == WorkspaceDrugDoseAftermath.ResolvedNone
+        && (plan.Aftermath == WorkspaceDrugDoseAftermath.ResolvedNone && plan.TableEvidence is null
+            || plan.Aftermath == WorkspaceDrugDoseAftermath.PendingTableResolution && WorkspaceDrugDoseTableRules.ValidEvidence(plan))
         && plan.Contributions is { Count: > 0 and <= 64 }
         && plan.Contributions.All(c => c is not null && !string.IsNullOrWhiteSpace(c.Target)
             && c.Target.Length <= 128 && c.Delta != 0)

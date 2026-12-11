@@ -79,9 +79,14 @@ public static class CharacterCareerCustomDrugPurchaseTransaction
         xml = ReadXml(saved.Document.Content); var root = xml.Root!;
         if (!bool.TryParse(Scalar(root, "created"), out bool created) || !created) return false;
         nuyen = Decimal(root, "nuyen"); if (nuyen < 0m) return false;
-        var drugs = Container(root, "drugs", true)!;
-        if (drugs.Elements().Any(e => e.Name != "drug") || drugs.Elements().Count() > 4096) return false;
-        var ids = drugs.Elements("drug").Select(e => Guid.Parse(Scalar(e, "guid"))).ToArray();
+        // An omitted optional inventory is empty, but a different dialect or
+        // malformed present container must never be treated as an empty one.
+        if (root.Elements().Any(e => e.Name.LocalName == "drugs" && e.Name != "drugs")) return false;
+        var drugs = Container(root, "drugs", false);
+        if (drugs is not null && (drugs.Elements().Any(e => e.Name != "drug") || drugs.Elements().Count() > 4096
+            || drugs.Nodes().Any(node => node is not XElement && node is not XComment
+                && (node is not XText text || !string.IsNullOrWhiteSpace(text.Value))))) return false;
+        var ids = (drugs?.Elements("drug") ?? []).Select(e => Guid.Parse(Scalar(e, "guid"))).ToArray();
         error = "custom_drug_target_identity_invalid";
         if (ids.Any(id => id == Guid.Empty) || ids.Distinct().Count() != ids.Length) return false;
         var allIds = root.Descendants("guid").Select(e => Guid.TryParse(e.Value, out var id) ? id : Guid.Empty).ToArray();
@@ -224,10 +229,10 @@ public static class CharacterCareerCustomDrugPurchaseTransaction
         try
         {
             if (target == Guid.Empty || !TryWorkspace(owner, saved, runtime, out var xml, out var nuyen, out var identities, out error)) return false;
+            var drug = xml!.Root!.Elements("drugs").Elements("drug").SingleOrDefault(e => Guid.Parse(Scalar(e, "guid")) == target);
+            if (drug is null) { error = "custom_drug_target_not_found"; return false; }
             var context = sources.TryCreateContext(saved.Document.Content);
             if (!TryAuthority(context, saved, nuyen, out var p, out var settings, out var authority, out error)) return false;
-            var drug = xml!.Root!.Element("drugs")!.Elements("drug").SingleOrDefault(e => Guid.Parse(Scalar(e, "guid")) == target);
-            if (drug is null) { error = "custom_drug_target_not_found"; return false; }
             if (!TryRecipe(drug, p!, validator, identities, out var recipe, out var quantity, out error, inventoryOnly)) return false;
             // A dose review cannot ignore an unrecognized use/timing field.
             if (inventoryOnly && !TryReadSavedInventory(saved.Document.Content, drug, Catalog(p!), out _))
@@ -254,10 +259,24 @@ public static class CharacterCareerCustomDrugPurchaseTransaction
             if (!TryWorkspace(owner, saved, runtime, out var xml, out var nuyen, out var identities, out error)) return false;
             if (saved.Document.AuxiliaryState.CharacterCareerCustomDrugPurchaseReceipts is { Count: >= MaximumReceipts })
             { error = "custom_drug_receipt_capacity_exhausted"; return false; }
+            var drugs = xml!.Root!.Elements("drugs").Elements("drug").ToArray();
+            if (drugs.Length == 0)
+            {
+                // Empty inventory needs no drug rules, which a fresh retained
+                // workspace may never have observed. Bind the read to its owner
+                // and document, leaving rule fields unset so it cannot authorize
+                // a purchase or invent a frozen catalog identity.
+                var emptyBinding = new CharacterCareerCustomDrugPurchaseBinding(owner.NormalizedValue,
+                    saved.Id, saved.ContentRevision, SourceDigest(saved.Document), saved.Document.AuxiliaryStateDigest,
+                    string.Empty, string.Empty, string.Empty, string.Empty, Hash(string.Empty), runtime);
+                catalog = new(emptyBinding, Array.Empty<CharacterCareerCustomDrugPurchaseCatalogRow>());
+                error = string.Empty;
+                return true;
+            }
             var context = sources.TryCreateContext(saved.Document.Content);
             if (!TryAuthority(context, saved, nuyen, out var p, out var settings, out var authority, out error)) return false;
             var rows = new List<CharacterCareerCustomDrugPurchaseCatalogRow>();
-            foreach (var drug in xml!.Root!.Element("drugs")!.Elements("drug"))
+            foreach (var drug in drugs)
             {
                 Guid id = Guid.Parse(Scalar(drug, "guid"));
                 bool supported; decimal quantity = 0m; string blocker;
@@ -436,7 +455,7 @@ public static class CharacterCareerCustomDrugPurchaseTransaction
         catch (Exception ex) when (ReadFailure(ex)) { return false; }
     }
 
-    private static bool ReadFailure(Exception ex) => ex is XmlException or IOException or UnauthorizedAccessException
+    private static bool ReadFailure(Exception ex) => ex is XmlException or InvalidDataException or IOException or UnauthorizedAccessException
         or FormatException or OverflowException or ArgumentException or InvalidOperationException or NullReferenceException;
     private static XDocument ReadXml(string content)
     {
