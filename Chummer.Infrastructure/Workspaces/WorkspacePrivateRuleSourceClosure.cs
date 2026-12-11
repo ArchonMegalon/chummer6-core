@@ -376,6 +376,7 @@ public sealed class WorkspacePrivateRuleSourceClosure
                 || transitions.Length > WorkspaceAuthenticatedHistory.MaximumTransitions
                 || transitions.Any(row => row?.Observation is null || row.Observation.Version != 1)
                 || !JsonSerializer.SerializeToUtf8Bytes(authenticatedHistory, CampaignOptions).AsSpan().SequenceEqual(historyBytes)) throw Rejected();
+            candidate = RestoreHistoryAuxiliaryOrder(candidate, transitions[^1].Observation.After, continuation);
         }
         if (stream.Position != stream.Length) throw Rejected();
         var campaigns = JsonSerializer.Deserialize<CharacterCreationCommittedCampaign[]>(campaignBytes, CampaignOptions);
@@ -394,6 +395,28 @@ public sealed class WorkspacePrivateRuleSourceClosure
             CurrentEnvironmentDigest = environmentBytes is null ? null : RetainedCharacterRuleSourceInputs.Digest(environmentBytes)
         };
         return new(candidate.Snapshot, continuation, captures, campaigns, binding, environment, authenticatedHistory);
+    }
+
+    // The continuation canonically sorts JSON members. Origin signatures cover the
+    // original typed serialization as well, including the order of extension data.
+    // Recover that representation only when it reproduces the entire wire document.
+    private static WorkspaceContinuationExport RestoreHistoryAuxiliaryOrder(
+        WorkspaceContinuationExport candidate, WorkspaceHistoricalState? terminal, byte[] continuation)
+    {
+        if (terminal?.AuxiliaryJson is not { } signedJson) throw Rejected();
+        var workspace = candidate.Snapshot.Workspace;
+        var document = workspace.Document;
+        if (JsonSerializer.Serialize(document.AuxiliaryState) == signedJson) return candidate;
+
+        var auxiliary = JsonSerializer.Deserialize<WorkspaceDocumentAuxiliaryState>(signedJson);
+        if (auxiliary is null || JsonSerializer.Serialize(auxiliary) != signedJson
+            || WorkspaceDocumentAuxiliaryStateDigest.Compute(auxiliary) != document.AuxiliaryStateDigest) throw Rejected();
+        var restoredDocument = document with { State = document.State with { AuxiliaryState = auxiliary } };
+        var snapshot = candidate.Snapshot with { Workspace = workspace with { Document = restoredDocument } };
+        var restored = candidate with { Snapshot = snapshot };
+        if (!WorkspaceContinuationCodec.Encode(restored, continuation.Length).AsSpan().SequenceEqual(continuation))
+            throw Rejected();
+        return restored;
     }
 
     internal sealed record Decoded(WorkspaceContinuationSnapshot Snapshot, byte[] Continuation, Dictionary<string, CharacterCreationRuleSourceCapture> Captures,
