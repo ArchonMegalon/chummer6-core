@@ -259,6 +259,10 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(1, selected.Invocations.Count, string.Join(',', selectedResult.Blockers));
         Assert.AreEqual(before, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
         Assert.IsFalse(full.Review.CompleteAssessment.SatisfiesComplete);
+        Assert.AreEqual(1, full.Capture.Reports.Count(report => report.Scope == "lifestyles"),
+            "Full review lifestyle evidence missing; observed scopes: " + string.Join(',', full.Capture.Reports.Select(report => report.Scope)));
+        Assert.AreEqual(1, selected.Reports.Count(report => report.Scope == "lifestyles"),
+            "Selected replay lifestyle evidence missing; observed scopes: " + string.Join(',', selected.Reports.Select(report => report.Scope)));
         return (full.Capture.Reports.Single(report => report.Scope == "lifestyles"),
             selected.Reports.Single(report => report.Scope == "lifestyles"), full.Review);
     }

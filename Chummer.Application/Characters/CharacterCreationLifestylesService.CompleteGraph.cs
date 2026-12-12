@@ -86,8 +86,18 @@ public sealed partial class CharacterCreationLifestylesService
         }
 
         private bool Matches(SelectedCompletionLifestylesPricingInput expected, SelectedCompletionLifestylesPrice actual)
-            => CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(SemanticInput(input), SemanticInput(expected))
+        {
+            // Full preview freezes selections before pricing; selected replay can
+            // supply request order. Compare the same validated, canonical choices
+            // used by PriceSelectedCompletion, including nested quality order.
+            if (!CharacterCreationKarmaLifestylesRules.TryFreeze(input.Lifestyles, out var frozenInput)
+                || !CharacterCreationKarmaLifestylesRules.TryFreeze(expected.Lifestyles, out var frozenExpected))
+                return false;
+            return CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    SemanticInput(input with { Lifestyles = frozenInput }),
+                    SemanticInput(expected with { Lifestyles = frozenExpected }))
                 && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(price, actual);
+        }
 
         // Gear failure messages are carried only on failure of lifestyle projection;
         // successful pricing replaces those findings after funding is recomputed.
