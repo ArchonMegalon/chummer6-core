@@ -30,7 +30,7 @@ public sealed partial class FileWorkspaceStore :
     ICharacterCreationCompletionAtomicCommitCapability,
     ICharacterCreationLifeModuleFinalizationAtomicCommitCapability,
     ISr6CareerAttributeAtomicCommitCapability,
-    ISr6CreationFoundationAtomicCommitCapability, ISr6CreationFinalizationAtomicCommitCapability
+    ISr6CreationFoundationAtomicCommitCapability, ISr6CreationFinalizationAtomicCommitCapability, ISr6LifePathAtomicCommitCapability
 {
     // Enable only together with the shape and generic-transition ledger guards below.
     static partial void VerifyNaturalRecoveryGuards(ref bool installed) { installed = true; }
@@ -1953,6 +1953,12 @@ public sealed partial class FileWorkspaceStore :
             return false;
         // SR6 choices have their own source-validated transaction. No generic
         // writer, including an unrelated lane, can replace or discard them.
+        if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6LifePathReceipts),
+                JsonSerializer.Serialize(replacementState.Sr6LifePathReceipts), StringComparison.Ordinal))
+            return false;
+        if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6LifePathPlayerStoryReceipts),
+                JsonSerializer.Serialize(replacementState.Sr6LifePathPlayerStoryReceipts), StringComparison.Ordinal))
+            return false;
         if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6CareerAttributeReceipts),
                 JsonSerializer.Serialize(replacementState.Sr6CareerAttributeReceipts), StringComparison.Ordinal))
             return false;

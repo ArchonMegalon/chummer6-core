@@ -305,6 +305,7 @@ public static class WorkspaceAuxiliaryStateIntegrity
                && CharacterCreationAugmentationRules.IsValidLedger(workspaceId, currentContentRevision,
                    state.CharacterCreationAugmentationDraft, state.CharacterCreationAugmentationReceipts)
                && Sr6CreationFoundationIntegrity.IsValidLedger(workspaceId, currentContentRevision, state)
+               && Sr6LifePathIntegrity.IsValidLedger(workspaceId, currentContentRevision, state)
                && CharacterCreationKarmaMetatypeTransaction.IsValidLedger(workspaceId, currentContentRevision, state)
                && prerequisiteValid
                && attributesValid
