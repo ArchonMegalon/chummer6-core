@@ -1,0 +1,83 @@
+name: Diagnose Core 197 ordinary-user Windows tests
+on:
+  push:
+    branches: [diagnostics/core197-windows-48932217561]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diagnose-ordinary-windows:
+    runs-on: windows-2022
+    timeout-minutes: 80
+    steps:
+      - name: Check out the exact tested PR merge
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: 57eaae84154fb5f524f6e91d8203bbdca50a1f88
+          persist-credentials: false
+      - name: Install original pinned SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.103
+        env:
+          DOTNET_INSTALL_DIR: C:\ChummerTestTools\dotnet
+      - name: Verify the original test archive before extraction
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'core197-windows-original.zip'
+          cmd.exe /d /c "gh api repos/ArchonMegalon/chummer6-core/actions/artifacts/16603847926/zip > `"$zip`""
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the original test archive' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '535f5672456ac76aed5df2f9a9f152b8b739c66ff660ae2c1d02332f0919f9f0') { throw 'The downloaded archive differs from the original hosted artifact' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'core-windows-tests')
+      - name: Run existing standard-user lane on the original code and selection
+        shell: pwsh
+        run: |
+          $env:GITHUB_SHA = '57eaae84154fb5f524f6e91d8203bbdca50a1f88'
+          if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          $runner = (Resolve-Path 'scripts/ai/run-ordinary-windows-tests.ps1').Path
+          $lines = [IO.File]::ReadAllLines($runner)
+          $commands = @(0..($lines.Length - 1) | Where-Object { $lines[$_].TrimStart().StartsWith('& $dotnet vstest $assembly ') })
+          if ($commands.Count -ne 1) { throw 'No unique original vstest command' }
+          $lines[$commands[0]] += ' *> "$out\vstest-output.txt"'
+          [IO.File]::WriteAllLines($runner, $lines)
+          ./scripts/ai/run-hosted-ntfs.ps1
+      - name: Identify failing tests and runner errors
+        if: always()
+        shell: pwsh
+        run: |
+          $result = 'C:\ChummerCoreTests\result'
+          $trx = Join-Path $result 'native-windows.trx'
+          if (Test-Path -LiteralPath $trx) {
+            [xml] $doc = [IO.File]::ReadAllText($trx)
+            $definitions = @{}
+            foreach ($unit in $doc.SelectNodes('//*[local-name()="UnitTest"]')) {
+              $method = $unit.SelectSingleNode('*[local-name()="TestMethod"]')
+              if ($null -ne $method) { $definitions[[string]$unit.id] = "$($method.className).$($method.name)" }
+            }
+            $rows = @($doc.SelectNodes('//*[local-name()="UnitTestResult"]'))
+            $failures = @($rows | Where-Object { $_.outcome -ne 'Passed' })
+            Write-Output "TRX results $($rows.Count); non-passing $($failures.Count)"
+            foreach ($r in $failures) {
+              $id = $definitions[[string]$r.testId]
+              if ($id -match '^Chummer[.A-Za-z0-9_]+$') { Write-Output "Failing test: $id" }
+              $summary = $r.SelectSingleNode('.//*[local-name()="Message"]')
+              if ($null -ne $summary) {
+                foreach ($match in [regex]::Matches($summary.InnerText,'\b(?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*(?:Exception|Error)\b') | Select-Object -First 4) {
+                  Write-Output "Failure classification: $($match.Value)"
+                }
+              }
+              $stack = $r.SelectSingleNode('.//*[local-name()="StackTrace"]')
+              if ($null -ne $stack) {
+                foreach ($m in [regex]::Matches($stack.InnerText,'\bat (Chummer\.[A-Za-z0-9_.]+)\(') | Select-Object -First 5) { Write-Output "Test frame: $($m.Groups[1].Value)" }
+              }
+            }
+          } else { Write-Output 'The original vstest process did not produce a TRX.' }
+          $capture = Join-Path $result 'vstest-output.txt'
+          if (Test-Path -LiteralPath $capture) {
+            $output = [IO.File]::ReadAllText($capture)
+            foreach ($word in 'No test matches','Could not find','Could not load file or assembly','Test Run Aborted','Access is denied','The active test run was aborted','testhost','No suitable test runtime provider') {
+              if ($output -match [regex]::Escape($word)) { Write-Output "vstest diagnostic: $word" }
+            }
+          }
