@@ -867,7 +867,7 @@ public sealed partial class FileWorkspaceStore
     private WorkspaceStoreReadResult ReadWorkspaceForCheckpointUnderLease(OwnerScope owner, CharacterWorkspaceId id,
         string path, out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger)
     {
-        var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, privateClosureRead: true);
+        var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, privateClosureRead: true, checkpointRead: true);
         if (read.Success && ReadPrivateRecord(path).RetainedRuleSources?.PrivateClosureBinding is not null)
             return UnavailableRead();
         return read;

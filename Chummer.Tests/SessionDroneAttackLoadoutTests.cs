@@ -10,13 +10,11 @@ namespace Chummer.Tests;
 [TestClass]
 public sealed class SessionDroneAttackLoadoutTests
 {
-    public static string AssignedFixture()
-    {
-        var root = XElement.Parse(CharacterDroneTargetingTests.Fixture());
-        var copy = root.Element("gears")!.Element("gear")!;
-        copy.Remove(); root.Element("vehicles")!.Element("vehicle")!.Element("gears")!.Add(copy);
-        return root.ToString(SaveOptions.DisableFormatting);
-    }
+    // A synthetic, saved runner with one assigned Targeting program and a loaded
+    // stock mount. Its clip and carried ammunition refer to the same gear instance.
+    public static string AssignedFixture() => File.ReadAllText(Path.Combine(
+        CharacterDroneAutosoftTests.CoreRoot, "Chummer.Tests", "TestData", "DroneAttack", "StockLoaded.chum5"));
+
     public static CharacterCareerGearEquipmentCatalog Catalog(string xml)
     {
         var context = CharacterDroneAutosoftTests.Resolver().TryCreateContext(xml)!;
@@ -57,10 +55,12 @@ public sealed class SessionDroneAttackLoadoutTests
     {
         var inventory=Catalog(CharacterDroneTargetingTests.Fixture());
         Assert.IsFalse(SessionDroneAttackLoadoutQuery.Review("sr5",inventory,Selection(inventory)).CanRoll);
+        static XElement Targeting(XElement runner) => runner.Descendants("gear").Single(gear =>
+            (string?)gear.Element("guid") == CharacterDroneAutosoftTests.GearId.ToString());
         foreach(Action<XElement> edit in new Action<XElement>[] {
-            r=>r.Descendants("gear").Single().SetElementValue("equipped",false),
-            r=>r.Descendants("gear").Single().SetElementValue("extra","Ares Alpha"),
-            r=>r.Descendants("gear").Single().SetElementValue("rating",4),
+            r=>Targeting(r).SetElementValue("equipped",false),
+            r=>Targeting(r).SetElementValue("extra","Ares Alpha"),
+            r=>Targeting(r).SetElementValue("rating",4),
             r=>r.Descendants("vehicle").Single().SetElementValue("pilot",6),
             r=>r.Descendants("vehicle").Single().SetElementValue("programlimit",99),
             r=>r.Descendants("vehicle").Single().SetElementValue("physicalcmfilled",3),
@@ -78,19 +78,56 @@ public sealed class SessionDroneAttackLoadoutTests
     [TestMethod]
     public void Effective_source_facts_change_the_pool_limit_and_range_without_defaults()
     {
-        var xml=AssignedFixture(); var c=Catalog(xml);
-        XElement[] Rows(string file,string collection,string entry) => XDocument.Load(Path.Combine(CharacterDroneAutosoftTests.CoreRoot,"Chummer","data",file)).Root!.Element(collection)!.Elements(entry).ToArray();
-        var vehicles=Rows("vehicles.xml","vehicles","vehicle");var weapons=Rows("weapons.xml","weapons","weapon");var ranges=Rows("ranges.xml","ranges","range");
-        var root=XElement.Parse(xml);root.Descendants("vehicle").Single().SetElementValue("pilot",4);
-        vehicles.Single(v=>v.Element("id")!.Value==c.Autosofts!.Drones[0].SourceId.ToString()).SetElementValue("pilot",4);
-        weapons.Single(w=>w.Element("id")!.Value==c.Autosofts!.Drones[0].Weapons![0].SourceId.ToString()).SetElementValue("accuracy",9);
-        var modifiers=XElement.Parse("<modifiers><short>-2</short><medium>-3</medium><long>-4</long><extreme>-6</extreme></modifiers>");
-        var profiles=SessionDroneAttackSources.Capture(root.ToString(),c.Autosofts!,vehicles,weapons,ranges,modifiers);
-        var changed=c with {Autosofts=c.Autosofts! with {Attacks=profiles}};
-        var r=SessionDroneAttackLoadoutQuery.Review("sr5",changed,Selection(changed));
-        Assert.IsTrue(r.CanRoll,r.AttackBlocker);Assert.AreEqual(5,r.DicePool);Assert.AreEqual(9,r.Source!.Accuracy);
-        modifiers.Element("short")!.Value="unknown";
-        profiles=SessionDroneAttackSources.Capture(root.ToString(),c.Autosofts!,vehicles,weapons,ranges,modifiers);
-        Assert.IsFalse(SessionDroneAttackLoadoutQuery.Review("sr5",c with {Autosofts=c.Autosofts! with {Attacks=profiles}},Selection(c)).CanRoll);
+        var root = XElement.Parse(AssignedFixture());
+        var catalog = Catalog(AssignedFixture());
+        var drone = catalog.Autosofts!.Drones.Single();
+        var savedVehicle = root.Descendants("vehicle").Single();
+        savedVehicle.SetElementValue("pilot", 4);
+        savedVehicle.SetElementValue("devicerating", 4);
+        var directory = Directory.CreateTempSubdirectory("chummer-drone-attack-");
+        try
+        {
+            // The equipment owner and range calculation must read the same effective
+            // source rows, including changes to the chassis and mounted weapon.
+            string data = Directory.CreateDirectory(Path.Combine(directory.FullName, "Chummer", "data")).FullName;
+            string source = Path.Combine(CharacterDroneAutosoftTests.CoreRoot, "Chummer", "data");
+            foreach (var file in Directory.EnumerateFiles(source, "*.xml"))
+                File.Copy(file, Path.Combine(data, Path.GetFileName(file)));
+
+            XElement[] ChangeRow(string file, string collection, string element, Guid id, string field, int value)
+            {
+                string path = Path.Combine(data, file);
+                var document = XDocument.Load(path);
+                var rows = document.Root!.Element(collection)!.Elements(element).ToArray();
+                rows.Single(row => (string?)row.Element("id") == id.ToString()).SetElementValue(field, value);
+                document.Save(path);
+                return rows;
+            }
+            var vehicles = ChangeRow("vehicles.xml", "vehicles", "vehicle", drone.SourceId, "pilot", 4);
+            var weapons = ChangeRow("weapons.xml", "weapons", "weapon", drone.Weapons!.Single().SourceId, "accuracy", 9);
+            var ranges = XDocument.Load(Path.Combine(data, "ranges.xml")).Root!.Element("ranges")!.Elements("range").ToArray();
+            var modifiers = XElement.Parse("<modifiers><short>-2</short><medium>-3</medium><long>-4</long><extreme>-6</extreme></modifiers>");
+            string xml = root.ToString(SaveOptions.DisableFormatting);
+            var context = CharacterDroneAutosoftTests.Resolver(directory.FullName).TryCreateContext(xml)!;
+            CharacterCareerGearEquipmentCatalog Capture() => catalog with
+            {
+                Autosofts = catalog.Autosofts with
+                {
+                    Attacks = SessionDroneAttackSources.Capture(xml, catalog.Autosofts, vehicles, weapons, ranges, modifiers, context)
+                }
+            };
+            var changed = Capture();
+            var review = SessionDroneAttackLoadoutQuery.Review("sr5", changed, Selection(changed));
+            Assert.IsTrue(review.CanRoll, review.AttackBlocker);
+            Assert.AreEqual(5, review.DicePool);
+            Assert.AreEqual(9, review.Source!.Accuracy);
+            modifiers.Element("short")!.Value = "unknown";
+            var invalid = Capture();
+            Assert.IsFalse(SessionDroneAttackLoadoutQuery.Review("sr5", invalid, Selection(invalid)).CanRoll);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 }
