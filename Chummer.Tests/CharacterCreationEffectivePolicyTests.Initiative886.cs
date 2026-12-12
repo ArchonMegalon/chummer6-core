@@ -222,10 +222,23 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Assert.AreEqual(25, reviewed.Value.Balances.CreationKarmaTotal);
             Assert.AreEqual(21, reviewed.Value.Balances.RemainingCreationKarma);
             Assert.AreEqual(0, reviewed.Value.Balances.KarmaOverspend);
-            var cash = Success425(service.LoadStartingCashWithCampaign(stamp, context.WorkspaceId, proposal, campaign));
+            // This fixture has no purchased lifestyle. Resolve the real default
+            // terms after the explicit Complete gate above, without running that
+            // same full review again merely to choose a legal cash roll. The
+            // owner-bound Review and Apply below independently re-resolve and
+            // validate these terms, source capture, campaign and current revision.
+            Assert.IsNotNull(reviewed.Value.Lifestyles);
+            Assert.IsNull(reviewed.Value.Lifestyles.StartingLifestyleId);
+            Assert.AreEqual(0, reviewed.Value.Lifestyles.Lifestyles.Count);
+            var cashContext = context.Resolver.TryCreateContext(baseline.Document.Content);
+            Assert.IsNotNull(cashContext);
+            Assert.IsTrue(cashContext.TryResolveCreationDefaultStartingNuyen(out var cash));
+            Assert.IsNotNull(cash);
+            Assert.IsTrue(CharacterCreationFinalizationStartingCashRules.SourcesMatch(cash, reviewed.Value.Lifestyles.Authority));
             var admitted = Success425(service.ReviewWithCampaign(stamp, context.WorkspaceId, proposal,
                 new(cash.AuthorityDigest, cash.Dice * 3), campaign));
             projection = admitted.Projection;
+            Assert.AreEqual(JsonSerializer.Serialize(cash), JsonSerializer.Serialize(projection.StartingCash.Source));
             Assert.AreEqual(21, projection.KarmaBeforeCarryover);
             Assert.AreEqual(Math.Min(21, projection.CarryoverPolicy.MaximumKarma), projection.KarmaRemaining);
             Assert.AreEqual(2, projection.PhysicalInitiative886!.BaseDice);
