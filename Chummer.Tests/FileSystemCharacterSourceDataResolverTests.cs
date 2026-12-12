@@ -1763,7 +1763,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
         var inputs = context.GetType().GetField("_sourceInputs", flags)!.GetValue(context)!;
         var resolve = context.GetType().GetMethods(flags)
             .Single(method => method.Name == "TryResolveTarget" && method.GetParameters().Length == 6);
-        var enter = inputs.GetType().GetMethod("Enter")!;
+        var enter = inputs.GetType().GetMethod("Enter", Type.EmptyTypes)!;
         XElement? ReadRow(string id = CanonicalLifeModuleSettingsId)
         {
             object?[] args = ["settings.xml", new[] { "settings" }, "setting", id, string.Empty, null];
@@ -1812,7 +1812,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             | System.Reflection.BindingFlags.NonPublic;
         var inputs = context.GetType().GetField("_sourceInputs", flags)!.GetValue(context)!;
         var enumerate = context.GetType().GetMethod("TryEnumerateTargets", flags)!;
-        var enter = inputs.GetType().GetMethod("Enter")!;
+        var enter = inputs.GetType().GetMethod("Enter", Type.EmptyTypes)!;
         XElement[] ReadRows(params string[] containers)
         {
             object?[] arguments = ["qualities.xml", containers.Length == 0 ? new[] { "qualities" } : containers, "quality", null];
@@ -5388,7 +5388,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance
                 | System.Reflection.BindingFlags.NonPublic;
             var inputs = context.GetType().GetField("_sourceInputs", flags)!.GetValue(context)!;
-            using var active = (IDisposable)inputs.GetType().GetMethod("Enter")!.Invoke(inputs, null)!;
+            using var active = (IDisposable)inputs.GetType().GetMethod("Enter", Type.EmptyTypes)!.Invoke(inputs, null)!;
             int validations = resolver.LastSourceInputSnapshotDiagnostics!.ValidationReadCount;
             ReadPrerequisiteProjection(context);
             Assert.IsTrue(resolver.LastSourceInputSnapshotDiagnostics.ValidationReadCount > validations,
