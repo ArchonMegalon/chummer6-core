@@ -38,12 +38,12 @@ $process = Start-Process -FilePath $powerShell -ArgumentList '-NoLogo','-NoProfi
 Write-Output 'Started the standard-user Windows test process.'
 try {
     if (-not $process.WaitForExit(65 * 60 * 1000)) { throw 'Windows tests exceeded 65 minutes' }
-    if ($process.ExitCode -ne 0 -or -not (Test-Path "$out\nine.trx")) {
+    if ($process.ExitCode -ne 0 -or -not (Test-Path "$out\native-windows.trx")) {
         if (Test-Path "$out\error.txt") { Write-Output (Get-Content "$out\error.txt" -TotalCount 1) }
         throw "Windows test process failed (exit $($process.ExitCode))."
     }
 } finally { $process.Dispose() }
 
 Set-Location "$root\core"
-python scripts/ai/verify-hosted-ntfs.py "$root\windows-selection.json" "$out\nine.trx" $graph.FullName
+python scripts/ai/verify-hosted-ntfs.py "$root\windows-selection.json" "$out\native-windows.trx" $graph.FullName
 if ($LASTEXITCODE -ne 0) { throw 'Native result verification failed' }

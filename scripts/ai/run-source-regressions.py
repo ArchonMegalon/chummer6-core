@@ -619,7 +619,7 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--plan-only', action='store_true')
     parser.add_argument('--hosted-windows', action='store_true',
-                        help='verify the Linux results and export the exact nine cases for the Windows Actions job')
+                        help='verify the Linux results and export the selected native cases for the Windows Actions job')
     parser.add_argument('--reconcile', action='store_true', help='recheck preserved Linux originals and live owner status; no execution')
     parser.add_argument('--sdk-version', default=SDK, help='override only for explicit cached-binary discovery')
     hosted = parser.add_mutually_exclusive_group()
@@ -692,7 +692,7 @@ def main():
         return
     write_json(output / 'plan.json', plan)
     # Existing CI logs carry the measured public source/compiled hashes and
-    # nine test identities to the release controller. Keep host paths private.
+    # selected Windows test identities to the release controller. Keep host paths private.
     print("Native Windows inputs " + json.dumps({
         'plan_only': False, 'selected': [{'fqn': row['fqn'], 'display': row['display'], 'id': row['id']}
                                         for row in windows], 'inputs': plan['inputs']},
@@ -716,7 +716,7 @@ def finish_coverage(output, plan, completed):
     coverage = platforms.assess_coverage(plan['selected'], plan['batches'], completed, verify_trx, plan['inputs'])
     write_json(output / 'platform-coverage.json', coverage)
     if coverage['outcome'] != 'Passed':
-        raise ValueError(f"{coverage['linux_rows']} Linux rows passed; nine native Windows rows unverified: "
+        raise ValueError(f"{coverage['linux_rows']} Linux rows passed; {coverage['required_rows'] - coverage['linux_rows']} native Windows rows unverified: "
                          + coverage['windows']['reason'])
     write_json(output / 'summary.json', {"outcome": "Passed", "rows": len(plan['selected']), "batches": completed,
                                        "assembly_sha256": plan['assembly_sha256'], "windows": coverage['windows']})

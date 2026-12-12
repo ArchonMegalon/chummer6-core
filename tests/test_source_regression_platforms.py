@@ -114,11 +114,11 @@ class PlatformTests(unittest.TestCase):
         discovery = {key: self.inputs[key] for key in ('assembly_sha256', 'adapter_sha256')}
         discovery['cases'] = native
         result = platforms.verify_originals(self.inputs, self.windows, discovery, xml(native), shards.verify_trx)
-        self.assertEqual(9, result['original_rows_verified'])
+        self.assertEqual(len(self.windows), result['original_rows_verified'])
         self.assertFalse(result['qualified'])  # A synthetic fixture NEVER confers authority.
         for raw in (xml(native[:-1]), xml(native).replace(b'outcome="Passed"', b'outcome="Failed"', 1),
                     xml(native).replace(b'outcome="Passed"', b'outcome="NotExecuted"', 1),
-                    xml(native).replace(b'total="9"', b'total="8"')):
+                    xml(native).replace(f'total="{len(native)}"'.encode(), b'total="0"')):
             with self.assertRaises(ValueError):
                 platforms.verify_originals(self.inputs, self.windows, discovery, raw, shards.verify_trx)
         discovery['assembly_sha256'] = 'f' * 64
@@ -132,13 +132,13 @@ class PlatformTests(unittest.TestCase):
         plan = {'selected': self.local + self.windows, 'batches': [self.local], 'inputs': self.inputs,
                 'assembly_sha256': self.inputs['assembly_sha256']}
         with mock.patch.object(platforms, 'owner_status', side_effect=ValueError('missing')):
-            with self.assertRaisesRegex(ValueError, 'nine native'):
+            with self.assertRaisesRegex(ValueError, '10 native'):
                 shards.finish_coverage(self.path, plan, completed)
         self.assertFalse((self.path / 'summary.json').exists())
         owner_result = self.check()
         with mock.patch.object(platforms, 'owner_status', return_value=owner_result):
             shards.finish_coverage(self.path, plan, completed)
-            self.assertEqual(10, json.loads((self.path / 'summary.json').read_text())['rows'])
+            self.assertEqual(len(self.local) + len(self.windows), json.loads((self.path / 'summary.json').read_text())['rows'])
             for done in ([], completed * 2, [{**completed[0], 'rows': 99}]):
                 with self.assertRaises(ValueError):
                     shards.finish_coverage(self.path, plan, done)
@@ -184,15 +184,15 @@ class PlatformTests(unittest.TestCase):
               mock.patch.object(platforms, 'bind_candidate_inputs', return_value=self.inputs),
               mock.patch.object(shards, 'run_batches', side_effect=run) as batches,
               mock.patch.object(platforms, 'owner_status', side_effect=ValueError('missing')) as status):
-            with self.assertRaisesRegex(ValueError, 'nine native'):
+            with self.assertRaisesRegex(ValueError, '10 native'):
                 shards.main()
             self.assertFalse((output / 'summary.json').exists())
             status.side_effect = None
-            status.return_value = {'status': 'passed', 'rows': 9, 'status_id': 42}
+            status.return_value = {'status': 'passed', 'rows': len(self.windows), 'status_id': 42}
             with mock.patch.object(sys, 'argv', command + ['--reconcile']):
                 shards.main()
             batches.assert_called_once()
-            self.assertEqual(10, json.loads((output / 'summary.json').read_text())['rows'])
+            self.assertEqual(len(self.local) + len(self.windows), json.loads((output / 'summary.json').read_text())['rows'])
 
 
 class CandidateBindingTests(unittest.TestCase):
@@ -471,7 +471,7 @@ class HostedBundleTests(unittest.TestCase):
         self.assertEqual(self.plan['windows_required'], handoff['cases'])
         summary = json.loads((self.output / 'linux-summary.json').read_text())
         self.assertEqual(self.plan['linux_rows'], summary['linux_rows'])
-        self.assertEqual(9, summary['windows_rows_pending'])
+        self.assertEqual(10, summary['windows_rows_pending'])
         # Even after a prior good aggregate, missing evidence removes the handoff.
         shutil.rmtree(self.results / 'core-linux-123-2-1')
         with self.assertRaisesRegex(ValueError, 'missing or unexpected'):
@@ -563,14 +563,14 @@ class HostedBundleTests(unittest.TestCase):
                 shards.run_hosted_shard(self.root, plan, self.plan_hash, seed, relative, 0, folder)
         self.assertFalse((folder / 'shard.json').exists())
 
-    def test_large_plan_preserves_all_4303_rows_and_705_batches(self):
+    def test_large_plan_preserves_all_required_rows_and_705_batches(self):
         # Synthetic scale model, explicitly not rediscovery of the product DLL.
         rows = [case('phase-' + str(i), *name.rsplit('.', 1))
                 for i, name in enumerate(shards.RETAINED_PHASES)]
         rows += [case(f'{i}-{j}', 'Chummer.Tests.CharacterCreationEffectivePolicyTests',
                       f'Synthetic{i:03}', f'Synthetic{i:03}({j})')
                  for i in range(703) for j in range(7 if i < 74 else 6)]
-        self.assertEqual(4303, len(rows + native_rows()))
+        self.assertEqual(4304, len(rows + native_rows()))
         batches = shards.partition(rows)
         self.assertEqual(705, len(batches))
         assignments = shards.hosted_partition(batches)

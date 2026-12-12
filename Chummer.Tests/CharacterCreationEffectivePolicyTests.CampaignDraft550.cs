@@ -238,7 +238,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var secondReceipt = Success425(service.ApplyDraftWithCampaign(owners.Capture(), second.Command,
             CharacterCreationCampaignExecutionContext.Capture(second.Authority, CharacterCreationCampaignPhase.Apply)));
         Assert.AreEqual(2, Manifest418(context)["CommittedDraftCampaigns"]!.AsArray().Count);
-        Assert.AreEqual(firstHistory, Manifest418(context)["CommittedDraftCampaigns"]![0]!.ToJsonString());
+        // Committed drafts are stored in receipt-digest order. Locate the first
+        // receipt by identity even when the new digest sorts ahead of it.
+        var retainedFirst = Manifest418(context)["CommittedDraftCampaigns"]!.AsArray()
+            .Single(entry => entry!["ReceiptDigest"]!.GetValue<string>() == history.ReceiptDigest);
+        Assert.AreEqual(firstHistory, retainedFirst!.ToJsonString());
         string draftHistory = Manifest418(context)["CommittedDraftCampaigns"]!.ToJsonString();
 
         // Existing Career path must still work after campaign-bound draft history.
