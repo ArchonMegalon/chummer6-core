@@ -1,4 +1,6 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
@@ -523,7 +525,7 @@ public sealed class DefaultBuildGhostRuleAuthorityResolver : IBuildGhostRuleAuth
                 intent.RuleId);
         }
 
-        RulesetCapabilityInvocationResult invocation;
+        RulesetCapabilityInvocationResult? invocation;
         try
         {
             invocation = await _capabilities.InvokeAsync(
@@ -536,6 +538,9 @@ public sealed class DefaultBuildGhostRuleAuthorityResolver : IBuildGhostRuleAuth
                         Source: BuildGhostRuleAuthorityContractVersions.RequestV1),
                     cancellationToken)
                 .ConfigureAwait(false);
+            // Capture the complete adapter-owned graph before checking it. The
+            // authority reread below must return exactly this checked observation.
+            invocation = new CapabilityResultSnapshot().Capture(invocation);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -602,10 +607,87 @@ public sealed class DefaultBuildGhostRuleAuthorityResolver : IBuildGhostRuleAuth
             intent.IntentId,
             intent.RuleId,
             active.Binding,
-            invocation.Output,
+            invocation!.Output,
             invocation.Explain,
-            sourceAnchors!.ToArray(),
+            sourceAnchors!,
             UncertaintyReason: null);
+    }
+
+    private sealed class CapabilityResultSnapshot
+    {
+        private readonly Dictionary<RulesetCapabilityValue, RulesetCapabilityValue> _values = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<RulesetCapabilityValue> _capturing = new(ReferenceEqualityComparer.Instance);
+
+        public RulesetCapabilityInvocationResult? Capture(RulesetCapabilityInvocationResult? invocation)
+            => invocation is null ? null : invocation with
+            {
+                Output = CaptureValue(invocation.Output),
+                Diagnostics = CaptureList(invocation.Diagnostics, diagnostic => diagnostic is null ? null! : diagnostic with
+                {
+                    MessageParameters = CaptureList(diagnostic.MessageParameters, CaptureParameter)
+                })!,
+                Explain = CaptureExplain(invocation.Explain)
+            };
+
+        private RulesetExplainTrace? CaptureExplain(RulesetExplainTrace? explain)
+            => explain is null ? null : explain with
+            {
+                FinalValue = CaptureValue(explain.FinalValue),
+                SummaryParameters = CaptureList(explain.SummaryParameters, CaptureParameter)!,
+                Providers = CaptureList(explain.Providers, provider => provider is null ? null! : provider with
+                {
+                    Steps = CaptureList(provider.Steps, step => step is null ? null! : step with
+                    {
+                        ExplanationParameters = CaptureList(step.ExplanationParameters, CaptureParameter)!,
+                        Evidence = CaptureList(step.Evidence, CaptureEvidence)
+                    })!,
+                    Evidence = CaptureList(provider.Evidence, CaptureEvidence)
+                })!,
+                Evidence = CaptureList(explain.Evidence, CaptureEvidence)
+            };
+
+        private RulesetExplainParameter CaptureParameter(RulesetExplainParameter parameter)
+            => parameter is null ? null! : parameter with { Value = CaptureValue(parameter.Value)! };
+
+        private RulesetEvidencePointer CaptureEvidence(RulesetEvidencePointer evidence)
+            => evidence is null ? null! : evidence with
+            {
+                LabelParameters = CaptureList(evidence.LabelParameters, CaptureParameter)
+            };
+
+        private RulesetCapabilityValue? CaptureValue(RulesetCapabilityValue? value)
+        {
+            if (value is null)
+                return null;
+            if (_values.TryGetValue(value, out RulesetCapabilityValue? captured))
+                return captured;
+
+            // A malformed adapter graph must fail through the unavailable path,
+            // rather than exhaust the stack or expose a retained cyclic value.
+            RuntimeHelpers.EnsureSufficientExecutionStack();
+            if (!_capturing.Add(value))
+                throw new InvalidOperationException("Cyclic capability result value.");
+            try
+            {
+                captured = value with
+                {
+                    Items = CaptureList(value.Items, item => CaptureValue(item)!),
+                    Properties = value.Properties is null ? null : new ReadOnlyDictionary<string, RulesetCapabilityValue>(
+                        value.Properties.ToDictionary(pair => pair.Key, pair => CaptureValue(pair.Value)!, StringComparer.Ordinal))
+                };
+                _values.Add(value, captured);
+                return captured;
+            }
+            finally
+            {
+                _capturing.Remove(value);
+            }
+        }
+
+        // Preserve nulls and exact field shapes for the existing validation;
+        // only collection ownership changes at this boundary.
+        private static IReadOnlyList<T>? CaptureList<T>(IReadOnlyList<T>? values, Func<T, T> capture)
+            => values is null ? null : Array.AsReadOnly(values.Select(capture).ToArray());
     }
 
     private static BuildGhostActiveRuleAuthority? CaptureAuthority(BuildGhostActiveRuleAuthority? authority)
