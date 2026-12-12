@@ -36,12 +36,6 @@ jobs:
         run: |
           $env:GITHUB_SHA = '57eaae84154fb5f524f6e91d8203bbdca50a1f88'
           if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
-          $runner = (Resolve-Path 'scripts/ai/run-ordinary-windows-tests.ps1').Path
-          $lines = [IO.File]::ReadAllLines($runner)
-          $commands = @(0..($lines.Length - 1) | Where-Object { $lines[$_].TrimStart().StartsWith('& $dotnet vstest $assembly ') })
-          if ($commands.Count -ne 1) { throw 'No unique original vstest command' }
-          $lines[$commands[0]] += ' *> "$out\vstest-output.txt"'
-          [IO.File]::WriteAllLines($runner, $lines)
           ./scripts/ai/run-hosted-ntfs.ps1
       - name: Identify failing tests and runner errors
         if: always()
@@ -74,10 +68,17 @@ jobs:
               }
             }
           } else { Write-Output 'The original vstest process did not produce a TRX.' }
-          $capture = Join-Path $result 'vstest-output.txt'
+          $capture = Join-Path $result 'vstest.log'
           if (Test-Path -LiteralPath $capture) {
             $output = [IO.File]::ReadAllText($capture)
             foreach ($word in 'No test matches','Could not find','Could not load file or assembly','Test Run Aborted','Access is denied','The active test run was aborted','testhost','No suitable test runtime provider') {
               if ($output -match [regex]::Escape($word)) { Write-Output "vstest diagnostic: $word" }
+            }
+
+
+            foreach ($m in [regex]::Matches($output,'(?i)\b(?:[a-z][a-z0-9_]*\.)*[a-z][a-z0-9_]*(?:Exception|Error)\b') | Select-Object -First 10) { Write-Output "Runner exception: $($m.Value)" }
+            foreach ($line in ($output -split "\r?\n")) {
+              if ($line -match '(?i)(?:\bfailed\s+|\bat\s+)(Chummer\.[A-Za-z0-9_.]+)') { Write-Output "Runner failure frame: $($Matches[1])" }
+              if ($line -match '(?i)([A-Za-z0-9_.-]+\.dll)') { Write-Output "Runner assembly: $($Matches[1])" }
             }
           }
