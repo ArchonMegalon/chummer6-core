@@ -7,6 +7,8 @@ Set-Location $root
 git -c core.autocrlf=false -c core.longpaths=true clone --quiet --no-checkout --no-hardlinks $source core
 if ($LASTEXITCODE -ne 0) { throw 'Core clone failed' }
 git -C core config core.autocrlf false
+# Canonical text fixtures are hashed byte-for-byte, including line endings.
+git -C core config core.eol lf
 git -C core config core.longpaths true
 git -C core checkout --quiet --detach $env:GITHUB_SHA
 if ($LASTEXITCODE -ne 0) { throw 'Core checkout failed' }
