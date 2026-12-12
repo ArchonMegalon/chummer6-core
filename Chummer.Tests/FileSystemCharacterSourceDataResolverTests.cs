@@ -1727,7 +1727,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic;
             var type = typeof(FileSystemCharacterSourceDataResolver).GetNestedType("SourceInputSnapshot", flags)!;
             // Reflection does not bind omitted optional constructor arguments.
-            object snapshot = Activator.CreateInstance(type, [null, false, false, null])!;
+            object snapshot = Activator.CreateInstance(type, [null, false, false, null, null])!;
             var read = type.GetMethod("ReadValidationBytes", flags | System.Reflection.BindingFlags.Instance)!
                 .CreateDelegate<Func<string, byte[], bool>>(snapshot);
             for (int i = 0; i < 8; i++) Assert.IsTrue(read(path, expected));
@@ -2274,7 +2274,8 @@ public sealed class FileSystemCharacterSourceDataResolverTests
                 string.Join(',', blockers));
             Assert.AreEqual(50m, budget.BasketCost);
             var line = lines.Single();
-            string digest = new('a', 64);
+            string digest = "sha256:" + new string('a', 64);
+            Assert.IsFalse(CharacterCreationLegacySourceProjector.TryBuildGear(line, digest[7..], out _));
             Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildGear(line, digest, out var saved));
             Assert.AreEqual(sourceId, saved.Element("sourceid")!.Value);
             Assert.AreEqual("0", saved.Element("rating")!.Value);
