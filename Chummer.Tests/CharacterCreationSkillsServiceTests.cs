@@ -640,6 +640,7 @@ public sealed partial class CharacterCreationSkillsServiceTests
         {
             Binding = preview.Binding with { SkillsAuthorityDigest = catalog.AuthorityDigest },
             Skills = oldRows,
+            ChoiceOriginsDigest = null,
             ActiveSkillPointBudget = preview.ActiveSkillPointBudget with
             { Used = preview.ActiveSkillPointBudget.Used + (obsoleteChoices ? 2 : 0),
                 Remaining = preview.ActiveSkillPointBudget.Remaining - (obsoleteChoices ? 2 : 0) },
@@ -656,13 +657,14 @@ public sealed partial class CharacterCreationSkillsServiceTests
             GroupAllocations = old.GroupAllocations.OrderBy(item => item.GroupId, StringComparer.Ordinal).ToArray(),
             oldCommand.PreviewDigest, ExplicitlyConfirmed = true
         });
-        old = old with { SkillsAuthorityDigest = catalog.AuthorityDigest, Skills = oldRows, Allocations = oldChoices,
+        // The old schema predates captured choice origins and commands.
+        old = old with { ChoiceOrigins = null, SkillsAuthorityDigest = catalog.AuthorityDigest, Skills = oldRows, Allocations = oldChoices,
             ActivePointUsed = (int)oldPreview.ActiveSkillPointBudget.Used,
             SourceAnchorIds = initial.PrerequisiteDraft!.SourceAnchorIds.Concat(catalog.SourceAnchorIds)
                 .Distinct(StringComparer.Ordinal).OrderBy(item => item, StringComparer.Ordinal).ToArray(),
             LastPreviewDigest = oldPreview.PreviewDigest, LastCommandDigest = commandDigest, DraftDigest = string.Empty };
         old = old with { DraftDigest = CharacterCreationSkillsDraftIntegrity.ComputeDigest(old) };
-        var receipt = confirmed.Value! with { SkillsAuthorityDigest = catalog.AuthorityDigest, DraftDigest = old.DraftDigest,
+        var receipt = confirmed.Value! with { ChoiceCommand = null, SkillsAuthorityDigest = catalog.AuthorityDigest, DraftDigest = old.DraftDigest,
             PreviewDigest = old.LastPreviewDigest, CommandDigest = commandDigest,
             ActivePointsRemaining = old.ActivePointTotal - old.ActivePointUsed, ReceiptDigest = string.Empty };
         receipt = receipt with { ReceiptDigest = CharacterCreationSkillsDigest.ComputeReceipt(receipt) };
@@ -969,11 +971,21 @@ public sealed partial class CharacterCreationSkillsServiceTests
                 CharacterCreationSkillsBlockers.GroupInvalid,
                 CharacterCreationSkillsBlockers.GroupBroken,
                 CharacterCreationSkillsBlockers.NativeLanguageInvalid,
-                CharacterCreationSkillsBlockers.NativeLanguageLimitExceeded,
-                CharacterCreationSkillsBlockers.ActiveBudgetExceeded
+                CharacterCreationSkillsBlockers.NativeLanguageLimitExceeded
             ];
             foreach (string blocker in expected)
                 CollectionAssert.Contains(invalid.Blockers.ToList(), blocker);
+            Assert.IsFalse(invalid.Value!.ActiveSkillPointBudget.Used > invalid.Value.ActiveSkillPointBudget.Total,
+                "The group already pays for its members' base ratings.");
+
+            var overspend = authority.ActiveSkills.Where(skill => !skill.RequiresFlyMovement)
+                .Select(skill => new CharacterCreationSkillAllocation(
+                    skill.SourceSkillId, CharacterCreationSkillKinds.Active, 6, null, false))
+                .ToArray();
+            var overBudget = service.Preview(new(state.Binding, overspend, []));
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, overBudget.Outcome);
+            Assert.IsTrue(overBudget.Value!.ActiveSkillPointBudget.Used > overBudget.Value.ActiveSkillPointBudget.Total);
+            CollectionAssert.Contains(overBudget.Blockers.ToList(), CharacterCreationSkillsBlockers.ActiveBudgetExceeded);
         });
     }
 
