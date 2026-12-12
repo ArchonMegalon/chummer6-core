@@ -479,8 +479,9 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         var files = Snapshot(context);
         var request = RetainingRequest(inputs);
         var choices = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs);
-        var baseline = CharacterCreationSkillsService.PreviewWithProposedAttributes(inputs.Skills,
-            choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations);
+        // Both quotes use the same Karma policy, including its source anchors for funded groups.
+        var baseline = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills,
+            choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, []);
         Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, baseline.Outcome, string.Join(",", baseline.Blockers));
         // Select an actual admitted free grant, not an arbitrary catalog skill.
         var grant = baseline.Value!.Skills.Where(row => row.Kind == CharacterCreationSkillKinds.Active
