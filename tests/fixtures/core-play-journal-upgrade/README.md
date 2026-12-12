@@ -42,7 +42,7 @@ this packet:
 ```sh
 retained=/path/to/core-checkout-with-both-revisions
 references=/path/to/compatible-managed-assemblies
-python3 Chummer.Tests/Fixtures/CorePlayJournalUpgrade/run.py \
+python3 tests/fixtures/core-play-journal-upgrade/run.py \
   --source-repo "$retained" \
   --references "$references" \
   --candidate 3c52d74 \
@@ -63,7 +63,7 @@ checks, and fresh-journal controls passed. With the repair, all 16 cases passed,
 To test a candidate repair, use the same references and retained objects:
 
 ```sh
-python3 Chummer.Tests/Fixtures/CorePlayJournalUpgrade/run.py \
+python3 tests/fixtures/core-play-journal-upgrade/run.py \
   --source-repo "$retained" \
   --references "$references" \
   --candidate-repo /absolute/path/to/repair/checkout \
