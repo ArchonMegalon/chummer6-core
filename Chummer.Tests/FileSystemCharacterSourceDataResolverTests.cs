@@ -2388,7 +2388,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     [TestMethod]
     [DataRow(SettingsId, 3)]
     [DataRow(CanonicalSumToTenSettingsId, 3)]
-    [DataRow(CanonicalLifeModuleSettingsId, 5)]
+    [DataRow(CanonicalLifeModuleSettingsId, 8)]
     [DataRow("fe7bb0d9-3cd9-4a75-825e-135b95a4f3ef", 5)]
     public void Metatype_catalog_cache_preserves_profiles_and_karma_base_bonuses(string profile, int options)
     {
@@ -2402,21 +2402,38 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             ("b3259991-b315-4dbe-ae3c-51f71a1116e2", "Elf"),
             ("8ed6892f-88e6-42d0-a704-b805778ec13e", "Ork")
         ];
-        (string Id, string Label)[] expectedMetatypes = options == 5
+        bool usesKarmaBonuses = profile == CanonicalLifeModuleSettingsId
+            || profile == "fe7bb0d9-3cd9-4a75-825e-135b95a4f3ef";
+        (string Id, string Label)[] expectedMetatypes = usesKarmaBonuses
             ? [.. legacyMetatypes,
                 ("08f2c9cc-f9f8-4f1a-9efb-63555af71788", "Dwarf"),
                 ("77fa1ed8-f4e6-4763-9f0b-f125318b9782", "Troll")]
             : legacyMetatypes;
+        const string pixieId = "2f51fff5-131a-465d-b054-b64d54059f28";
+        if (profile == CanonicalLifeModuleSettingsId)
+            expectedMetatypes = [.. expectedMetatypes,
+                ("8768ec05-4fbb-43ae-b3ba-94ba57610069", "Centaur"),
+                ("7a096dc7-b1cb-4df8-b17e-9f28bf8f6d99", "Sasquatch"),
+                (pixieId, "Pixie")];
         CollectionAssert.AreEquivalent(expectedMetatypes,
             first.Options.Select(option => (option.OptionId, option.Label)).ToArray());
         foreach (var option in first.Options)
         {
-            Assert.IsTrue(option.IsEnabled);
-            Assert.HasCount(0, option.Blockers);
+            if (option.OptionId == pixieId)
+            {
+                // The default Life Modules profile enables SR5 and RF. Pixie's Vanishing power requires HS.
+                Assert.IsFalse(option.IsEnabled);
+                CollectionAssert.AreEqual(new[] { "life-module-pixie-source-closure-unavailable" }, option.Blockers.ToArray());
+            }
+            else
+            {
+                Assert.IsTrue(option.IsEnabled);
+                Assert.HasCount(0, option.Blockers);
+            }
             if (legacyMetatypes.Any(metatype => metatype.Id == option.OptionId))
                 Assert.IsNull(option.BaseBonuses);
         }
-        if (options == 5)
+        if (usesKarmaBonuses)
         {
             var dwarf = first.Options.Single(option => option.OptionId == "08f2c9cc-f9f8-4f1a-9efb-63555af71788").BaseBonuses;
             var troll = first.Options.Single(option => option.OptionId == "77fa1ed8-f4e6-4763-9f0b-f125318b9782").BaseBonuses;
