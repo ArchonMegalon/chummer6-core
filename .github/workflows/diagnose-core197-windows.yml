@@ -36,6 +36,12 @@ jobs:
         run: |
           $env:GITHUB_SHA = '57eaae84154fb5f524f6e91d8203bbdca50a1f88'
           if ((git rev-parse HEAD).Trim() -ne $env:GITHUB_SHA) { throw 'Unexpected source revision' }
+          $harness = (Resolve-Path scripts/ai/run-hosted-ntfs.ps1).Path
+          $source = [IO.File]::ReadAllText($harness)
+          $needle = 'git -C core config core.autocrlf false'
+          if ([regex]::Matches($source, [regex]::Escape($needle)).Count -ne 1) { throw 'Unexpected source checkout script' }
+          $source = $source.Replace($needle, $needle + [Environment]::NewLine + 'git -C core config core.eol lf')
+          [IO.File]::WriteAllText($harness, $source)
           ./scripts/ai/run-hosted-ntfs.ps1
       - name: Identify failing tests and runner errors
         if: always()
@@ -58,6 +64,7 @@ jobs:
               if ($id -match '^Chummer[.A-Za-z0-9_]+$') { Write-Output "Failing test: $id" }
               $summary = $r.SelectSingleNode('.//*[local-name()="Message"]')
               if ($null -ne $summary) {
+                foreach ($expected in [regex]::Matches($summary.InnerText,'CHUMMER_AMEND[A-Z0-9_]+ (?:XML digest mismatch: expected [a-f0-9]{64}, found [a-f0-9]{64}|requires exactly [0-9]+ pinned XML files; found [0-9]+|is missing required directory ''(?:lang|data)'')')) { Write-Output "Fixture validation: $($expected.Value)" }
                 foreach ($match in [regex]::Matches($summary.InnerText,'\b(?:[A-Za-z][A-Za-z0-9_]*\.)*[A-Za-z][A-Za-z0-9_]*(?:Exception|Error)\b') | Select-Object -First 4) {
                   Write-Output "Failure classification: $($match.Value)"
                 }
