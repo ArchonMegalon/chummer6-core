@@ -308,6 +308,13 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
                 MeleeWeaponTests = derived.MeleeWeaponTests.Select(t => t with {
                     UnpenalizedDicePool = null, DicePool = null,
                     UnavailableReason = "The current saved condition and sustaining authority is required." }).ToArray() } };
+        if (derived.RangedWeaponTests is { Count: > 0 }
+            && (workspace.SavedRevision != workspace.ContentRevision || !wounds
+                || sustaining is null && derived.SustainedSpellPreparation?.DicePoolPenalty is < 0))
+            authority = authority with { Derived = authority.Derived with {
+                RangedWeaponTests = derived.RangedWeaponTests.Select(t => t with {
+                    UnpenalizedDicePool = null,
+                    UnavailableReason = "The current saved condition and sustaining authority is required." }).ToArray() } };
         if (workspace.SavedRevision != workspace.ContentRevision && derived.SpiritFocusTests is { Count: > 0 })
             authority = authority with { Derived = SessionPlaySpiritFocus11098.Capture(authority.Derived, null) };
         return authority with { Binding = binding with { AuthorityDigest = Digest(authority) } };

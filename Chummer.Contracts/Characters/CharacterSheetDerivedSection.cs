@@ -36,6 +36,8 @@ public sealed record CharacterSheetDerivedSection(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterMeleeWeaponTest>? MeleeWeaponTests { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterRangedWeaponTest>? RangedWeaponTests { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DefenseUnavailableReason { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterSustainedSpellPreparationState? SustainedSpellPreparation { get; init; }
