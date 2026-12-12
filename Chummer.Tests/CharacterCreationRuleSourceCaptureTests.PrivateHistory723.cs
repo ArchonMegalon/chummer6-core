@@ -134,7 +134,7 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(new { notes = new[] { xml } });
         MethodInfo visitor = typeof(WorkspacePrivateRuleSourceClosure).GetMethod("ValidatePrivateText",
             BindingFlags.Static | BindingFlags.NonPublic)!;
-        var error = Assert.ThrowsExactly<TargetInvocationException>(() => visitor.Invoke(null, [json, null]));
+        var error = Assert.ThrowsExactly<TargetInvocationException>(() => visitor.Invoke(null, [json, null, null]));
         Assert.IsInstanceOfType<InvalidOperationException>(error.InnerException);
         Assert.AreEqual("Private rule inputs could not be admitted.", error.InnerException!.Message);
 
