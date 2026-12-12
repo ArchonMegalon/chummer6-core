@@ -21,8 +21,10 @@ public sealed partial class FileWorkspaceStore
                 return Refused();
             using var operation = AcquireWorkspaceOperation(expectedOwner.Owner, path, recoverStaleTempFiles: false);
             var record = ReadPrivateRecord(path);
+            // The retained contact projection is observed once, after its choices
+            // have been read and before any data is returned to the caller.
             var read = ReadGearWorkspaceCoreUnderLease(expectedOwner.Owner, id, path, owners, lease, expectedOwner,
-                deferFreeSpriteReadObservation: false, out _, out var environment,
+                deferFreeSpriteReadObservation: true, out _, out var environment,
                 completeReadObservation: true, cancellationToken: cancellationToken);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || saved.ContentRevision != revision
@@ -42,7 +44,7 @@ public sealed partial class FileWorkspaceStore
                 return IsCurrentSaveOwner(owners, expectedOwner, lease)
                     ? new(WorkspaceWizardOutcome.Legacy, snapshot) : Refused();
             }
-            current.ValidateReadObservation();
+            current.ValidateReadObservation(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             return IsCurrentSaveOwner(owners, expectedOwner, lease)
                 ? new(WorkspaceWizardOutcome.Available, snapshot) : Refused();

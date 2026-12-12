@@ -141,10 +141,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                     : null);
             var proposed = saved with { Document = replacement, ContentRevision = receipt.CommittedRevision,
                 SavedRevision = receipt.CommittedRevision };
-            // Limit this transaction-local reuse to the nonstructural attribute purchase.
-            // Other wizard actions retain their existing full reevaluation path.
-            bool reuseFrozenAttributeEvaluation = request.Action is WorkspaceAttributeAdvance;
-            var readmission = reuseFrozenAttributeEvaluation
+            // Run contacts select existing IDs and update only the auxiliary plan
+            // and receipt. The proposed workspace still gets a fresh admission.
+            bool reuseFrozenEvaluation = request.Action is WorkspaceAttributeAdvance or WorkspaceRunContacts;
+            var readmission = reuseFrozenEvaluation
                 ? current.Execution.ReadmitProposedCurrentEnvironmentForTransaction(saved, current.Capture,
                     _retainedCharacterQueries!, proposed, cancellationToken)
                 : current.Execution.ReadmitProposedCurrentEnvironment(saved, current.Capture,
@@ -174,8 +174,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 if (!IsCurrentSaveOwner(owners, expected, lease) || ReadContinuationSlotUnderLease(path) != slot
                     || CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)) != before)
                     throw new IOException("Wizard owner, continuation or original record changed.");
-                current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenAttributeEvaluation, cancellationToken: cancellationToken);
-                bool afterUnchanged = reuseFrozenAttributeEvaluation
+                current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation, cancellationToken: cancellationToken);
+                bool afterUnchanged = reuseFrozenEvaluation
                     ? execution.RevalidateFrozenTransaction(proposed, capture, _retainedCharacterQueries!, cancellationToken)
                     : execution.Revalidate(proposed, capture, _retainedCharacterQueries!, cancellationToken);
                 if (!afterUnchanged) throw new IOException("Wizard proposed current environment changed.");

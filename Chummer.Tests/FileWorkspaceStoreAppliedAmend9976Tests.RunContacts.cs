@@ -4,6 +4,7 @@ using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
@@ -126,6 +127,54 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.AreEqual(WorkspaceWizardOutcome.Replayed, CommitRunContacts(f, command).Outcome);
         Assert.AreEqual(clearedRevision, f.ReadCurrent().ContentRevision);
         Assert.AreEqual(0, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RunContacts2016_interrupted_publication_keeps_the_saved_plan_and_receipt_history(bool loseRules)
+    {
+        using var runner = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var request = RunContactsRequest(runner, Guid.NewGuid(), RunContactA);
+        var command = PreviewRunContacts(runner, request);
+        var stamp = runner.Owners.Capture();
+        string record = Directory.GetFiles(runner.State, runner.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(record);
+        using var document = System.Text.Json.JsonDocument.Parse(before);
+        string digest = document.RootElement.GetProperty("RetainedRuleSources")
+            .GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+        string archive = Directory.GetFiles(runner.State, digest["sha256:".Length..] + ".bin", SearchOption.AllDirectories).Single();
+        string heldArchive = archive + ".held";
+        using var cancelled = new CancellationTokenSource();
+        var fault = new StageFault9981(FileWorkspaceStoreFaultStage.AfterTempFileFlushed, (path, _) =>
+        {
+            if (!string.Equals(path, record, StringComparison.Ordinal)) return;
+            if (loseRules) File.Move(archive, heldArchive);
+            else cancelled.Cancel();
+        }, throwAfter: false);
+        var store = runner.CreateFaultingStore(fault);
+        Assert.IsTrue(runner.Owners.TryAcquire(stamp, out var lease));
+        try
+        {
+            using (lease)
+            {
+                var result = store.CommitWizardMutation(runner.Owners, stamp, lease!, command, cancelled.Token);
+                Assert.IsTrue(loseRules ? File.Exists(heldArchive) : cancelled.IsCancellationRequested);
+                Assert.AreEqual(WorkspaceWizardOutcome.Unknown, result.Outcome);
+            }
+        }
+        finally
+        {
+            if (File.Exists(heldArchive)) File.Move(heldArchive, archive);
+        }
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+        runner.Reopen();
+        Assert.IsTrue(runner.Owners.TryAcquire(stamp, out var freshLease));
+        using (freshLease)
+        {
+            var lookup = runner.Store.LookupWizardMutation(runner.Owners, stamp, freshLease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.NotFound, lookup.Outcome);
+        }
     }
 
     [TestMethod]
