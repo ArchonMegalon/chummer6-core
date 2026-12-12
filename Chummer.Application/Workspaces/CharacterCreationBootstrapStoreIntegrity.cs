@@ -18,6 +18,7 @@ public static class CharacterCreationBootstrapStoreIntegrity
         if (binding is null
             || auxiliary.Sr6LifePathReceipts is not null
             || auxiliary.Sr6LifePathPlayerStoryReceipts is not null
+            || auxiliary.Sr6LifePathProfileReceipts is not null
             || auxiliary.Sr6CreationFoundationDecisions is not null
             || auxiliary.CharacterCreationKarmaMetatypeDecisions is not null
             || auxiliary.CharacterCreationFoundationDraft is not null

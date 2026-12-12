@@ -1959,6 +1959,9 @@ public sealed partial class FileWorkspaceStore :
         if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6LifePathPlayerStoryReceipts),
                 JsonSerializer.Serialize(replacementState.Sr6LifePathPlayerStoryReceipts), StringComparison.Ordinal))
             return false;
+        if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6LifePathProfileReceipts),
+                JsonSerializer.Serialize(replacementState.Sr6LifePathProfileReceipts), StringComparison.Ordinal))
+            return false;
         if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6CareerAttributeReceipts),
                 JsonSerializer.Serialize(replacementState.Sr6CareerAttributeReceipts), StringComparison.Ordinal))
             return false;

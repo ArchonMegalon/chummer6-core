@@ -243,7 +243,8 @@ public sealed partial class Sr6LifePathTests
         public OwnerContextStamp Stamp => Owner.Capture();
         public CharacterWorkspaceId Id { get; }
         public Sr6CreationFoundationService Service { get; }
-        public Fixture(string method = Sr6CharacterCreationBuildMethods.LifePath, IOwnerContextLeaseAccessor? owner = null)
+        public Fixture(string method = Sr6CharacterCreationBuildMethods.LifePath, IOwnerContextLeaseAccessor? owner = null,
+            bool checkpoint = false)
         {
             Owner = owner ?? new LocalOwnerContextAccessor();
             Store = new FileWorkspaceStore(Directory, Fault);
@@ -259,6 +260,8 @@ public sealed partial class Sr6LifePathTests
             Assert.IsNotNull(created.Value, string.Join(",", created.Blockers));
             Id = created.Value.WorkspaceId;
             Service = new(Store, Owner);
+            if (checkpoint)
+                Assert.IsTrue((Owner.Current.IsLocalSingleUser ? Store.SaveCheckpoint(Id, 1) : Store.SaveCheckpoint(Owner.Current, Id, 1)).Success);
         }
         public WorkspaceStoredDocument Read() => Owner.Current.IsLocalSingleUser ? Store.Get(Id).Value! : Store.Get(Owner.Current, Id).Value!;
         public void Dispose() { if (System.IO.Directory.Exists(Directory)) System.IO.Directory.Delete(Directory, true); }

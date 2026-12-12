@@ -38,7 +38,8 @@ public static partial class Sr6LifePathRules
             return Blocked<Sr6LifePathPlayerStoryCommit>(Sr6CreationFoundationBlockers.ConfirmationRequired);
         var loaded = Load(saved, content);
         if (loaded.Value is null) return new(loaded.Outcome, null, loaded.Blockers);
-        if (saved.Document.AuxiliaryState.Sr6LifePathReceipts?.Any(r => r.Command.OperationId == request.OperationId) == true)
+        if (saved.Document.AuxiliaryState.Sr6LifePathReceipts?.Any(r => r.Command.OperationId == request.OperationId) == true
+            || saved.Document.AuxiliaryState.Sr6LifePathProfileReceipts?.Any(r => r.Command.OperationId == request.OperationId) == true)
             return Blocked<Sr6LifePathPlayerStoryCommit>(Sr6CreationFoundationBlockers.OperationConflict);
         var prior = saved.Document.AuxiliaryState.Sr6LifePathPlayerStoryReceipts?
             .SingleOrDefault(r => r.Command.OperationId == request.OperationId);

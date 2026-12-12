@@ -7,6 +7,8 @@ namespace Chummer.Application.Characters;
 
 public interface ISr6CreationFoundationService
 {
+    CharacterCreationFoundationResult<Sr6LifePathProfileCommit> ConfirmLifePathProfile(OwnerContextStamp owner,
+        Sr6LifePathProfileConfirmRequest request);
     CharacterCreationFoundationResult<Sr6LifePathState> LoadLifePath(OwnerContextStamp owner, CharacterWorkspaceId workspaceId);
     CharacterCreationFoundationResult<Sr6LifePathPreview> PreviewLifePath(OwnerContextStamp owner,
         Sr6CreationFoundationBinding binding, Sr6LifePathSelection selection);
@@ -35,6 +37,8 @@ public interface ISr6CreationFoundationService
 
 public interface ISr6LifePathAtomicCommitCapability
 {
+    CharacterCreationFoundationResult<Sr6LifePathProfileCommit> CommitSr6LifePathProfile(OwnerScope owner,
+        Sr6LifePathProfileConfirmRequest request);
     CharacterCreationFoundationResult<Sr6LifePathCommit> CommitSr6LifePath(OwnerScope owner, Sr6LifePathConfirmRequest request);
     CharacterCreationFoundationResult<Sr6LifePathPlayerStoryCommit> CommitSr6LifePathPlayerStory(OwnerScope owner,
         Sr6LifePathPlayerStoryConfirmRequest request);

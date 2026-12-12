@@ -80,6 +80,9 @@ public sealed record WorkspaceDocumentAuxiliaryState(
     public IReadOnlyList<Sr6LifePathPlayerStoryReceipt>? Sr6LifePathPlayerStoryReceipts { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Sr6LifePathProfileReceipt>? Sr6LifePathProfileReceipts { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterCareerLifestyleMaintenanceReceipt>? CharacterCareerLifestyleMaintenanceReceipts { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -193,7 +196,7 @@ public sealed record WorkspaceDocumentAuxiliaryState(
                            && CharacterCareerPowerTransactions is null
                            && CharacterCareerInitiationTransactions is null
                            && CharacterCreationCompletionDrafts is null && Sr6CreationFoundationDecisions is null
-                           && Sr6LifePathReceipts is null && Sr6LifePathPlayerStoryReceipts is null
+                           && Sr6LifePathReceipts is null && Sr6LifePathPlayerStoryReceipts is null && Sr6LifePathProfileReceipts is null
                            && CharacterCreationLoadoutDraft is null
                            && CharacterCreationLoadoutReceipts is null
                            && CharacterCareerQualityTransactions is null

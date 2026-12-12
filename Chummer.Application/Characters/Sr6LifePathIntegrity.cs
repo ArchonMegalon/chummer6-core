@@ -5,7 +5,7 @@ using Chummer.Contracts.Workspaces;
 namespace Chummer.Application.Characters;
 
 /// <summary>Transport and ledger integrity only; the SR6 module must independently admit content.</summary>
-public static class Sr6LifePathIntegrity
+public static partial class Sr6LifePathIntegrity
 {
     public const int MaximumReceipts = 128;
     public static string Digest<T>(T value) => Sr6CreationFoundationIntegrity.Digest(value);
@@ -40,10 +40,11 @@ public static class Sr6LifePathIntegrity
         && CharacterCreationBootstrapBindingDigest.IsCanonical(request.PreviewDigest);
 
     public static WorkspaceDocumentAuxiliaryState WithoutHistory(WorkspaceDocumentAuxiliaryState state)
-        => state with { Sr6LifePathReceipts = null, Sr6LifePathPlayerStoryReceipts = null };
+        => state with { Sr6LifePathReceipts = null, Sr6LifePathPlayerStoryReceipts = null, Sr6LifePathProfileReceipts = null };
 
     public static int ReceiptCount(WorkspaceDocumentAuxiliaryState state)
-        => (state.Sr6LifePathReceipts?.Count ?? 0) + (state.Sr6LifePathPlayerStoryReceipts?.Count ?? 0);
+        => (state.Sr6LifePathReceipts?.Count ?? 0) + (state.Sr6LifePathPlayerStoryReceipts?.Count ?? 0)
+           + (state.Sr6LifePathProfileReceipts?.Count ?? 0);
 
     public static bool PlayerChapter(Sr6LifePathPlayerChapter? chapter)
         => chapter is not null && Text(chapter.ChapterId) && Text(chapter.Title)
@@ -67,26 +68,43 @@ public static class Sr6LifePathIntegrity
     {
         var receipts = state.Sr6LifePathReceipts;
         var stories = state.Sr6LifePathPlayerStoryReceipts;
-        if (receipts is null && stories is null) return true;
+        var profiles = state.Sr6LifePathProfileReceipts;
+        if (receipts is null && stories is null && profiles is null) return true;
         var bootstrap = state.CharacterCreationBootstrapBinding;
         if (receipts is { Count: < 1 or > MaximumReceipts } || stories is { Count: < 1 or > MaximumReceipts }
+            || profiles is { Count: < 1 or > MaximumReceipts } || profiles?.Any(r => r is null) == true
             || ReceiptCount(state) > MaximumReceipts || receipts?.Any(r => r is null) == true || stories?.Any(r => r is null) == true
             || bootstrap is not { RulesetId: RulesetDefaults.Sr6, BuildMethod: Sr6CharacterCreationBuildMethods.LifePath }
             || bootstrap.WorkspaceId != id || !CharacterCreationBootstrapBindingDigest.IsValid(bootstrap)
             || !Equals(WithoutHistory(state), new WorkspaceDocumentAuxiliaryState(CharacterCreationBootstrapBinding: bootstrap))) return false;
         var operations = new HashSet<Guid>();
+        var finalBootstrap = bootstrap;
+        bootstrap = profiles?[0].PreviousBootstrap ?? bootstrap;
+        if (!CharacterCreationBootstrapBindingDigest.IsValid(bootstrap)) return false;
         long previous = bootstrap.InitialContentRevision;
-        int moduleIndex = 0, storyIndex = 0;
-        var prior = WithoutHistory(state);
-        // Both independently typed ledgers share the workspace revision and operation namespace.
-        while (moduleIndex < (receipts?.Count ?? 0) || storyIndex < (stories?.Count ?? 0))
+        int moduleIndex = 0, storyIndex = 0, profileIndex = 0;
+        var prior = WithoutHistory(state) with { CharacterCreationBootstrapBinding = bootstrap };
+        // All typed ledgers share the exact revision chain and operation namespace.
+        while (moduleIndex < (receipts?.Count ?? 0) || storyIndex < (stories?.Count ?? 0) || profileIndex < (profiles?.Count ?? 0))
         {
             var module = moduleIndex < (receipts?.Count ?? 0) ? receipts![moduleIndex] : null;
             var story = storyIndex < (stories?.Count ?? 0) ? stories![storyIndex] : null;
+            var profile = profileIndex < (profiles?.Count ?? 0) ? profiles![profileIndex] : null;
             Sr6CreationFoundationBinding binding;
             Guid operation;
             long committed;
-            if (module is not null && (story is null || module.CommittedContentRevision <= story.CommittedContentRevision))
+            var nextBootstrap = bootstrap;
+            if (profile is not null && (module is null || profile.CommittedContentRevision < module.CommittedContentRevision)
+                && (story is null || profile.CommittedContentRevision < story.CommittedContentRevision))
+            {
+                if (!ValidProfileReceipt(profile) || Digest(profile.PreviousBootstrap) != Digest(bootstrap)) return false;
+                binding = profile.Command.Binding;
+                operation = profile.Command.OperationId;
+                committed = profile.CommittedContentRevision;
+                nextBootstrap = profile.Bootstrap;
+                profileIndex++;
+            }
+            else if (module is not null && (story is null || module.CommittedContentRevision <= story.CommittedContentRevision))
             {
                 var command = module.Command;
                 var preview = module.Preview;
@@ -114,11 +132,14 @@ public static class Sr6LifePathIntegrity
                 || binding.AuxiliaryStateDigest != WorkspaceDocumentAuxiliaryStateDigest.Compute(prior)) return false;
             prior = state with
             {
+                CharacterCreationBootstrapBinding = nextBootstrap,
                 Sr6LifePathReceipts = moduleIndex == 0 ? null : receipts!.Take(moduleIndex).ToArray(),
-                Sr6LifePathPlayerStoryReceipts = storyIndex == 0 ? null : stories!.Take(storyIndex).ToArray()
+                Sr6LifePathPlayerStoryReceipts = storyIndex == 0 ? null : stories!.Take(storyIndex).ToArray(),
+                Sr6LifePathProfileReceipts = profileIndex == 0 ? null : profiles!.Take(profileIndex).ToArray()
             };
+            bootstrap = nextBootstrap;
             previous = committed;
         }
-        return previous == revision;
+        return previous == revision && Digest(bootstrap) == Digest(finalBootstrap);
     }
 }

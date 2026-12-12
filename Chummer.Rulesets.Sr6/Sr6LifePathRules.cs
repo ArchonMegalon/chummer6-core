@@ -39,9 +39,19 @@ public static partial class Sr6LifePathRules
             return Blocked<Sr6LifePathState>(Sr6LifePathBlockers.ContentUnavailable);
         if (content is null && state.Sr6LifePathReceipts is not null)
             return Blocked<Sr6LifePathState>(Sr6LifePathBlockers.ContentUnavailable);
+        foreach (var profile in state.Sr6LifePathProfileReceipts ?? [])
+        {
+            var prior = initial with { State = initial.State with { Payload = profile.PreviousCharacterXml,
+                AuxiliaryState = new WorkspaceDocumentAuxiliaryState(CharacterCreationBootstrapBinding: profile.PreviousBootstrap) } };
+            if (!new Sr6CharacterCreationBootstrapProvider().IsCurrent(saved.Id, prior)
+                || profile.Command.Binding.AuthorityDigest != Authority(profile.PreviousBootstrap, content))
+                return Blocked<Sr6LifePathState>(Sr6LifePathBlockers.HistoryInvalid);
+        }
         foreach (var receipt in state.Sr6LifePathReceipts ?? [])
         {
-            var expected = Evaluate(bootstrap, receipt.Command.Binding, receipt.Command.Selection,
+            var acceptedBootstrap = state.Sr6LifePathProfileReceipts?
+                .Select(p => p.PreviousBootstrap).FirstOrDefault(b => b.BindingDigest == receipt.Command.Binding.BootstrapBindingDigest) ?? bootstrap;
+            var expected = Evaluate(acceptedBootstrap, receipt.Command.Binding, receipt.Command.Selection,
                 receipt.Preview.ChapterIndex, content!);
             if (expected is null || expected.PreviewDigest != receipt.Preview.PreviewDigest)
                 return Blocked<Sr6LifePathState>(Sr6LifePathBlockers.HistoryInvalid);
@@ -93,7 +103,8 @@ public static partial class Sr6LifePathRules
         var loaded = Load(saved, content);
         if (loaded.Value is null) return new(loaded.Outcome, null, loaded.Blockers);
         if (loaded.Value.Blockers.Count > 0) return Blocked<Sr6LifePathCommit>(loaded.Value.Blockers[0]);
-        if (saved.Document.AuxiliaryState.Sr6LifePathPlayerStoryReceipts?.Any(r => r.Command.OperationId == request.OperationId) == true)
+        if (saved.Document.AuxiliaryState.Sr6LifePathPlayerStoryReceipts?.Any(r => r.Command.OperationId == request.OperationId) == true
+            || saved.Document.AuxiliaryState.Sr6LifePathProfileReceipts?.Any(r => r.Command.OperationId == request.OperationId) == true)
             return Blocked<Sr6LifePathCommit>(Sr6CreationFoundationBlockers.OperationConflict);
         var prior = saved.Document.AuxiliaryState.Sr6LifePathReceipts?.SingleOrDefault(r => r.Command.OperationId == request.OperationId);
         if (prior is null) return null;

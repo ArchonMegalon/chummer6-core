@@ -8,6 +8,20 @@ namespace Chummer.Rulesets.Sr6;
 
 public sealed partial class Sr6CreationFoundationService
 {
+    public CharacterCreationFoundationResult<Sr6LifePathProfileCommit> ConfirmLifePathProfile(OwnerContextStamp owner,
+        Sr6LifePathProfileConfirmRequest request)
+    {
+        if (!TryAcquire(owner, out var lease))
+            return Sr6CreationFoundationRules.Blocked<Sr6LifePathProfileCommit>(Sr6CreationFoundationBlockers.WorkspaceUnavailable);
+        using (lease)
+        {
+            if (!Sr6LifePathIntegrity.IsProfileConfirmed(request))
+                return Sr6CreationFoundationRules.Blocked<Sr6LifePathProfileCommit>(Sr6CreationFoundationBlockers.ConfirmationRequired);
+            return store is ISr6LifePathAtomicCommitCapability atomic ? atomic.CommitSr6LifePathProfile(owner.Owner, request)
+                : Sr6CreationFoundationRules.Blocked<Sr6LifePathProfileCommit>(Sr6CreationFoundationBlockers.PersistenceUnavailable);
+        }
+    }
+
     public CharacterCreationFoundationResult<Sr6LifePathPlayerStoryPreview> PreviewLifePathPlayerStory(OwnerContextStamp owner,
         Sr6CreationFoundationBinding binding, Sr6LifePathPlayerChapter chapter)
         => Sr6CreationFoundationIntegrity.ValidBinding(binding)
