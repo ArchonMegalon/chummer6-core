@@ -631,6 +631,52 @@ class PublicRuntimePackageHandoffTests(unittest.TestCase):
             downloaded_receipt_path=downloaded_receipt,
         )
 
+    def test_public_release_uses_bundle_bound_and_preserves_exact_byte_checks(self) -> None:
+        # Two legal package members make the stored ZIP exceed the per-member cap.
+        package_bytes = b"x" * (handoff.MAX_MEMBER_BYTES // 2 + 1)
+        for row in self.rows[:2]:
+            (self.bundle / "packages" / row["file_name"]).write_bytes(package_bytes)
+            row["size_bytes"] = len(package_bytes)
+            row["sha256"] = hashlib.sha256(package_bytes).hexdigest()
+        inventory_path = self.bundle / handoff.INVENTORY_NAME
+        self._write_json(inventory_path, self.inventory)
+        no_siblings_path = self.bundle / handoff.NO_SIBLINGS_RECEIPT_NAME
+        no_siblings = json.loads(no_siblings_path.read_bytes())
+        no_siblings["runtime_package_inventory_sha256"] = hashlib.sha256(
+            inventory_path.read_bytes()
+        ).hexdigest()
+        no_siblings["resolved_owner_contracts"] = [
+            dict(row, role="current_core_runtime_candidate") for row in self.rows
+        ]
+        self._write_json(no_siblings_path, no_siblings)
+
+        metadata, tag, receipt, archive, downloaded_receipt, _ = self._release_fixture()
+        original = archive.read_bytes()
+        self.assertGreater(len(original), handoff.MAX_MEMBER_BYTES)
+        self.assertLessEqual(len(original), handoff.MAX_BUNDLE_BYTES)
+        with zipfile.ZipFile(archive) as bundle:
+            self.assertTrue(all(
+                0 < info.file_size <= handoff.MAX_MEMBER_BYTES for info in bundle.infolist()
+            ))
+        args = dict(
+            release_metadata_path=metadata, tag_metadata_path=tag, receipt_path=receipt,
+            downloaded_bundle_path=archive, downloaded_receipt_path=downloaded_receipt,
+        )
+        handoff.verify_public_release(**args)
+
+        for label, raw in (
+            ("wrong size", original[:-1]),
+            ("wrong digest", original[:-1] + bytes([original[-1] ^ 1])),
+        ):
+            with self.subTest(label=label):
+                archive.write_bytes(raw)
+                with self.assertRaisesRegex(handoff.PublicHandoffError, "byte authority differs"):
+                    handoff.verify_public_release(**args)
+        with archive.open("wb") as stream:
+            stream.truncate(handoff.MAX_BUNDLE_BYTES + 1)
+        with self.assertRaisesRegex(handoff.PublicHandoffError, "bounded regular file"):
+            handoff.verify_public_release(**args)
+
     def test_public_release_rejects_extra_asset(self) -> None:
         metadata_path, tag, receipt, archive, downloaded_receipt, metadata = self._release_fixture()
         metadata["assets"].append(
