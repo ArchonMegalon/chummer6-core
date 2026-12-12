@@ -74,9 +74,7 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
                 var original = operations.SingleOrDefault(o => o.Intent.OperationId == operationId);
                 if (original is null) throw new SessionPlayException(SessionPlayFailures.Conflict("operation-not-prepared"));
                 if (original.Result is not null) return original.Result;
-                RefuseMechanicalReplay5262(original.Intent);
-                var origin = tx.ReadOrigin() ?? throw new SessionPlayException(SessionPlayFailures.Conflict("journal-origin-missing"));
-                return Finish(tx, owner, characterId, origin, operations, original);
+                return ReconcilePreparedLocal(tx, owner, characterId, operations, original);
             });
         });
 
@@ -89,9 +87,10 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
             {
                 Conflict(original.Intent.PayloadDigest == intent.PayloadDigest, "operation-payload-mismatch");
                 if (original.Result is not null) return original.Result;
-                RefuseMechanicalReplay5262(original.Intent);
-                return Finish(tx, owner, characterId, tx.ReadOrigin()!, operations, original);
+                return ReconcilePreparedLocal(tx, owner, characterId, operations, original);
             }
+            Conflict(intent.BaseCharacterVersion.CharacterId == characterId
+                && intent.Events.All(e => e.ActorId == owner.NormalizedValue), "operation-owner-character-mismatch");
             var pending = operations.LastOrDefault(o => o.Result is null);
             if (pending is not null) throw new SessionPlayException(SessionPlayFailures.Unavailable("pending-operation-requires-recovery")
                 with { OperationId = pending.Intent.OperationId });
@@ -103,14 +102,30 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
             Require(!intent.Events.Any(e => e.EventType is SessionPlayConditionCommand5412.EventType or SessionPlayAiDamageCommand.EventType) || intent.Events.Count == 1,
                 "condition-recovery-requires-single-event");
             Conflict(tx.ReadConditionTransfers().All(t => t.Intent.Review.OperationId != intent.OperationId), "operation-identity-already-used");
-            using var observation = authority.BeginOperation1139(owner, characterId);
-            var origin = Origin(tx, owner, characterId, out _, operation: observation);
-            Conflict(intent.OverlayId == origin.OverlayId, "operation-overlay-mismatch");
-            Conflict(origin.Authority.SettledOperations5712?.All(x => x.OperationId != intent.OperationId) != false,
-                "ammunition-operation-already-settled");
-            // This is the first durable dispatch boundary. Nothing has been applied before Prepare returns.
-            var prepared = tx.Prepare(intent);
-            return Finish(tx, owner, characterId, origin, operations, prepared, observation);
+            ISessionPlayOperationAuthority1139? observation = null;
+            try
+            {
+                SessionPlayOrigin origin;
+                SessionPlayStoredOperation prepared;
+                try
+                {
+                    observation = authority.BeginOperation1139(owner, characterId);
+                    origin = Origin(tx, owner, characterId, out _, operation: observation);
+                    Conflict(intent.OverlayId == origin.OverlayId, "operation-overlay-mismatch");
+                    Conflict(origin.Authority.SettledOperations5712?.All(x => x.OperationId != intent.OperationId) != false,
+                        "ammunition-operation-already-settled");
+                    prepared = tx.Prepare(intent);
+                }
+                catch (Exception e) when (UnpublishedLocalSourceFailure(intent, e) && tx.CanProveNoWriteAttempted)
+                {
+                    // This identity was absent and no write was even attempted in this
+                    // lifetime. Do not manufacture a receipt or a PreparedOnly record.
+                    throw new SessionPlayException(LocalNotApplied(intent) with { OperationId = intent.OperationId });
+                }
+                // Only a successful Prepare in this dispatch admits the candidate-only boundary.
+                return Finish(tx, owner, characterId, origin, operations, prepared, observation);
+            }
+            finally { observation?.Dispose(); }
         });
 
     private SessionPlayOrigin Origin(ISessionPlayTransaction tx, OwnerScope owner, string characterId, out SessionPlayAuthority current,
@@ -161,126 +176,116 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
     }
 
     private SessionPlayOperationResult Finish(ISessionPlayTransaction tx, OwnerScope owner, string characterId,
-        SessionPlayOrigin origin, IReadOnlyList<SessionPlayStoredOperation> operations, SessionPlayStoredOperation operation, ISessionPlayOperationAuthority1139? observation = null)
+        SessionPlayOrigin origin, IReadOnlyList<SessionPlayStoredOperation> operations, SessionPlayStoredOperation operation,
+        ISessionPlayOperationAuthority1139? observation, bool reconcilingPrepared = false)
     {
+        // Fresh dispatches can record a no-effect candidate failure. The narrow legacy
+        // local reconciliation path can publish success only; failures retain its intent.
         var intent = operation.Intent;
-        // Recovery creates a new lifetime; completed or failed dispatches never donate evidence.
-        // A resolver without a reusable observation can also fail while opening this lifetime.
-        ISessionPlayOperationAuthority1139? recoveryObservation;
-        try { recoveryObservation = observation is null ? authority.BeginOperation1139(owner, characterId) : null; }
-        catch (Exception e) when (IsConditionOperation5412(intent) && ExpectedConditionSourceFailure5412(e))
-        {
-            var rejected = Rejected(origin, intent, ConditionNotApplied5412());
-            tx.Complete(operation, rejected);
-            return rejected;
-        }
-        catch (Exception e) when (UnpublishedDirectCastSourceFailure(intent, e))
-        {
-            var rejected = Rejected(origin, intent, DirectCastNotApplied());
-            tx.Complete(operation, rejected);
-            return rejected;
-        }
-        using var ownedObservation = recoveryObservation;
-        observation ??= ownedObservation;
-        SessionPlayOperationResult result;
+        ISessionPlayOperationAuthority1139? ownedObservation = null;
         try
         {
-            var current = ResolveCurrentWithContinuation(tx, owner, characterId, operation: observation);
-            ValidateAuthority(current, owner, characterId);
-            Conflict(MatchesOrigin5082(origin.Authority, current), "canonical-base-or-runtime-changed");
-            Conflict(intent.OverlayId == origin.OverlayId && intent.BaseCharacterVersion == CurrentPlayVersion5712(tx, current),
-                "operation-base-runtime-edition-mismatch");
-            Conflict(Canonical(intent.OperationId, intent.Kind, intent.OverlayId, intent.BaseCharacterVersion,
-                intent.Events, intent.ClientCursor).PayloadDigest == intent.PayloadDigest, "journal-intent-payload-divergence");
-            var history = History(operations);
-            var before = Replay(tx, origin, history, operations.LastOrDefault(o => o.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
-            CheckReplay(tx, operations, before);
-            SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history, CapabilityHistory7494(tx));
-            if (intent.ClientCursor is not null)
+            SessionPlayOperationResult result;
+            try
             {
-                bool ancestor = intent.ClientCursor == Cursor([]) || intent.ClientCursor == before.Play!.ReplicaCursor
-                    || operations.Any(o => o.Result?.Snapshot?.Play?.ReplicaCursor == intent.ClientCursor);
-                Conflict(ancestor, "replica-cursor-divergence");
+                // Read-only candidate reduction cannot acknowledge a continuation or publish
+                // an event. Neither an inspection nor a previous dispatch donates write authority.
+                var reader = tx.AsReadOnly();
+                ownedObservation = observation is null ? authority.BeginOperation1139(owner, characterId) : null;
+                observation ??= ownedObservation;
+                var current = ResolveCurrentWithContinuation(reader, owner, characterId, operation: observation);
+                ValidateAuthority(current, owner, characterId);
+                Conflict(MatchesOrigin5082(origin.Authority, current), "canonical-base-or-runtime-changed");
+                Conflict(intent.OverlayId == origin.OverlayId && intent.BaseCharacterVersion == CurrentPlayVersion5712(reader, current),
+                    "operation-base-runtime-edition-mismatch");
+                Conflict(Canonical(intent.OperationId, intent.Kind, intent.OverlayId, intent.BaseCharacterVersion,
+                    intent.Events, intent.ClientCursor).PayloadDigest == intent.PayloadDigest, "journal-intent-payload-divergence");
+                var history = History(operations);
+                var before = Replay(reader, origin, history, operations.LastOrDefault(o => o.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
+                CheckReplay(reader, operations, before);
+                SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history, CapabilityHistory7494(reader));
+                if (intent.ClientCursor is not null)
+                {
+                    bool ancestor = intent.ClientCursor == Cursor([]) || intent.ClientCursor == before.Play!.ReplicaCursor
+                        || operations.Any(o => o.Result?.Snapshot?.Play?.ReplicaCursor == intent.ClientCursor);
+                    Conflict(ancestor, "replica-cursor-divergence");
+                }
+                var merged = history.ToList();
+                var byId = history.ToDictionary(e => e.EventId, StringComparer.Ordinal);
+                int accepted = 0, replayed = 0;
+                foreach (var e in intent.Events)
+                {
+                    ValidateCurrentEnvelope5712(reader, origin, e);
+                    if (byId.TryGetValue(e.EventId, out var previous))
+                    {
+                        Conflict(Digest(previous) == Digest(e), "event-identity-payload-mismatch");
+                        replayed++;
+                        continue;
+                    }
+                    Conflict(e.Sequence == merged.Count + 1L && e.ParentEventId == merged.LastOrDefault()?.EventId,
+                        "event-order-divergence");
+                    Require(merged.Count < SessionPlayLimits.MaxEvents, "event-capacity-reached");
+                    if (e.EventType == SessionPlayEventTypes.InitiativeCapabilitiesAdopt)
+                        SessionPlayInitiativeUpgrade5110.ValidateNew(origin,
+                            SessionPlayMagicUpgrade5311.CurrentCapabilities(origin, current, history, CapabilityHistory7494(reader)), before, e, intent.Events.Count);
+                    if (e.EventType == SessionPlayEventTypes.IndirectCastingAdopt)
+                        SessionPlayIndirectUpgrade5338.ValidateNew(origin, current, before, e, intent.Events.Count, CapabilityHistory7494(reader));
+                    if (e.EventType == SessionPlayEventTypes.MagicCapabilitiesAdopt)
+                        SessionPlayMagicUpgrade5311.ValidateNew(origin, current, before, e, intent.Events.Count, CapabilityHistory7494(reader));
+                    if (e.EventType == SessionPlayAmmunitionUpgrade11207.EventType)
+                        SessionPlayAmmunitionUpgrade11207.ValidateNew(origin, current, before, e, intent.Events.Count, CapabilityHistory7494(reader));
+                    if (e.EventType == SessionPlayEventTypes.ElementalFollowup)
+                    {
+                        SessionPlayElementalFollowups.ValidateNewVehiclePolicy5400(e, current);
+                        SessionPlayElementalFollowups.ValidateNewCollisionTiming5411(e);
+                        SessionPlayElementalFollowups.ValidateNewCollisionTransitions5420(e);
+                    }
+                    // This guard needs the same admitted historical checkpoints as the final replay.
+                    // Replaying only the original origin rejects valid post-settlement/focus events.
+                    SessionPlayElementalFollowups.ValidateNewOwnedCollisionAction5420(origin, current, merged, e,
+                        replay: () => {
+                            var prefixState = Replay(reader, origin, merged, "", out var elemental);
+                            return (prefixState, elemental);
+                        });
+                    byId.Add(e.EventId, e); merged.Add(e); accepted++;
+                }
+                var snapshot = Replay(reader, origin, merged, intent.OperationId);
+                // Recheck the current immutable character/runtime projection immediately before recording the result.
+                var final = ResolveCurrentWithContinuation(reader, owner, characterId, operation: observation);
+                ValidateAuthority(final, owner, characterId);
+                Conflict(final.Binding == current.Binding, "canonical-source-changed-during-operation");
+                SessionSyncReceipt? sync = intent.Kind == "sync" ? new(origin.OverlayId,
+                    new(CurrentPlayVersion5712(reader, current), accepted, replayed), [], []) {
+                    ReplicaCursor = snapshot.Play!.ReplicaCursor, Transport = "local-replica" } : null;
+                result = new(intent.OperationId, intent.PayloadDigest, snapshot, sync, null, intent.PreparedAtUtc);
             }
-            var merged = history.ToList();
-            var byId = history.ToDictionary(e => e.EventId, StringComparer.Ordinal);
-            int accepted = 0, replayed = 0;
-            foreach (var e in intent.Events)
+            catch (SessionPlayException e) when (!reconcilingPrepared && e.Failure.Kind != "unavailable")
             {
-                ValidateCurrentEnvelope5712(tx, origin, e);
-                if (byId.TryGetValue(e.EventId, out var previous))
-                {
-                    Conflict(Digest(previous) == Digest(e), "event-identity-payload-mismatch");
-                    replayed++;
-                    continue;
-                }
-                Conflict(e.Sequence == merged.Count + 1L && e.ParentEventId == merged.LastOrDefault()?.EventId,
-                    "event-order-divergence");
-                Require(merged.Count < SessionPlayLimits.MaxEvents, "event-capacity-reached");
-                if (e.EventType == SessionPlayEventTypes.InitiativeCapabilitiesAdopt)
-                    SessionPlayInitiativeUpgrade5110.ValidateNew(origin,
-                        SessionPlayMagicUpgrade5311.CurrentCapabilities(origin, current, history, CapabilityHistory7494(tx)), before, e, intent.Events.Count);
-                if (e.EventType == SessionPlayEventTypes.IndirectCastingAdopt)
-                    SessionPlayIndirectUpgrade5338.ValidateNew(origin, current, before, e, intent.Events.Count, CapabilityHistory7494(tx));
-                if (e.EventType == SessionPlayEventTypes.MagicCapabilitiesAdopt)
-                    SessionPlayMagicUpgrade5311.ValidateNew(origin, current, before, e, intent.Events.Count, CapabilityHistory7494(tx));
-                if (e.EventType == SessionPlayAmmunitionUpgrade11207.EventType)
-                    SessionPlayAmmunitionUpgrade11207.ValidateNew(origin, current, before, e, intent.Events.Count, CapabilityHistory7494(tx));
-                if (e.EventType == SessionPlayEventTypes.ElementalFollowup)
-                {
-                    SessionPlayElementalFollowups.ValidateNewVehiclePolicy5400(e, current);
-                    SessionPlayElementalFollowups.ValidateNewCollisionTiming5411(e);
-                    SessionPlayElementalFollowups.ValidateNewCollisionTransitions5420(e);
-                }
-                // This guard needs the same admitted historical checkpoints as the final replay.
-                // Replaying only the original origin rejects valid post-settlement/focus events.
-                SessionPlayElementalFollowups.ValidateNewOwnedCollisionAction5420(origin, current, merged, e,
-                    replay: () => {
-                        var prefixState = Replay(tx, origin, merged, "", out var elemental);
-                        return (prefixState, elemental);
-                    });
-                byId.Add(e.EventId, e); merged.Add(e); accepted++;
+                result = Rejected(origin, intent, e.Failure);
             }
-            var snapshot = Replay(tx, origin, merged, intent.OperationId);
-            // Recheck the current immutable character/runtime projection immediately before recording the result.
-            var final = ResolveCurrentWithContinuation(tx, owner, characterId, operation: observation);
-            ValidateAuthority(final, owner, characterId);
-            Conflict(final.Binding == current.Binding, "canonical-source-changed-during-operation");
-            SessionSyncReceipt? sync = intent.Kind == "sync" ? new(origin.OverlayId,
-                new(CurrentPlayVersion5712(tx, current), accepted, replayed), [], []) {
-                ReplicaCursor = snapshot.Play!.ReplicaCursor, Transport = "local-replica" } : null;
-            result = new(intent.OperationId, intent.PayloadDigest, snapshot, sync, null, intent.PreparedAtUtc);
+            catch (OverflowException) when (!reconcilingPrepared)
+            {
+                result = Rejected(origin, intent, SessionPlayFailures.Invalid("arithmetic-boundary"));
+            }
+            catch (Exception e) when (!reconcilingPrepared && UnpublishedLocalSourceFailure(intent, e))
+            {
+                // A fresh local candidate has no effect until Complete. This catch must
+                // never include Prepare, Complete, or recovery of an old pending intent.
+                result = Rejected(origin, intent, LocalNotApplied(intent));
+            }
+            // Refuse an oversized projection as a small durable rejected outcome; do not strand an intent
+            // whose result could never fit the reserved record. The envelope margin covers schema/hash metadata.
+            if (JsonSerializer.SerializeToUtf8Bytes(result, Json).Length > SessionPlayLimits.MaxRecordBytes - 512)
+            {
+                if (reconcilingPrepared) throw PreparedReplayRefusal(intent);
+                result = Rejected(origin, intent, SessionPlayFailures.Invalid("projection-storage-capacity-reached"));
+            }
+            if (reconcilingPrepared && !tx.CanReconcilePreparedLocal(operation)) throw PreparedReplayRefusal(intent);
+            // An I/O failure here leaves the original intent pending, or an already committed result. Recovery reads first.
+            tx.Complete(operation, result);
+            return result;
         }
-        catch (SessionPlayException e) when (e.Failure.Kind != "unavailable")
-        {
-            result = Rejected(origin, intent, e.Failure);
-        }
-        catch (OverflowException)
-        {
-            result = Rejected(origin, intent, SessionPlayFailures.Invalid("arithmetic-boundary"));
-        }
-        catch (Exception e) when (IsConditionOperation5412(intent) && ExpectedConditionSourceFailure5412(e))
-        {
-            // Condition reduction changes only the candidate snapshot. Until Complete is called,
-            // this dispatch has not published any condition effect, even if the final authority
-            // read fails after reduction. Retain the identity with a durable no-effect result.
-            // Do not extend this catch across Complete: a failed publication can have committed.
-            result = Rejected(origin, intent, ConditionNotApplied5412());
-        }
-        catch (Exception e) when (UnpublishedDirectCastSourceFailure(intent, e))
-        {
-            // Direct casting only reduces a candidate snapshot (including caster drain).
-            // This dispatch has not published it. Preserve its identity as no effect;
-            // never extend this catch across Prepare or Complete, whose outcome can be uncertain.
-            result = Rejected(origin, intent, DirectCastNotApplied());
-        }
-        // Refuse an oversized projection as a small durable rejected outcome; do not strand an intent
-        // whose result could never fit the reserved record. The envelope margin covers schema/hash metadata.
-        if (JsonSerializer.SerializeToUtf8Bytes(result, Json).Length > SessionPlayLimits.MaxRecordBytes - 512)
-            result = Rejected(origin, intent, SessionPlayFailures.Invalid("projection-storage-capacity-reached"));
-        // An I/O failure here leaves the original intent pending, or an already committed result. Recovery reads first.
-        tx.Complete(operation, result);
-        return result;
+        finally { ownedObservation?.Dispose(); }
     }
 
     private static SessionPlayFailure ConditionNotApplied5412()
@@ -289,10 +294,6 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
             SessionOperationRetryClasses.ContinueWithCurrentState, false, false, true,
             "session.play.condition-operation-not-applied",
             [new(SessionOperationSafeActionIds.Continue, "session.recovery.action.continue_current_state", true)]));
-
-    private static bool ExpectedConditionSourceFailure5412(Exception error)
-        => error is IOException or UnauthorizedAccessException or JsonException or XmlException
-            or ArgumentException or InvalidOperationException or SessionPlayException;
 
     private static SessionPlayOperationResult Rejected(SessionPlayOrigin origin, SessionPlayOperation intent, SessionPlayFailure failure)
     {

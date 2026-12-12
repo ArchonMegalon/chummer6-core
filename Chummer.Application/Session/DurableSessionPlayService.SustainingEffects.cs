@@ -9,34 +9,42 @@ public sealed partial class DurableSessionPlayService
     private static bool IsConditionOperation5412(SessionPlayOperation intent)
         => intent.Events.Any(e => e.EventType is SessionPlayConditionCommand5412.EventType or SessionPlayAiDamageCommand.EventType);
 
-    private static void RefuseMechanicalReplay5262(SessionPlayOperation intent)
+    private static SessionPlayException PreparedReplayRefusal(SessionPlayOperation intent)
     {
         if (intent.Events.Any(e => e.EventType == SessionPlayAmmunitionUpgrade11207.EventType))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("ammunition-adoption-prepared-outcome-uncertain") with
+            return new SessionPlayException(SessionPlayFailures.Unavailable("ammunition-adoption-prepared-outcome-uncertain") with
             { OperationId = intent.OperationId });
         if (intent.Events.Any(e => e.EventType == SessionRccConfiguration.EventType))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("rcc-typed-recovery-required") with { OperationId = intent.OperationId });
+            return new SessionPlayException(SessionPlayFailures.Unavailable("rcc-typed-recovery-required") with { OperationId = intent.OperationId });
         if (IsConditionOperation5412(intent))
             // A legacy intent, or an interrupted Complete, is not proof of no effect.
             // Inspection remains available; resolving it needs evidence about the original write.
-            throw new SessionPlayException(new SessionPlayFailure("condition-prepared-outcome-uncertain", "unavailable", new(
+            return new SessionPlayException(new SessionPlayFailure("condition-prepared-outcome-uncertain", "unavailable", new(
                 "session-play", SessionOperationFailureClasses.Interrupted,
                 SessionOperationRetryClasses.DoNotRetry, false, false, false,
                 "session.play.condition-prepared-outcome-uncertain",
                 [new(SessionOperationSafeActionIds.OpenSupport, "session.recovery.action.open_support", true)]))
                 with { OperationId = intent.OperationId });
         if (intent.Events.Any(e => e.EventType == SessionPlayEventTypes.ElementalFollowup))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("elemental-followup-prepared-outcome-uncertain")
+            return new SessionPlayException(SessionPlayFailures.Unavailable("elemental-followup-prepared-outcome-uncertain")
                 with { OperationId = intent.OperationId });
         if (intent.Events.Any(e => (e.EventType is SessionPlayEventTypes.MagicCapabilitiesAdopt or SessionPlayEventTypes.IndirectCastingAdopt)))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("magic-adoption-prepared-outcome-uncertain")
+            return new SessionPlayException(SessionPlayFailures.Unavailable("magic-adoption-prepared-outcome-uncertain")
                 with { OperationId = intent.OperationId });
         if (intent.Events.Any(e => (e.EventType is SessionPlayEventTypes.SpellCast or SessionPlayEventTypes.IndirectSpellCast or SessionPlayEventTypes.ComplexFormThread)))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("casting-prepared-outcome-uncertain")
+            return new SessionPlayException(SessionPlayFailures.Unavailable("casting-prepared-outcome-uncertain")
                 with { OperationId = intent.OperationId });
         if (SessionPlaySustainingEffects.IsMechanical(intent))
-            throw new SessionPlayException(SessionPlayFailures.Unavailable("sustaining-prepared-outcome-uncertain")
+            return new SessionPlayException(SessionPlayFailures.Unavailable("sustaining-prepared-outcome-uncertain")
                 with { OperationId = intent.OperationId });
+        // Even an empty batch or a future/unknown event cannot lend an old dispatch
+        // proof of no effect. Preserve every earlier specialized public refusal above.
+        return new SessionPlayException(new SessionPlayFailure("local-operation-prepared-outcome-uncertain", "unavailable", new(
+            "session-play", SessionOperationFailureClasses.Interrupted,
+            SessionOperationRetryClasses.DoNotRetry, false, false, false,
+            "session.play.local-operation-prepared-outcome-uncertain",
+            [new(SessionOperationSafeActionIds.OpenSupport, "session.recovery.action.open_support", true)]))
+            with { OperationId = intent.OperationId });
     }
 
     public SessionApiResult<SessionPlayOperationLookup> InspectCharacterOperation(OwnerScope owner,
