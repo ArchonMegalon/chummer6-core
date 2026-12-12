@@ -317,16 +317,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     var binding = new CharacterCreationCampaignBinding(CharacterCreationCampaignBinding.SchemaV1,
                         fresh.Identity!, Hash518("history588-current"));
                     authority = new CampaignAuthority518(binding, CharacterCreationCampaignState.AdmittedUnchangedPolicy);
-                    var request = Request(detached, CharacterCreationPolicyRequirement.None);
-                    proposal = request with
-                    {
-                        Selections = detached.CompositeBaseline!.Selections,
-                        CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
-                        OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
-                        RuleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
-                        RuleSourceCaptureDigest = detached.RuleSourceCaptureDigest,
-                        CampaignAuthority = binding
-                    };
+                    proposal = PrivateRequest654(detached, binding);
                     Success425(CharacterCreationCompletionReviewService.Review(detached, proposal, ct, sources,
                         CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Preparation, ct)));
                     evaluations++;

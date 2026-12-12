@@ -457,36 +457,117 @@ public sealed class CharacterCreationMagicResonanceSourceResolverTests
     }
 
     [TestMethod]
-    public void Separate_mystic_magic_profile_explains_unsupported_choice_before_any_pending_draft()
+    [DataRow(StandardPrioritySettingsId, false)]
+    [DataRow(StandardPrioritySettingsId, true)]
+    [DataRow("3509a807-68ee-4c18-b7d5-b130313b4b77", false)]
+    [DataRow("3509a807-68ee-4c18-b7d5-b130313b4b77", true)]
+    public void Separate_mystic_magic_profile_enables_supported_attribute_allocation_before_any_pending_draft(
+        string profileId, bool exchange)
+    {
+        WithMagicProfile(profileId, profile =>
+        {
+            profile.Element("mysadeptsecondmagattribute")!.Value = "True";
+            profile.Element("priorityspellsasadeptpowers")!.Value = exchange.ToString();
+        }, context =>
+        {
+            Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var authority));
+            Assert.IsTrue(authority.IsAuthoritative, string.Join(",", authority.Blockers));
+            var policy = authority.MysticAdeptPowerPointPolicy!;
+            Assert.IsTrue(policy.UsesSeparateMagicAttribute);
+            Assert.AreEqual(exchange, policy.PrioritySpellsAsPowerPoints);
+            Assert.IsNotNull(authority.Metatypes.Single(item => item.MetatypeName == "Human").SeparateMagicAttribute);
+            var mystics = authority.Talents.Where(item => item.Kind == CharacterCreationMagicResonanceKinds.MysticAdept).ToArray();
+            Assert.IsTrue(mystics.Length > 0);
+            foreach (var talent in mystics)
+            {
+                Assert.IsTrue(talent.IsEnabled, string.Join(",", talent.Blockers));
+                Assert.IsEmpty(talent.Blockers);
+                CollectionAssert.IsSubsetOf(policy.SourceAnchorIds.ToArray(), talent.SourceAnchorIds.ToArray());
+                // Catalog admission is supported, but PP still require the separate
+                // attribute projection. Neither a purchase nor spell exchange applies.
+                Assert.IsFalse(CharacterCreationMysticAdeptPowerPointRules.TryEvaluate(policy,
+                    talent.Kind, talent.Magic, talent.SpellBudget, 0, out _));
+                Assert.IsFalse(CharacterCreationMysticAdeptPowerPointRules.TryEvaluate(policy,
+                    talent.Kind, talent.Magic, talent.SpellBudget, 1, out _, currentMagicAdept: 2));
+                Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryEvaluate(policy,
+                    talent.Kind, talent.Magic, talent.SpellBudget, 0, out var purchase, currentMagicAdept: 2));
+                Assert.IsNull(purchase);
+            }
+            Assert.IsTrue(authority.Talents.Any(item => item.Kind == CharacterCreationMagicResonanceKinds.Adept && item.IsEnabled),
+                "A Mystic-only house rule must not disable ordinary Adepts.");
+        });
+    }
+
+    [TestMethod]
+    [DataRow("missing")]
+    [DataRow("invalid")]
+    [DataRow("duplicate")]
+    public void Unresolved_separate_mystic_magic_policy_has_an_explicit_blocker_before_any_pending_draft(string problem)
+    {
+        WithMagicProfile(StandardPrioritySettingsId, profile =>
+        {
+            var flag = profile.Element("mysadeptsecondmagattribute")!;
+            if (problem == "missing") flag.Remove();
+            else if (problem == "invalid") flag.Value = "unknown";
+            else profile.Add(new XElement(flag));
+        }, context =>
+        {
+            Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var authority));
+            Assert.IsFalse(authority.IsAuthoritative);
+            Assert.IsNull(authority.MysticAdeptPowerPointPolicy);
+            CollectionAssert.Contains(authority.Blockers.ToArray(), CharacterCreationMagicResonanceBlockers.PowerBudgetUnsupported);
+        });
+    }
+
+    [TestMethod]
+    [DataRow("fe7bb0d9-3cd9-4a75-825e-135b95a4f3ef", CharacterCreationBuildMethods.Karma)]
+    [DataRow("8a31af6d-7137-4284-872b-7d8087e156c6", CharacterCreationBuildMethods.LifeModules)]
+    public void Separate_mystic_magic_does_not_authorize_an_unimplemented_build_method_allocation(
+        string profileId, string buildMethod)
+    {
+        WithMagicProfile(profileId, profile => profile.Element("mysadeptsecondmagattribute")!.Value = "True", context =>
+        {
+            Assert.IsFalse(context.TryResolveCreationMagicResonanceAuthority(out var authority));
+            CollectionAssert.Contains(authority.Blockers.ToArray(), CharacterCreationMagicResonanceBlockers.AuthorityUnavailable);
+            CharacterCreationKarmaMagicPolicy policy;
+            if (buildMethod == CharacterCreationBuildMethods.Karma)
+            {
+                Assert.IsTrue(context.TryResolveCreationKarmaMagicCatalog(out var catalog));
+                policy = catalog!.Policy;
+            }
+            else
+            {
+                Assert.IsTrue(context.TryResolveCreationLifeModuleMagicCatalog(out var catalog));
+                policy = catalog!.Policy;
+            }
+            Assert.IsTrue(policy.PowerPointPolicy.UsesSeparateMagicAttribute);
+            Assert.IsFalse(CharacterCreationKarmaMagicRules.TryCalculateCost(policy,
+                CharacterCreationMagicResonanceKinds.MysticAdept, 4, 0, 0, 0,
+                buildMethod == CharacterCreationBuildMethods.LifeModules, out _),
+                "These build methods have no source-admitted MAGAdept allocation to price.");
+        });
+    }
+
+    private static void WithMagicProfile(string profileId, Action<XElement> amendProfile,
+        Action<ICharacterSourceDataContext> check)
     {
         string root = Path.Combine(Path.GetTempPath(), $"chummer-separate-mystic-source-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(root, "data"));
         try
         {
             foreach (string file in new[] { "settings.xml", "priorities.xml", "metatypes.xml", "skills.xml", "qualities.xml",
-                "traditions.xml", "streams.xml", "powers.xml", "spells.xml", "complexforms.xml", "gear.xml" })
+                "traditions.xml", "streams.xml", "powers.xml", "spells.xml", "complexforms.xml", "gear.xml", "lifemodules.xml" })
                 File.Copy(Path.Combine(FindCoreRoot(), "Chummer", "data", file), Path.Combine(root, "data", file));
             string path = Path.Combine(root, "data", "settings.xml");
             XDocument settings = XDocument.Load(path);
             XElement profile = settings.Descendants("setting").Single(item =>
-                item.Element("id")?.Value == StandardPrioritySettingsId);
-            profile.Element("mysadeptsecondmagattribute")!.Value = "True";
+                item.Element("id")?.Value == profileId);
+            amendProfile(profile);
             settings.Save(path);
             var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(root, root, null));
-            var context = resolver.TryCreateContext($"<character><settings>{StandardPrioritySettingsId}</settings></character>")!;
-            Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var authority));
-            Assert.IsTrue(authority.IsAuthoritative, string.Join(",", authority.Blockers));
-            Assert.IsTrue(authority.MysticAdeptPowerPointPolicy!.UsesSeparateMagicAttribute);
-            var mystics = authority.Talents.Where(item => item.Kind == CharacterCreationMagicResonanceKinds.MysticAdept).ToArray();
-            Assert.IsTrue(mystics.Length > 0);
-            foreach (var talent in mystics)
-            {
-                Assert.IsFalse(talent.IsEnabled, "An unresolved separate attribute must not look like an editable ordinary PP purchase.");
-                CollectionAssert.Contains(talent.Blockers.ToArray(), CharacterCreationMagicResonanceBlockers.PowerBudgetUnsupported);
-                CollectionAssert.IsSubsetOf(authority.MysticAdeptPowerPointPolicy.SourceAnchorIds.ToArray(), talent.SourceAnchorIds.ToArray());
-            }
-            Assert.IsTrue(authority.Talents.Any(item => item.Kind == CharacterCreationMagicResonanceKinds.Adept && item.IsEnabled),
-                "A Mystic-only house rule must not disable ordinary Adepts.");
+            var context = resolver.TryCreateContext($"<character><settings>{profileId}</settings></character>")!;
+            Assert.IsNotNull(context);
+            check(context);
         }
         finally { Directory.Delete(root, recursive: true); }
     }
