@@ -773,6 +773,45 @@ class RuntimePackageLockTests(unittest.TestCase):
         with self.assertRaisesRegex(runtime.RuntimePackagePlaneError, "allowed package recipe delta"):
             runtime.validate_lock_payload(altered)
 
+    def test_tracked_restore_lock_changes_remain_outside_recipe_authority(self) -> None:
+        # Exercise real Git deltas without changing this checkout's source locks.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            member = "Chummer.Application/packages.lock.json"
+            path = root / member
+            path.parent.mkdir()
+            original = (REPO_ROOT / member).read_bytes()
+            path.write_bytes(original)
+            for args in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=Unit Test", "-c", "user.email=unit@example.invalid",
+                          "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                          "commit", "-qm", "Temporary lock fixture"]):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            graph = json.loads(original)
+            graph["dependencies"]["net10.0"]["Chummer.Engine.Contracts"] = {
+                "type": "Direct", "requested": "[9.9.9, )", "resolved": "9.9.9",
+                "contentHash": "untrusted",
+            }
+            run = runtime._run
+
+            def observed_delta(command, *, cwd):
+                if tuple(command[:3]) == ("git", "diff", "--name-only"):
+                    delta = run(("git", "diff", "--name-only", "HEAD"), cwd=root)
+                    return "\n".join((*runtime.ALLOWED_RECIPE_DELTA, delta))
+                return run(command, cwd=cwd)
+
+            for label, raw in (("graph", json.dumps(graph).encode()),
+                               ("whitespace", original + b"\n"), ("deletion", None)):
+                with self.subTest(change=label):
+                    if raw is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(raw)
+                    with mock.patch.object(runtime, "_run", side_effect=observed_delta):
+                        with self.assertRaisesRegex(runtime.RuntimePackagePlaneError,
+                                                    r"extra=\['Chummer.Application/packages.lock.json'\]"):
+                            runtime.validate_repository(REPO_ROOT, self.lock)
+
     def test_canonicalizer_digest_is_fail_closed(self) -> None:
         altered = copy.deepcopy(self.lock)
         canonicalizer = next(
@@ -1948,6 +1987,23 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         build = bootstrap.split('dotnet build "$repo_root/Chummer.Contracts/Chummer.Contracts.csproj"', 1)[1]
         commands.append(('Chummer.Contracts bootstrap', build.split('\n\n', 1)[0],
                          'obj/bootstrap-contracts.packages.lock.json'))
+        verifier = (REPO_ROOT / 'scripts/ai/verify-no-siblings-package-plane.sh').read_text()
+        arrays = '\n'.join(re.search(rf'^{name}=\(.*?^\)', verifier, re.M | re.S).group()
+                           for name in ('restore_lock_properties', 'runtime_properties', 'common_properties'))
+        for match in re.finditer(r'^\s*dotnet (?:restore|pack) (?:[^\n]*\\\n)*[^\n]*', verifier, re.M):
+            command = match.group().strip()
+            # The package-only probe is outside the source checkout; it has no
+            # committed lock or project references. All source graphs are covered.
+            if '--no-restore' in command or '$runtime_consumer_root/' in command:
+                continue
+            variables = sorted(set(re.findall(r'\$(\w+)', arrays + command)))
+            assignments = '\n'.join(f'{name}=fixture-{name}' for name in variables)
+            captured = subprocess.check_output(
+                ['bash', '-eu', '-c', assignments + '\n' + arrays
+                 + '\ndotnet() { printf "%s\\0" "$@"; }\n' + command], text=True)
+            arguments = captured.rstrip('\0').split('\0')
+            commands.append(('no-siblings ' + arguments[1], ' '.join(arguments),
+                             'obj/package-plane.packages.lock.json'))
         for project, command, expected_lock in commands:
             lock_options = re.findall(r'-p:(?:RestorePackagesWithLockFile|NuGetLockFilePath)=\S+', command)
             with self.subTest(project=project), tempfile.TemporaryDirectory() as temporary:

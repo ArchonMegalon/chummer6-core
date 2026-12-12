@@ -40,6 +40,14 @@ trap cleanup EXIT
 normal_packages="$temporary_root/normal-packages"
 mkdir -p "$normal_packages"
 
+# These graphs select locked owner/candidate packages instead of the committed
+# developer graph. Keep their transitive restore locks out of source inputs;
+# the exact recipe delta and package/asset validation still apply unchanged.
+restore_lock_properties=(
+  "-p:RestorePackagesWithLockFile=true"
+  "-p:NuGetLockFilePath=obj/package-plane.packages.lock.json"
+)
+
 # Prove the normal developer graph is coherent: the local Engine project at
 # 0.0.0-local must win while Registry/Play/Run resolve as the locked packages.
 dotnet restore "$repo_root/Chummer.Application/Chummer.Application.csproj" \
@@ -49,6 +57,7 @@ dotnet restore "$repo_root/Chummer.Application/Chummer.Application.csproj" \
   -m:1 \
   -p:RestorePackagesPath="$normal_packages" \
   -p:RuntimeIdentifiers=linux-x64 \
+  "${restore_lock_properties[@]}" \
   -p:UseSharedCompilation=false
 
 python3 - "$repo_root/Chummer.Application/obj/project.assets.json" "$locked_version" <<'PY'
@@ -174,6 +183,7 @@ dotnet pack "$consumer_root/Chummer.Contracts/Chummer.Contracts.csproj" \
   -p:RuntimeIdentifiers=linux-x64 \
   -p:RestoreConfigFile="$nuget_config" \
   -p:RestorePackagesPath="$isolated_packages" \
+  "${restore_lock_properties[@]}" \
   --output "$isolated_feed"
 
 python3 - \
@@ -248,6 +258,7 @@ print(
 PY
 
 runtime_properties=(
+  "${restore_lock_properties[@]}"
   "-p:ChummerLocalContractsProject=$missing_local_project"
   "-p:UseChummerEngineContractsLocalFeed=false"
   "-p:RestoreAdditionalProjectSources="
@@ -827,6 +838,7 @@ else
 fi
 
 common_properties=(
+  "${restore_lock_properties[@]}"
   "-p:ChummerLocalContractsProject=$missing_local_project"
   "-p:UseChummerEngineContractsLocalFeed=false"
   "-p:RestoreAdditionalProjectSources="
