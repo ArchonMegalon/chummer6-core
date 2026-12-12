@@ -7,6 +7,7 @@ using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 
 namespace Chummer.Tests;
@@ -928,6 +929,211 @@ public sealed class BuildGhostRuleAuthorityResolverTests
         Assert.AreSame(replacement, anchors.Retained[0], "The resolver must not rewrite adapter-owned storage.");
         Assert.AreEqual(1, anchors.ReadCount);
         AssertCompletionReads(subject, invoker);
+    }
+
+    [TestMethod]
+    [DataRow("completion")]
+    [DataRow("returned")]
+    public async Task Capability_result_is_captured_before_authority_reread_and_remains_detached(string mutationStage)
+    {
+        BuildGhostActiveRuleAuthority initial = CreateAuthority();
+        CompletionSubjectAuthorityResolver subject = new(initial);
+        GatedCompletionSubjectAuthorityResolver completion = new(subject);
+        List<Action> mutations = [];
+        RulesetCapabilityInvocationResult source = CreateMutableInvocation(initial.Binding, mutations);
+        string checkedOutput = JsonSerializer.Serialize(source.Output);
+        string checkedExplain = JsonSerializer.Serialize(source.Explain);
+        RecordingInvoker invoker = new(source);
+        DefaultBuildGhostRuleAuthorityResolver resolver = new(
+            completion, new DefaultBuildGhostRuleIntentCatalog(), invoker, CreateSourceAnchorResolver(initial));
+
+        Task<BuildGhostRuleAuthorityResolution> pending = resolver.ResolveAsync(
+            CreateRequest(initial.Binding), CancellationToken.None).AsTask();
+        try
+        {
+            await completion.Entered.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.IsFalse(pending.IsCompleted);
+            Assert.AreEqual(2, subject.ReadCount);
+            if (mutationStage == "completion")
+                mutations.ForEach(mutate => mutate());
+        }
+        finally
+        {
+            completion.Release();
+        }
+
+        BuildGhostRuleAuthorityResolution result = await pending.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.AreEqual(BuildGhostRuleAuthorityStatuses.Resolved, result.Status);
+        Assert.IsNull(result.UncertaintyReason);
+        Assert.HasCount(1, result.SourceAnchors);
+        Assert.AreEqual(1, invoker.InvocationCount);
+        Assert.AreEqual(checkedOutput, JsonSerializer.Serialize(result.Output));
+        Assert.AreEqual(checkedExplain, JsonSerializer.Serialize(result.Explain));
+
+        // The adapter retains every source collection, including nested values
+        // and evidence labels. It can reuse them after Resolve has returned too.
+        mutations.ForEach(mutate => mutate());
+        Assert.AreEqual(checkedOutput, JsonSerializer.Serialize(result.Output));
+        Assert.AreEqual(checkedExplain, JsonSerializer.Serialize(result.Explain));
+        Assert.AreEqual(15L, result.Output!.Properties!["value"].IntegerValue);
+        Assert.AreEqual("sr5.host/derive.initiative", result.Explain!.Providers[0].ProviderId);
+        Assert.AreEqual("deterministic-host", result.Explain.Providers[0].Steps[0].Category);
+        Assert.IsTrue(((IDictionary<string, RulesetCapabilityValue>)result.Output.Properties).IsReadOnly);
+        Assert.IsTrue(((IList<RulesetCapabilityValue>)result.Output.Properties["components"].Items!).IsReadOnly);
+        Assert.IsTrue(((IList<RulesetProviderTrace>)result.Explain.Providers).IsReadOnly);
+        Assert.IsTrue(((IList<RulesetTraceStep>)result.Explain.Providers[0].Steps).IsReadOnly);
+        Assert.IsTrue(((IList<RulesetEvidencePointer>)result.Explain.Evidence!).IsReadOnly);
+    }
+
+    [TestMethod]
+    public async Task Capability_result_capture_failure_is_unavailable_without_returning_facts()
+    {
+        BuildGhostActiveRuleAuthority initial = CreateAuthority();
+        CompletionSubjectAuthorityResolver subject = new(initial);
+        RulesetCapabilityValue output = RulesetCapabilityBridge.FromObject(15);
+        RulesetExplainTrace trace = CreateGroundedTrace(initial.Binding, output) with
+        {
+            SummaryParameters = new ThrowingResultParameters()
+        };
+        RecordingInvoker invoker = new(new RulesetCapabilityInvocationResult(true, output, [], trace));
+        DefaultBuildGhostRuleAuthorityResolver resolver = new(
+            subject, new DefaultBuildGhostRuleIntentCatalog(), invoker, CreateSourceAnchorResolver(initial));
+
+        BuildGhostRuleAuthorityResolution result = await resolver.ResolveAsync(
+            CreateRequest(initial.Binding), CancellationToken.None);
+
+        AssertNoCompletionFacts(result, BuildGhostRuleAuthorityStatuses.Unavailable, "capability-invocation-unavailable");
+        Assert.AreEqual(1, subject.ReadCount);
+        Assert.AreEqual(1, invoker.InvocationCount);
+    }
+
+    [TestMethod]
+    public async Task Cyclic_capability_result_is_unavailable_without_returning_facts()
+    {
+        BuildGhostActiveRuleAuthority initial = CreateAuthority();
+        CompletionSubjectAuthorityResolver subject = new(initial);
+        Dictionary<string, RulesetCapabilityValue> properties = new(StringComparer.Ordinal);
+        RulesetCapabilityValue output = new(RulesetCapabilityValueKinds.Object, Properties: properties);
+        properties["self"] = output;
+        RecordingInvoker invoker = new(new RulesetCapabilityInvocationResult(
+            true, output, [], CreateGroundedTrace(initial.Binding, output)));
+        DefaultBuildGhostRuleAuthorityResolver resolver = new(
+            subject, new DefaultBuildGhostRuleIntentCatalog(), invoker, CreateSourceAnchorResolver(initial));
+
+        BuildGhostRuleAuthorityResolution result = await resolver.ResolveAsync(
+            CreateRequest(initial.Binding), CancellationToken.None);
+
+        AssertNoCompletionFacts(result, BuildGhostRuleAuthorityStatuses.Unavailable, "capability-invocation-unavailable");
+        Assert.AreEqual(1, subject.ReadCount);
+        Assert.AreEqual(1, invoker.InvocationCount);
+    }
+
+    [TestMethod]
+    [DataRow("failed")]
+    [DataRow("error")]
+    [DataRow("null-diagnostics")]
+    [DataRow("null-diagnostic")]
+    [DataRow("null-providers")]
+    [DataRow("null-provider")]
+    [DataRow("null-steps")]
+    [DataRow("null-step")]
+    [DataRow("wrong-capability")]
+    public async Task Captured_invalid_results_remain_terminal(string invalidShape)
+    {
+        BuildGhostActiveRuleAuthority initial = CreateAuthority();
+        CompletionSubjectAuthorityResolver subject = new(initial);
+        RulesetCapabilityValue output = RulesetCapabilityBridge.FromObject(15);
+        RulesetExplainTrace trace = CreateGroundedTrace(initial.Binding, output);
+        RulesetProviderTrace provider = trace.Providers[0];
+        RulesetCapabilityInvocationResult source = new(true, output, [], trace);
+        source = invalidShape switch
+        {
+            "failed" => source with { Success = false },
+            "error" => source with { Diagnostics = [new("failed", "Failed", RulesetCapabilityDiagnosticSeverities.Error)] },
+            "null-diagnostics" => source with { Diagnostics = null! },
+            "null-diagnostic" => source with { Diagnostics = [null!] },
+            "null-providers" => source with { Explain = trace with { Providers = null! } },
+            "null-provider" => source with { Explain = trace with { Providers = [null!] } },
+            "null-steps" => source with { Explain = trace with { Providers = [provider with { Steps = null! }] } },
+            "null-step" => source with { Explain = trace with { Providers = [provider with { Steps = [null!] }] } },
+            "wrong-capability" => source with { Explain = trace with { Providers = [provider with { CapabilityId = "foreign" }] } },
+            _ => throw new AssertFailedException($"Unknown invalid shape: {invalidShape}")
+        };
+        RecordingInvoker invoker = new(source);
+        DefaultBuildGhostRuleAuthorityResolver resolver = new(
+            subject, new DefaultBuildGhostRuleIntentCatalog(), invoker, CreateSourceAnchorResolver(initial));
+
+        BuildGhostRuleAuthorityResolution result = await resolver.ResolveAsync(
+            CreateRequest(initial.Binding), CancellationToken.None);
+
+        AssertNoCompletionFacts(result, BuildGhostRuleAuthorityStatuses.Unresolved, "capability-result-ungrounded");
+        Assert.AreEqual(1, subject.ReadCount);
+        Assert.AreEqual(1, invoker.InvocationCount);
+    }
+
+    private sealed class ThrowingResultParameters : IReadOnlyList<RulesetExplainParameter>
+    {
+        public int Count => 1;
+        public RulesetExplainParameter this[int index] => throw new InvalidOperationException("Unavailable result storage");
+        public IEnumerator<RulesetExplainParameter> GetEnumerator()
+            => throw new InvalidOperationException("Unavailable result storage");
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private static RulesetCapabilityInvocationResult CreateMutableInvocation(
+        BuildGhostRuleAuthorityBinding binding, List<Action> mutations)
+    {
+        List<T> Retain<T>(params T[] items)
+        {
+            List<T> retained = [.. items];
+            mutations.Add(retained.Clear);
+            return retained;
+        }
+
+        RulesetCapabilityValue Value()
+        {
+            Dictionary<string, RulesetCapabilityValue> component = new(StringComparer.Ordinal)
+            {
+                ["label"] = RulesetCapabilityBridge.FromObject("reaction"),
+                ["certain"] = RulesetCapabilityBridge.FromObject(true),
+                ["number"] = RulesetCapabilityBridge.FromObject(6.5d),
+                ["decimal"] = RulesetCapabilityBridge.FromObject(6.5m),
+                ["optional"] = RulesetCapabilityBridge.FromObject(null)
+            };
+            Dictionary<string, RulesetCapabilityValue> properties = new(StringComparer.Ordinal)
+            {
+                ["value"] = RulesetCapabilityBridge.FromObject(15),
+                ["components"] = new(RulesetCapabilityValueKinds.List, Items: Retain(
+                    new RulesetCapabilityValue(RulesetCapabilityValueKinds.Object, Properties: component)))
+            };
+            mutations.Add(component.Clear);
+            mutations.Add(properties.Clear);
+            return new RulesetCapabilityValue(RulesetCapabilityValueKinds.Object, Properties: properties);
+        }
+
+        List<RulesetExplainParameter> Parameters() => Retain(new RulesetExplainParameter("calculation", Value()));
+        List<RulesetEvidencePointer> Evidence() => Retain(new RulesetEvidencePointer(
+            RulesetEvidencePointerKinds.RuleReference, "SR5:159", "rule.label", Parameters(),
+            "sr5.host/derive.initiative", "official.sr5.core", "initiative.total"));
+
+        RulesetExplainTrace trace = CreateGroundedTrace(binding, Value());
+        RulesetProviderTrace provider = trace.Providers[0];
+        trace = trace with
+        {
+            SummaryParameters = Parameters(),
+            Evidence = Evidence(),
+            Providers = Retain(provider with
+            {
+                Evidence = Evidence(),
+                Steps = Retain(provider.Steps[0] with
+                {
+                    ExplanationParameters = Parameters(),
+                    Evidence = Evidence()
+                })
+            })
+        };
+        return new RulesetCapabilityInvocationResult(true, Value(), Retain(new RulesetCapabilityDiagnostic(
+            "checked", "Checked calculation", MessageParameters: Parameters())), trace);
     }
 
     private static DefaultBuildGhostRuleAuthorityResolver CreateCompletionResolver(
