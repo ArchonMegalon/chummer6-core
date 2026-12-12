@@ -93,12 +93,15 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void Empty_read_and_first_write_keep_competing_lookups_and_writers_exclusive(bool writeFirst)
+    [DataRow(false, false)]
+    [DataRow(true, false)]
+    [DataRow(false, true)]
+    [DataRow(true, true)]
+    public void Empty_read_and_first_write_keep_competing_lookups_and_writers_exclusive(bool writeFirst, bool legacyCapacity)
     {
         using var journal = new EmptyLookupJournal();
         var owner = OwnerScope.LocalSingleUser;
+        if (legacyCapacity) journal.FillLegacyScopes();
         var origin = EmptyLookupOrigin();
         var source = new ConditionFaultAuthority(origin.Authority, false);
         var competing = new DurableSessionPlayService(journal.Store(), source);
@@ -121,7 +124,8 @@ public sealed partial class InitialEdgeTests
             }).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             if (writeFirst) Assert.AreEqual(Digest(origin), Digest(tx.ReadOrigin()));
             else Assert.IsNull(tx.ReadOrigin());
-            Assert.AreEqual(writeFirst ? 1 : 0, Directory.EnumerateDirectories(journal.Root).Count());
+            Assert.AreEqual(legacyCapacity ? SessionPlayLimits.MaxCharacters : writeFirst ? 1 : 0,
+                Directory.EnumerateDirectories(journal.Root).Count());
             return true;
         });
 
@@ -133,7 +137,7 @@ public sealed partial class InitialEdgeTests
         Assert.IsNull(inspected.Failure);
         Assert.AreEqual(SessionPlayLookupStatus.NotFound, inspected.Payload!.Status);
         Assert.AreEqual(0, source.Reads);
-        Assert.AreEqual(1, Directory.EnumerateDirectories(journal.Root).Count());
+        Assert.AreEqual(legacyCapacity ? SessionPlayLimits.MaxCharacters : 1, Directory.EnumerateDirectories(journal.Root).Count());
     }
 
     [TestMethod]
@@ -177,12 +181,50 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
-    public void First_write_still_enforces_character_capacity_and_retains_existing_directories()
+    public void First_write_reclaims_one_legacy_empty_scope_and_reopens_a_saved_condition_operation_once()
+    {
+        using var fixture = new ConditionRecoveryFixture();
+        var owner = OwnerScope.LocalSingleUser;
+        string root = Path.Combine(fixture.DirectoryPath, "session-play-v1");
+        string[] abandoned = Enumerable.Range(0, SessionPlayLimits.MaxCharacters)
+            .Select(i => Path.Combine(root, Hash(JsonSerializer.Serialize(new[] { owner.NormalizedValue, "old-" + i }, Json)))).ToArray();
+        foreach (string scope in abandoned) Directory.CreateDirectory(scope);
+        var play = fixture.Play();
+        Assert.AreEqual("operation-not-prepared", play.RecoverCharacterOperation(owner, fixture.Id, "missing-operation").Failure?.Code);
+        Assert.IsTrue(abandoned.All(Directory.Exists), "An empty recovery must not reclaim a slot.");
+
+        var request = ConditionRequest(fixture.Dashboard(play), "first-after-legacy-capacity", 2);
+        Assert.IsNull(DispatchCondition(play, fixture.Id, request, false));
+        Assert.AreEqual(SessionPlayLimits.MaxCharacters, Directory.EnumerateDirectories(root).Count());
+        Assert.AreEqual(SessionPlayLimits.MaxCharacters - 1, abandoned.Count(Directory.Exists), "Only the required slot may be reclaimed.");
+        var saved = fixture.Stored().Single().Result!;
+        Assert.IsNull(saved.Failure);
+        Assert.AreEqual(2, saved.Snapshot!.Play!.Condition5412!.Current.Physical);
+        string bytes = fixture.JournalBytes();
+        var reopened = fixture.Play();
+        var recovered = reopened.RecoverCharacterOperation(owner, fixture.Id, request.OperationId!);
+        Assert.IsNull(recovered.Failure);
+        Assert.AreEqual(Digest(saved), Digest(recovered.Payload));
+        Assert.IsNull(DispatchCondition(reopened, fixture.Id, request, false));
+        Assert.AreEqual(bytes, fixture.JournalBytes(), "Reopening and replaying must retain the exact saved operation.");
+        Assert.AreEqual(SessionPlayLimits.MaxCharacters - 1, abandoned.Count(Directory.Exists));
+    }
+
+    [TestMethod]
+    public void First_write_still_enforces_character_capacity_for_saved_characters()
     {
         using var journal = new EmptyLookupJournal();
         var owner = OwnerScope.LocalSingleUser;
         for (int i = 0; i < SessionPlayLimits.MaxCharacters; i++)
-            Directory.CreateDirectory(journal.Scope(owner, "old-" + i));
+        {
+            string character = "old-" + i;
+            string scope = journal.Scope(owner, character);
+            Directory.CreateDirectory(scope);
+            var origin = EmptyLookupOrigin(character);
+            // Seed valid v1 records directly to keep the capacity fixture linear in size.
+            File.WriteAllBytes(Path.Combine(scope, "origin.json"), JsonSerializer.SerializeToUtf8Bytes(
+                new { Schema = "chummer.session.local-journal/v1", Digest = Digest(origin), Payload = origin }, Json));
+        }
         var store = journal.Store();
         Assert.IsNull(store.Execute(owner, "runner", tx => tx.ReadOrigin()));
         var failure = Assert.ThrowsExactly<SessionPlayException>(() => store.Execute(owner, "runner", tx =>
@@ -194,15 +236,151 @@ public sealed partial class InitialEdgeTests
         Assert.IsFalse(Directory.Exists(journal.Scope(owner, "runner")));
         Assert.AreEqual(SessionPlayLimits.MaxCharacters, Directory.EnumerateDirectories(journal.Root).Count());
         for (int i = 0; i < SessionPlayLimits.MaxCharacters; i++)
-            Assert.IsTrue(Directory.Exists(journal.Scope(owner, "old-" + i)));
+        {
+            string character = "old-" + i;
+            Assert.AreEqual(Digest(EmptyLookupOrigin(character)), store.Inspect(owner, character, reader => Digest(reader!.ReadOrigin())));
+        }
+    }
+
+    [TestMethod]
+    public void First_write_reclaims_only_a_known_empty_scope_and_preserves_interrupted_bytes()
+    {
+        using var fixture = new ConditionRecoveryFixture();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = ConditionRequest(fixture.Dashboard(), "interrupted-before-capacity", 2);
+        var intent = new SessionPlayOperation(request.OperationId!,
+            OperationDigest("apply", request.OverlayId, request.BaseCharacterVersion, request.Events, null),
+            "apply", request.OverlayId, request.BaseCharacterVersion, request.Events, null, DateTimeOffset.UnixEpoch);
+        fixture.Store().Execute(owner, fixture.Id, tx => tx.Prepare(intent));
+        string root = Path.Combine(fixture.DirectoryPath, "session-play-v1");
+        string interrupted = Directory.EnumerateDirectories(root).Single();
+        File.WriteAllText(Path.Combine(interrupted, ".pending-retained.tmp"), "interrupted-publication");
+        File.WriteAllText(Path.Combine(interrupted, "future-record"), "unknown-record");
+        string before = fixture.JournalBytes();
+        string[] unknown = Enumerable.Range(0, SessionPlayLimits.MaxCharacters - 2)
+            .Select(i => Path.Combine(root, "unknown-scope-" + i)).ToArray();
+        foreach (string directory in unknown) Directory.CreateDirectory(directory);
+        string abandoned = Path.Combine(root, Hash("abandoned-legacy-scope"));
+        Directory.CreateDirectory(abandoned);
+
+        fixture.Store().Execute(owner, "runner", tx => { tx.CreateOrigin(EmptyLookupOrigin()); return true; });
+        Assert.IsFalse(Directory.Exists(abandoned));
+        Assert.IsTrue(unknown.All(Directory.Exists));
+        Assert.AreEqual(SessionPlayLimits.MaxCharacters, Directory.EnumerateDirectories(root).Count());
+        Assert.AreEqual(before, fixture.JournalBytes());
+        Assert.IsNull(fixture.Stored().Single().Result);
+        Assert.IsFalse(fixture.Store().Execute(owner, fixture.Id, tx => tx.CanProveNoWriteAttempted));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void First_write_does_not_reclaim_unknown_names_or_zero_byte_records(bool zeroByteRecords)
+    {
+        using var journal = new EmptyLookupJournal();
+        for (int i = 0; i < SessionPlayLimits.MaxCharacters; i++)
+        {
+            string directory = zeroByteRecords ? journal.Scope(OwnerScope.LocalSingleUser, "old-" + i)
+                : Path.Combine(journal.Root, "unknown-scope-" + i);
+            Directory.CreateDirectory(directory);
+            if (zeroByteRecords) File.WriteAllBytes(Path.Combine(directory, ".pending-empty.tmp"), []);
+        }
+        var failure = Assert.ThrowsExactly<SessionPlayException>(() => journal.Store().Execute(OwnerScope.LocalSingleUser, "runner", tx =>
+        {
+            tx.CreateOrigin(EmptyLookupOrigin());
+            return true;
+        }));
+        Assert.AreEqual("character-storage-capacity-reached", failure.Failure.Code);
+        Assert.AreEqual(SessionPlayLimits.MaxCharacters, Directory.EnumerateDirectories(journal.Root).Count());
+        Assert.IsFalse(Directory.Exists(journal.Scope(OwnerScope.LocalSingleUser, "runner")));
+        Assert.AreEqual(zeroByteRecords ? SessionPlayLimits.MaxCharacters : 0,
+            Directory.EnumerateFiles(journal.Root, ".pending-empty.tmp", SearchOption.AllDirectories).Count());
+    }
+
+    [TestMethod]
+    public void First_write_does_not_expand_recovery_beyond_the_exact_legacy_capacity()
+    {
+        using var journal = new EmptyLookupJournal();
+        journal.FillLegacyScopes();
+        Directory.CreateDirectory(journal.Scope(OwnerScope.LocalSingleUser, "over-capacity"));
+        var failure = Assert.ThrowsExactly<SessionPlayException>(() => journal.Store().Execute(OwnerScope.LocalSingleUser, "runner", tx =>
+        {
+            tx.CreateOrigin(EmptyLookupOrigin());
+            return true;
+        }));
+        Assert.AreEqual("character-storage-capacity-reached", failure.Failure.Code);
+        Assert.AreEqual(SessionPlayLimits.MaxCharacters + 1, Directory.EnumerateDirectories(journal.Root).Count());
+        Assert.IsFalse(Directory.Exists(journal.Scope(OwnerScope.LocalSingleUser, "runner")));
+    }
+
+    [TestMethod]
+    [DataRow("nested")]
+    [DataRow("scope-link")]
+    [DataRow("dangling-link")]
+    [DataRow("entry-link")]
+    public void First_write_preserves_ambiguous_capacity_entries(string kind)
+    {
+        if (kind != "nested" && OperatingSystem.IsWindows()) Assert.Inconclusive("Creating a symlink requires platform-specific privileges.");
+        using var journal = new EmptyLookupJournal();
+        journal.FillLegacyScopes();
+        string scope = journal.Scope(OwnerScope.LocalSingleUser, "old-0");
+        string target = Path.Combine(journal.DirectoryPath, "link-target");
+        string retained = Path.Combine(scope, "retained");
+        if (kind == "nested") Directory.CreateDirectory(retained);
+        else if (kind == "entry-link") File.CreateSymbolicLink(retained, target);
+        else
+        {
+            Directory.Delete(scope);
+            if (kind == "scope-link") Directory.CreateDirectory(target);
+            Directory.CreateSymbolicLink(scope, target);
+        }
+        var failure = Assert.ThrowsExactly<SessionPlayException>(() => journal.Store().Execute(OwnerScope.LocalSingleUser, "runner", tx =>
+        {
+            tx.CreateOrigin(EmptyLookupOrigin());
+            return true;
+        }));
+        Assert.AreEqual(kind == "nested" ? "unexpected-journal-subdirectory" : "journal-path-link-refused", failure.Failure.Code);
+        for (int i = 1; i < SessionPlayLimits.MaxCharacters; i++)
+            Assert.IsTrue(Directory.Exists(journal.Scope(OwnerScope.LocalSingleUser, "old-" + i)));
+        if (kind == "nested") Assert.IsTrue(Directory.Exists(retained));
+        else Assert.AreEqual(target, new FileInfo(kind == "entry-link" ? retained : scope).LinkTarget);
+        Assert.IsFalse(Directory.Exists(journal.Scope(OwnerScope.LocalSingleUser, "runner")));
+    }
+
+    [TestMethod]
+    public void First_write_preserves_inaccessible_capacity_without_changing_permissions()
+    {
+        if (OperatingSystem.IsWindows()) Assert.Inconclusive("Unix permission fixture.");
+        using var journal = new EmptyLookupJournal();
+        journal.FillLegacyScopes();
+        string scope = journal.Scope(OwnerScope.LocalSingleUser, "old-0");
+        var permissions = File.GetUnixFileMode(scope);
+        try
+        {
+            File.SetUnixFileMode(scope, UnixFileMode.None);
+            bool inaccessible = false;
+            try { _ = Directory.EnumerateFileSystemEntries(scope).Any(); }
+            catch (UnauthorizedAccessException) { inaccessible = true; }
+            if (!inaccessible) Assert.Inconclusive("The executing identity can still inspect the restricted synthetic scope.");
+            Assert.ThrowsExactly<UnauthorizedAccessException>(() => journal.Store().Execute(OwnerScope.LocalSingleUser, "runner", tx =>
+            {
+                tx.CreateOrigin(EmptyLookupOrigin());
+                return true;
+            }));
+            Assert.AreEqual(UnixFileMode.None, File.GetUnixFileMode(scope));
+            Assert.AreEqual(SessionPlayLimits.MaxCharacters, Directory.EnumerateDirectories(journal.Root).Count());
+            Assert.IsFalse(Directory.Exists(journal.Scope(OwnerScope.LocalSingleUser, "runner")));
+        }
+        finally { File.SetUnixFileMode(scope, permissions); }
     }
 
     private static SessionPatchRequest EmptyLookupRequest(string character)
         => new("missing-overlay", new(character, "1", "sr5", "runtime-1"), []) { OperationId = "missing-operation" };
 
-    private static SessionPlayOrigin EmptyLookupOrigin()
+    private static SessionPlayOrigin EmptyLookupOrigin(string character = "runner")
     {
         var authority = ReadbackAuthority1414();
+        authority = authority with { Binding = authority.Binding with { Version = authority.Binding.Version with { CharacterId = character } } };
         return new(OverlayId(authority.Binding), authority, DateTimeOffset.UnixEpoch);
     }
 
@@ -213,6 +391,11 @@ public sealed partial class InitialEdgeTests
         public FileSessionLedgerStore Store() => new(DirectoryPath);
         public string Scope(OwnerScope owner, string character)
             => Path.Combine(Root, Hash(JsonSerializer.Serialize(new[] { owner.NormalizedValue, character }, Json)));
+        public void FillLegacyScopes()
+        {
+            for (int i = 0; i < SessionPlayLimits.MaxCharacters; i++)
+                Directory.CreateDirectory(Scope(OwnerScope.LocalSingleUser, "old-" + i));
+        }
         public void Dispose()
         {
             if (Directory.Exists(DirectoryPath)) Directory.Delete(DirectoryPath, recursive: true);
