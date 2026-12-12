@@ -41,18 +41,19 @@ jobs:
         shell: pwsh
         run: ./scripts/ai/run-hosted-ntfs.ps1
 
-  source-regressions:
+  prepare-source-regressions:
     if: github.event_name != 'pull_request' || github.event.pull_request.number != 185
     permissions:
       contents: read
       statuses: read
       pull-requests: read
     outputs:
-      windows-artifact-id: ${{ steps.windows-artifact.outputs.artifact-id }}
+      bundle-artifact-id: ${{ steps.source-bundle.outputs.artifact-id }}
+      plan-sha256: ${{ steps.prepare.outputs.plan-sha256 }}
+      matrix: ${{ steps.prepare.outputs.matrix }}
       runtime-stage: ${{ steps.runtime-stage.outputs.stage }}
     runs-on: ubuntu-latest
-    # Keep time for setup and final verification around the bounded test run.
-    timeout-minutes: 355
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
@@ -198,8 +199,9 @@ jobs:
               if log.get("code") == "NU1605" or str(log.get("level", "")).lower() == "error":
                   raise SystemExit(f"restore authority error in {assets_path}: {log}")
           PY
-      - name: Build and run affected authority tests
-        timeout-minutes: 340
+      - name: Build and prepare affected authority tests
+        id: prepare
+        timeout-minutes: 45
         env:
           GITHUB_TOKEN: ${{ github.token }}
         shell: bash
@@ -215,23 +217,20 @@ jobs:
             --repo-root . \
             --assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll \
             --output "${RUNNER_TEMP}/chummer-affected-source" \
-            --hosted-windows
-      - name: Transfer the verified binaries and exact Windows selection
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir "${RUNNER_TEMP}/core-windows-tests"
-          cp "${RUNNER_TEMP}/chummer-affected-source/windows-selection.json" "${RUNNER_TEMP}/core-windows-tests/"
-          tar -czf "${RUNNER_TEMP}/core-windows-tests/graph.tar.gz" -C Chummer.Tests/bin/Release/net10.0 .
-      - name: Store binaries for the Windows test job
-        id: windows-artifact
+            --prepare-hosted
+      - name: Store the exact source plan and compiled graph
+        id: source-bundle
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: core-windows-tests-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/core-windows-tests/
+          name: core-source-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/chummer-affected-source/plan.json
+            ${{ runner.temp }}/chummer-affected-source/discovery.json
+            ${{ runner.temp }}/chummer-affected-source/source-files.json
+            ${{ runner.temp }}/chummer-affected-source/seed.tar.gz
           if-no-files-found: error
           compression-level: 0
-          retention-days: 2
+          retention-days: 5
       - name: Build and run workspace rule question tests
         timeout-minutes: 10
         shell: bash
@@ -390,6 +389,144 @@ jobs:
           --repo-root .
           --feed .tmp/ai/local-nuget
           --validate-only
+
+  linux-source-shards:
+    needs: prepare-source-regressions
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix: ${{ fromJSON(needs.prepare-source-regressions.outputs.matrix) }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      SOURCE_PLAN_SHA256: ${{ needs.prepare-source-regressions.outputs.plan-sha256 }}
+      SOURCE_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Check out the exact authority SHA
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the digest-locked .NET SDK archive
+        shell: bash
+        run: |
+          core_dotnet_archive="${RUNNER_TEMP}/dotnet-sdk-10.0.103-linux-x64.tar.gz"
+          core_dotnet_root="${RUNNER_TEMP}/chummer-core-dotnet-10.0.103-linux-x64"
+          test ! -e "${core_dotnet_archive}"
+          test ! -e "${core_dotnet_root}"
+          curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.103/dotnet-sdk-10.0.103-linux-x64.tar.gz \
+            --output "${core_dotnet_archive}"
+          echo "bab94f13c57b2ac821d4924fe66084be9b44c41761ff7ff64522c8f7aba345659d31258401dcec31cc3cf6ccae1d012623075aca1c9b9165bcfe5ba9abda1c0c  ${core_dotnet_archive}" \
+            | sha512sum --check --strict
+          python3 scripts/ai/runtime-source-preseal.py \
+            --repo-root . \
+            --archive "${core_dotnet_archive}" \
+            --destination "${core_dotnet_root}" \
+            --extract-sdk-archive
+          test -x "${core_dotnet_root}/dotnet"
+          echo "${core_dotnet_root}" >> "${GITHUB_PATH}"
+          echo "DOTNET_ROOT=${core_dotnet_root}" >> "${GITHUB_ENV}"
+          "${core_dotnet_root}/dotnet" --info
+      - name: Assert the package plane uses exact SDK 10.0.103
+        shell: bash
+        run: |
+          test "$(dotnet --version)" = "10.0.103"
+      - name: Download this attempt's exact compiled source bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.prepare-source-regressions.outputs.bundle-artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-source-bundle
+      - name: Execute the assigned original Linux batches without CPU contention
+        timeout-minutes: 340
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ai/run-source-regressions.py \
+            --repo-root . \
+            --assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll \
+            --bundle "${RUNNER_TEMP}/core-source-bundle" \
+            --plan-sha256 "${SOURCE_PLAN_SHA256}" \
+            --run-shard "${SOURCE_SHARD}" \
+            --output "${RUNNER_TEMP}/core-linux-results"
+      - name: Retain original shard results including partial failures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: core-linux-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/core-linux-results/shard.json
+            ${{ runner.temp }}/core-linux-results/progress.json
+            ${{ runner.temp }}/core-linux-results/batch-*/results.trx
+            ${{ runner.temp }}/core-linux-results/batch-*/expected.json
+            ${{ runner.temp }}/core-linux-results/batch-*/batch.runsettings
+            ${{ runner.temp }}/core-linux-results/batch-*/vstest.log
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
+
+  source-regressions:
+    needs: [prepare-source-regressions, linux-source-shards]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.number != 185)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      runtime-stage: ${{ needs.prepare-source-regressions.outputs.runtime-stage }}
+      windows-artifact-id: ${{ steps.windows-artifact.outputs.artifact-id }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      SOURCE_PLAN_SHA256: ${{ needs.prepare-source-regressions.outputs.plan-sha256 }}
+    steps:
+      - name: Require preparation and every Linux shard to succeed
+        shell: bash
+        env:
+          PREPARE_RESULT: ${{ needs.prepare-source-regressions.result }}
+          SHARD_RESULT: ${{ needs.linux-source-shards.result }}
+        run: |
+          set -euo pipefail
+          [[ "${PREPARE_RESULT}" == "success" && "${SHARD_RESULT}" == "success" ]]
+      - name: Check out the exact authority SHA
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download this attempt's exact compiled source bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.prepare-source-regressions.outputs.bundle-artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/core-source-bundle
+      - name: Download all original shard results from this attempt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: core-linux-${{ github.run_id }}-${{ github.run_attempt }}-*
+          merge-multiple: false
+          path: ${{ runner.temp }}/core-linux-shards
+      - name: Recheck exact cross-shard coverage and prepare Windows handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ai/run-source-regressions.py \
+            --repo-root . \
+            --assembly Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll \
+            --bundle "${RUNNER_TEMP}/core-source-bundle" \
+            --plan-sha256 "${SOURCE_PLAN_SHA256}" \
+            --aggregate-hosted \
+            --shard-results "${RUNNER_TEMP}/core-linux-shards" \
+            --output "${RUNNER_TEMP}/core-windows-tests"
+      - name: Store verified Linux coverage and exact Windows inputs
+        id: windows-artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: core-windows-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/core-windows-tests/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
 
   no-siblings:
     needs: [source-regressions, windows-source-regressions]

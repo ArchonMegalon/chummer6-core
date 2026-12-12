@@ -385,8 +385,9 @@ public sealed class Sr6CareerAttributeAdvancementTests
         var dispositionType = typeof(FileWorkspaceStore).GetNestedType("WorkspaceWriteDisposition", flags)!;
         var writer = typeof(FileWorkspaceStore).GetMethod("WriteRecordAtomically", flags | System.Reflection.BindingFlags.Instance)!;
         var record = JsonSerializer.Deserialize(candidate.ToJsonString(), recordType)!;
-        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => writer.Invoke(f.Store,
-            [f.RecordPath, record, Enum.Parse(dispositionType, "ReplaceExisting"), null, null]));
+        object?[] arguments = [f.RecordPath, record, Enum.Parse(dispositionType, "ReplaceExisting"),
+            .. writer.GetParameters().Skip(3).Select(_ => Type.Missing)];
+        var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => writer.Invoke(f.Store, arguments));
         Assert.IsInstanceOfType<IOException>(error.InnerException);
         Assert.AreEqual("SR6 advancement history cannot be removed or rewritten.", error.InnerException!.Message);
         CollectionAssert.AreEqual(before, File.ReadAllBytes(f.RecordPath));

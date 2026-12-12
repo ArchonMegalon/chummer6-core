@@ -56,6 +56,8 @@ public interface ISessionPlayAuthorityResolver
 /// <summary>One exclusive, owner/character scoped transaction. The lock spans durable intent and result.</summary>
 public interface ISessionPlayStore
 {
+    // Reading an absent scope returns empty history; only a durable write allocates character storage.
+    // Keep the exclusive lock across that first write and any subsequent intent/result publication.
     T Execute<T>(OwnerScope owner, string characterId, Func<ISessionPlayTransaction, T> action);
     T Inspect<T>(OwnerScope owner, string characterId, Func<ISessionPlayReader?, T> action)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("read-only-inspection-unavailable"));

@@ -390,6 +390,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                         if (resolution is null) return Refuse(RecoveryPhase.DisplayResolution);
                         var sections = new XmlCharacterSectionQueries(new CharacterSectionService(resolution.Resolver));
                         var derived = CharacterSheetDerivedQuery.Parse(stored, resolution.Resolver, recovery);
+                        derived = WorkspaceDrugDoseLifecycle.ProjectSheetReview(stored, owner, derived);
                         projectedPrint = WorkspaceService.BuildCurrentPrintReceipt(id, stored, summary,
                             new CurrentPrintSections(sections, derived));
                     }
@@ -404,7 +405,17 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                     || envelope.SchemaVersion != codec.SchemaVersion || envelope.PayloadKind != codec.PayloadKind)
                     return Refuse(RecoveryPhase.DisplayCodec, WorkspaceOperationOutcome.Corrupt);
                 var sections = new UnboundPrintSections(codec, envelope);
-                projectedPrint = WorkspaceService.BuildCurrentPrintReceipt(id, stored, codec.ParseSummary(envelope), sections);
+                ICharacterSectionQueries printSections = sections;
+                if (stored.Document.RulesetId == "sr5"
+                    && stored.Document.AuxiliaryState.ExtensionData?.ContainsKey(WorkspaceDrugDoseLifecycle.StateKey) == true)
+                {
+                    var derived = codec.ParseSection("sheetderived", stored) as CharacterSheetDerivedSection
+                        ?? CharacterSheetDerivedSection.Unavailable("The sheet read authority is unavailable.");
+                    printSections = new CurrentPrintSections(sections,
+                        WorkspaceDrugDoseLifecycle.ProjectSheetReview(stored, owner, derived));
+                }
+                projectedPrint = WorkspaceService.BuildCurrentPrintReceipt(id, stored, codec.ParseSummary(envelope),
+                    printSections);
             }
             else if (includeOverview)
             {

@@ -238,7 +238,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var secondReceipt = Success425(service.ApplyDraftWithCampaign(owners.Capture(), second.Command,
             CharacterCreationCampaignExecutionContext.Capture(second.Authority, CharacterCreationCampaignPhase.Apply)));
         Assert.AreEqual(2, Manifest418(context)["CommittedDraftCampaigns"]!.AsArray().Count);
-        Assert.AreEqual(firstHistory, Manifest418(context)["CommittedDraftCampaigns"]![0]!.ToJsonString());
+        // Committed drafts are stored in receipt-digest order. Locate the first
+        // receipt by identity even when the new digest sorts ahead of it.
+        var retainedFirst = Manifest418(context)["CommittedDraftCampaigns"]!.AsArray()
+            .Single(entry => entry!["ReceiptDigest"]!.GetValue<string>() == history.ReceiptDigest);
+        Assert.AreEqual(firstHistory, retainedFirst!.ToJsonString());
         string draftHistory = Manifest418(context)["CommittedDraftCampaigns"]!.ToJsonString();
 
         // Existing Career path must still work after campaign-bound draft history.
@@ -292,9 +296,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var stored = store.Get(context.WorkspaceId);
         Assert.IsTrue(stored.Success, $"stage=history588-store-read;outcome={stored.Outcome}");
         byte[] record = File.ReadAllBytes(Record418(context));
-        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        const int transferLimit = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes;
+        var exported = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, transferLimit);
         byte[] bytes = exported.ExportPrivateBytes();
-        var importedClosure = WorkspacePrivateRuleSourceClosure.Import(bytes, exported.Binding, 4 * 1024 * 1024, context.Queries);
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            WorkspacePrivateRuleSourceClosure.Import(bytes, exported.Binding, bytes.Length - 1, context.Queries));
+        var importedClosure = WorkspacePrivateRuleSourceClosure.Import(bytes, exported.Binding, transferLimit, context.Queries);
         Assert.AreEqual(stored.Value!.Document.AuxiliaryState.CharacterCreationCompletionDrafts!.Count,
             importedClosure.Binding.CampaignCount);
         CharacterCreationCompletionReviewInputs? detached = null;
@@ -314,16 +321,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     var binding = new CharacterCreationCampaignBinding(CharacterCreationCampaignBinding.SchemaV1,
                         fresh.Identity!, Hash518("history588-current"));
                     authority = new CampaignAuthority518(binding, CharacterCreationCampaignState.AdmittedUnchangedPolicy);
-                    var request = Request(detached, CharacterCreationPolicyRequirement.None);
-                    proposal = request with
-                    {
-                        Selections = detached.CompositeBaseline!.Selections,
-                        CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
-                        OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
-                        RuleSourceExecutionSchema = CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV2,
-                        RuleSourceCaptureDigest = detached.RuleSourceCaptureDigest,
-                        CampaignAuthority = binding
-                    };
+                    proposal = PrivateRequest654(detached, binding);
                     Success425(CharacterCreationCompletionReviewService.Review(detached, proposal, ct, sources,
                         CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Preparation, ct)));
                     evaluations++;

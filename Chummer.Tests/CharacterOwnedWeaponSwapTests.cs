@@ -125,6 +125,12 @@ public sealed class CharacterOwnedWeaponSwapTests
     public void Retained_mount_amendment_controls_admission_and_saved_restriction_mismatch_is_refused()
     {
         var document = XDocument.Parse(CommonStockFixture());
+        ReplaceSource(Weapon(document.Root!.Element("weapons")!, BadId),
+            Row(Rows("weapons.xml", "weapons", "weapon"), "Colt America L36"));
+        var stock = Capture(document.ToString(SaveOptions.DisableFormatting));
+        var stockMount = stock.Mounts.Single();
+        Assert.IsNull(CharacterOwnedWeaponSwapTransaction.Blocker(stockMount, stockMount.Weapons.Single(),
+            stock.Inventory.Single(w => w.Id == BadId)), "The stock mount must admit the weapon excluded by the amendment.");
         var source = Row(Rows("vehicles.xml", "weaponmounts", "weaponmount"), "Standard [SR5]");
         var mount = Mount(document);
         const string directory = "Mount category regression";
@@ -137,6 +143,7 @@ public sealed class CharacterOwnedWeaponSwapTests
         // these frozen bytes, including after the temporary live source tree is gone.
         string temporary = Path.Combine(Path.GetTempPath(), "mount-amend-" + Guid.NewGuid().ToString("N"));
         CharacterCreationRuleSourceCapture? capture;
+        CharacterCreationRuleSourceCapture? changedCapture;
         try
         {
             string data = Path.Combine(temporary, "Chummer", "data");
@@ -163,27 +170,48 @@ public sealed class CharacterOwnedWeaponSwapTests
             var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(temporary, temporary, temporary));
             Assert.IsNotNull(resolver.TryCreateContext(xml), "Amended mount settings context unavailable.");
             Assert.IsTrue(resolver.TryCaptureRuleSources(xml, out capture));
-            // A selected range amendment still needs explicit scalar amendment authority.
-            // It must never be ignored to make a mount swap available.
+            // Capture retains selected inputs without granting every consumer execution authority.
+            // This range input changes the capture, but mount eligibility consumes vehicles/weapons.
             File.WriteAllText(Path.Combine(custom, "amend_fixture_ranges.xml"),
                 "<chummer><modifiers><short>-2</short></modifiers></chummer>");
             var changedResolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(temporary, temporary, temporary));
-            Assert.IsFalse(changedResolver.TryCaptureRuleSources(xml, out _));
+            Assert.IsTrue(changedResolver.TryCaptureRuleSources(xml, out changedCapture));
+            Assert.AreNotEqual(capture!.IntegrityDigest, changedCapture!.IntegrityDigest,
+                "The added selected range input must be retained, not silently discarded.");
         }
         finally { if (Directory.Exists(temporary)) Directory.Delete(temporary, true); }
-        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
-            capture!.ExportPrivateInputs(), capture.IntegrityDigest, out var restored));
-        var context = restored!.CreateReplayResolver().TryCreateContext(xml)!;
-        Assert.IsTrue(context.TryResolveOwnedWeaponSwapCatalog(xml, out var catalog));
-        var selected = catalog!.Mounts.Single();
-        Assert.IsNull(CharacterOwnedWeaponSwapTransaction.Blocker(selected, selected.Weapons.Single(),
-            catalog.Inventory.Single(w => w.Id == InventoryId)));
-        Assert.AreEqual(1, selected.Capacity);
-        CollectionAssert.AreEquivalent(new[] { "Assault Rifles", "Submachine Guns" }, selected.AllowedCategories.ToArray());
-        // Saved labels cannot replace the retained amendment's admission list.
-        mount.SetElementValue("weaponmountcategories", source.Element("weaponcategories")!.Value);
-        Assert.IsTrue(context.TryResolveOwnedWeaponSwapCatalog(document.ToString(SaveOptions.DisableFormatting), out var mismatch));
-        Assert.IsNotNull(mismatch!.Mounts.Single().Blocker);
+        foreach (var retained in new[] { capture!, changedCapture! })
+        {
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+                retained.ExportPrivateInputs(), retained.IntegrityDigest, out var restored));
+            var context = restored!.CreateReplayResolver().TryCreateContext(xml);
+            Assert.IsNotNull(context, "Retained mount settings must replay without the live source tree.");
+            Assert.IsTrue(context.TryResolveOwnedWeaponSwapCatalog(xml, out var catalog));
+            var selected = catalog!.Mounts.Single();
+            var incoming = catalog.Inventory.Single(w => w.Id == InventoryId);
+            Assert.IsNull(CharacterOwnedWeaponSwapTransaction.Blocker(selected, selected.Weapons.Single(), incoming));
+            Assert.AreEqual(1, selected.Capacity);
+            CollectionAssert.AreEquivalent(new[] { "Assault Rifles", "Submachine Guns" }, selected.AllowedCategories.ToArray());
+            var swapped = CharacterOwnedWeaponSwapTransaction.Apply(new WorkspaceDocument(xml, "sr5"),
+                new(Selection(), selected, selected.Weapons.Single(), incoming));
+            Assert.IsNotNull(Weapon(Mount(XDocument.Parse(swapped.Content)).Element("weapons")!, InventoryId));
+
+            // A valid owned weapon admitted by stock is refused by the retained mount amendment.
+            var excluded = catalog.Inventory.Single(w => w.Id == BadId);
+            Assert.IsNull(excluded.Blocker, excluded.Blocker);
+            Assert.AreEqual("This weapon category or model is not allowed in the selected mount.",
+                CharacterOwnedWeaponSwapTransaction.Blocker(selected, selected.Weapons.Single(), excluded));
+
+            // Saved labels cannot broaden the retained amendment's admission list.
+            var mismatched = XDocument.Parse(xml);
+            Mount(mismatched).SetElementValue("weaponmountcategories", source.Element("weaponcategories")!.Value);
+            Assert.IsTrue(context.TryResolveOwnedWeaponSwapCatalog(mismatched.ToString(SaveOptions.DisableFormatting), out var mismatch));
+            var blocked = mismatch!.Mounts.Single();
+            Assert.AreEqual("Saved mount category restrictions differ from the current source.", blocked.Blocker);
+            foreach (Guid candidate in new[] { InventoryId, BadId })
+                Assert.AreEqual(blocked.Blocker, CharacterOwnedWeaponSwapTransaction.Blocker(blocked,
+                    blocked.Weapons.Single(), mismatch.Inventory.Single(w => w.Id == candidate)));
+        }
     }
 
     [TestMethod]

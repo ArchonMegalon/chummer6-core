@@ -173,6 +173,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void Sourcebooks800_actual_source_less_ignore_disabled_and_disabled_candidate_paths()
     {
         string disabledId = string.Empty;
+        string exceptionalId = string.Empty;
         using var context = Ready800.Create(includeGearReview: true, qualityName: "Ambidextrous", prepareSource: root =>
         {
             SelectBooks800(root, "core");
@@ -183,25 +184,109 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             disabledId = disabled.Element("id")!.Value;
             disabled.SetElementValue("source", "RG");
             var exceptional = rows.Single(row => row.Element("name")!.Value == "Armorer");
+            exceptionalId = exceptional.Element("id")!.Value;
             exceptional.SetElementValue("source", "RG");
             exceptional.SetElementValue("ignoresourcedisabled", "True");
             document.Save(path);
         });
         var prepared = PrepareSourcebooks800(context);
         var request = SourcebookRequest800(prepared.Inputs);
+        var original = context.Store.Get(context.WorkspaceId).Value!;
+        var live = context.Resolver.TryCreateContext(original.Document.Content)!;
+        Assert.IsTrue(live.TryResolveCreationSkillsAuthority(out var liveSkills));
+        Assert.IsTrue(liveSkills.IsAuthoritative, string.Join(",", liveSkills.Blockers));
+        var exceptionalSkill = liveSkills.ActiveSkills.Single(row => row.SourceSkillId == exceptionalId);
+        Assert.IsTrue(exceptionalSkill.Specializations.Count > 0);
         Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
             prepared.Execution.ExportPrivateInputs(), prepared.Inputs.RuleSourceCaptureDigest!, out var capture));
+        var retained = capture!.CreateExecutionResolution()!.Resolver.TryCreateContext(original.Document.Content)!;
+        Assert.IsTrue(retained.TryResolveCreationSkillsAuthority(out var retainedSkills));
+        Assert.AreEqual(liveSkills.AuthorityDigest, retainedSkills.AuthorityDigest,
+            "Retained original admission must preserve the exact skill authority used by the real confirmation.");
         var projection = capture!.CreateExecutionResolution()!.ConsumeSourcebookSelection(prepared.Inputs, request)!;
         var skills = projection.Scopes.Single(scope => scope.Identity.Scope == "skills").Decisions;
         Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.BuiltIn && row.Eligible));
         Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.IgnoreDisabled && row.SourceBook == "RG" && row.Eligible));
         Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.Required && row.SourceBook == "RG" && !row.Eligible));
         Assert.IsFalse(prepared.Inputs.Skills.Authority.ActiveSkills.Any(row => row.SourceSkillId == disabledId));
-        var illegal = request with { Selections = request.Selections with
+        Assert.AreEqual(exceptionalSkill.SourceNodeDigest,
+            prepared.Inputs.Skills.Authority.ActiveSkills.Single(row => row.SourceSkillId == exceptionalId).SourceNodeDigest);
+        var scoped = request with { PolicyRequirement = CharacterCreationPolicyRequirement.SkillLimits };
+        var valid = CharacterCreationCompletionReviewService.Review(prepared.Inputs, scoped, ruleSources: prepared.Execution);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, valid.Outcome, string.Join(",", valid.Blockers));
+        var illegal = scoped with { Selections = scoped.Selections with
         { SkillAllocations = request.Selections.SkillAllocations.Append(new(disabledId, CharacterCreationSkillKinds.Active, 1, null, false)).ToArray() } };
         var rejected = CharacterCreationCompletionReviewService.Review(prepared.Inputs, illegal, ruleSources: prepared.Execution);
         Assert.AreNotEqual(CharacterCreationFoundationOutcomes.Success, rejected.Outcome);
         Assert.IsFalse(rejected.Value?.CompleteAssessment?.SatisfiesComplete == true);
+
+        Directory.Delete(Path.Combine(context.Directory, "source"), recursive: true);
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+            prepared.Execution.ExportPrivateInputs(), prepared.Inputs.RuleSourceCaptureDigest!, out var cold));
+        var coldContext = cold!.CreateExecutionResolution()!.Resolver.TryCreateContext(original.Document.Content)!;
+        Assert.IsTrue(coldContext.TryResolveCreationSkillsAuthority(out var coldSkills));
+        Assert.AreEqual(liveSkills.AuthorityDigest, coldSkills.AuthorityDigest);
+        var coldExecution = new CharacterCreationRuleSourceExecutionContext(cold, context.Queries);
+        var coldValid = CharacterCreationCompletionReviewService.Review(prepared.Inputs, scoped, ruleSources: coldExecution);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, coldValid.Outcome, string.Join(",", coldValid.Blockers));
+        Assert.AreNotEqual(CharacterCreationFoundationOutcomes.Success,
+            CharacterCreationCompletionReviewService.Review(prepared.Inputs, illegal, ruleSources: coldExecution).Outcome);
+    }
+
+    [TestMethod]
+    public void Sourcebooks800_skill_exception_does_not_admit_malformed_flags_duplicate_ids_or_changed_sources()
+    {
+        using var context = Ready800.Create(includeGearReview: true, qualityName: "Ambidextrous",
+            prepareSource: root => SelectBooks800(root, "core"));
+        string xml = context.Store.Get(context.WorkspaceId).Value!.Document.Content;
+        string path = Path.Combine(context.Directory, "source", "data", "skills.xml");
+        string baseline = File.ReadAllText(path);
+        foreach (string change in new[] { "absent", "false", "malformed", "duplicate", "structured", "namespaced", "duplicate-id" })
+        {
+            var document = XDocument.Parse(baseline);
+            var rows = document.Root!.Element("skills")!.Elements("skill").ToArray();
+            var skill = rows.Single(row => row.Element("name")!.Value == "Armorer");
+            string id = skill.Element("id")!.Value;
+            skill.SetElementValue("source", "RG");
+            if (change != "absent") skill.SetElementValue("ignoresourcedisabled", change == "false" ? "False" : "True");
+            if (change == "malformed") skill.SetElementValue("ignoresourcedisabled", "yes");
+            if (change == "duplicate") skill.Add(new XElement("ignoresourcedisabled", "True"));
+            if (change == "structured") skill.Element("ignoresourcedisabled")!.Add(new XAttribute("value", "True"));
+            if (change == "namespaced") skill.Element("ignoresourcedisabled")!.Name = XName.Get("ignoresourcedisabled", "urn:sourcebooks800");
+            if (change == "duplicate-id")
+            {
+                var disabled = rows.Single(row => row.Element("name")!.Value == "Artisan");
+                disabled.SetElementValue("source", "RG");
+                disabled.SetElementValue("id", id);
+            }
+            document.Save(path);
+            var source = context.Resolver.TryCreateContext(xml)!;
+            bool resolved = source.TryResolveCreationSkillsAuthority(out var authority);
+            Assert.IsFalse(resolved && authority.ActiveSkills.Any(row => row.SourceSkillId == id), change);
+            Assert.IsFalse(source.TryResolveCareerSkillSpecializationSource(id, CharacterCareerSkillKind.Active, out _), change);
+            if (change is "absent" or "false")
+                Assert.IsTrue(resolved && authority.IsAuthoritative, change);
+            if (change is "duplicate" or "structured" or "duplicate-id")
+                Assert.IsFalse(resolved && authority.IsAuthoritative, change);
+            // Ordinary skills may omit a disabled malformed scalar; strict
+            // sourcebook capture must still refuse its claimed exception.
+            if (change is "malformed" or "duplicate" or "structured")
+                Assert.IsFalse(((ICharacterCreationRuleSourceCapture)context.Resolver)
+                    .TryCaptureSourcebookRuleSources(xml, out _), change);
+        }
+
+        File.WriteAllText(path, baseline);
+        var original = context.Resolver.TryCreateContext(xml)!;
+        Assert.IsTrue(original.TryResolveCreationSkillsAuthority(out var before));
+        Assert.IsTrue(before.IsAuthoritative, string.Join(",", before.Blockers));
+        var changed = XDocument.Parse(baseline);
+        changed.Root!.Element("skills")!.Elements("skill").Single(row => row.Element("name")!.Value == "Armorer")
+            .Element("specs")!.Elements("spec").First().Value = "Changed Sourcebooks800 specialization";
+        changed.Save(path);
+        Assert.IsFalse(original.TryResolveCreationSkillsAuthority(out var stale) && stale.IsAuthoritative);
+        Assert.IsTrue(context.Resolver.TryCreateContext(xml)!.TryResolveCreationSkillsAuthority(out var after));
+        Assert.IsTrue(after.IsAuthoritative, string.Join(",", after.Blockers));
+        Assert.AreNotEqual(before.AuthorityDigest, after.AuthorityDigest);
     }
 
     [TestMethod]

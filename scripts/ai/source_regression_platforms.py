@@ -25,6 +25,7 @@ ORIGIN = ("Chummer.Tests.FileWorkspaceStoreOriginEnrollment9984Tests."
 WINDOWS_METHOD_ROWS = {
     AMEND + "Publication_boundary_keeps_original_and_recovers_same_operation": 4,
     AMEND + "Durable_journal_repairs_lost_rename_and_dependencies_without_new_history": 1,
+    AMEND + "Linked_owner_durable_journal_repairs_without_new_history": 1,
     AMEND + "Recovery_failure_missing_target_and_changed_slot_never_recreate": 1,
     AMEND + "Final_target_deletion_and_ancestor_substitution_are_refused": 1,
     AMEND + "Journal_reparse_and_tampered_commit_are_refused": 1,
@@ -148,7 +149,7 @@ def partition_platforms(selected):
     windows = [r for r in selected if r["fqn"] in WINDOWS_METHOD_ROWS]
     linux = [r for r in selected if r["fqn"] not in WINDOWS_METHOD_ROWS]
     if Counter(r["fqn"] for r in windows) != Counter(WINDOWS_METHOD_ROWS):
-        raise ValueError("native Windows selection must contain exactly the required nine rows")
+        raise ValueError("native Windows selection must contain exactly the required Windows rows")
     if len({case_key(r) for r in windows}) != len(windows):
         raise ValueError("ambiguous Windows FQN/DataRow display identity")
     if (Counter(r["id"] for r in linux + windows) != Counter(r["id"] for r in selected)
@@ -188,7 +189,7 @@ def status_description(inputs, required):
     validate_inputs(inputs)
     local, windows = partition_platforms(required)
     if local:
-        raise ValueError("native status must cover only the nine Windows rows")
+        raise ValueError("native status must cover only the required Windows rows")
     # Commit labels change on identical-tree merges. Tree, recipe, complete
     # compiled graph, SDK, fixtures and row names must all remain identical.
     bound = {key: value for key, value in inputs.items() if key != "source_commit"}

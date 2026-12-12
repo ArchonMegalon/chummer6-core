@@ -7,6 +7,15 @@ namespace Chummer.Application.Characters;
 
 public static partial class CharacterCreationLegacySourceProjector
 {
+    // Recognition for retained owned-quality serialization, not acquisition
+    // eligibility. Keep the original requirements in the authenticated source.
+    internal static bool HasRetainedPainToleranceRequirements(XElement source)
+        => source.Element("id")?.Value == "b7866fb4-3747-4caf-9240-69cbdd79ce78"
+            && source.Element("name")?.Value == "High Pain Tolerance"
+            && source.Element("source")?.Value == "SR5" && source.Element("required") is null
+            && XNode.DeepEquals(source.Element("forbidden"), XElement.Parse(
+                "<forbidden><oneof><bioware>Damage Compensators</bioware><bioware>Damage Compensators (2050)</bioware><power>Pain Resistance</power></oneof></forbidden>"));
+
     // Shared legacy serialization, not creation pricing or creation admission.
     // Requirements, prompted effects and other uncompiled source semantics are
     // deliberately not stripped to manufacture a usable Career definition.
@@ -33,7 +42,8 @@ public static partial class CharacterCreationLegacySourceProjector
             var allowed = new HashSet<string>(s_QualitySourceChildren, StringComparer.Ordinal)
                 { "chargenonly", "refundkarma" };
             if (original.Nodes().OfType<XText>().Any(node => !string.IsNullOrWhiteSpace(node.Value))
-                || ParseBoundedSource(original.ToString(SaveOptions.DisableFormatting), "quality", allowed) is null)
+                || ParseBoundedSource(original.ToString(SaveOptions.DisableFormatting), "quality", allowed,
+                    allowRetainedPainTolerance: importedCareerEffects5698) is null)
                 return false;
             foreach (string marker in new[] { "careeronly", "chargenonly", "onlyprioritygiven", "refundkarma", "nolevels" })
                 if (original.Element(marker) is { } node && !IsEmptyMarker(node)) return false;

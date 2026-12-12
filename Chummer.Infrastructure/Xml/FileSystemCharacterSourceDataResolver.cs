@@ -6356,6 +6356,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             authority = CharacterCreationQualitiesAuthority.Unavailable;
             if (_buildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen))
                 return false;
+            // Until talent selection, historical drafts use the unbound quality catalogue.
+            if (prerequisite?.TalentSelection is null)
+                return TryResolveCreationQualitySources(out authority);
             int? armCount = HasUnmodifiedCreationArms(prerequisite) ? 2 : null;
             return TryResolveCreationQualitySources(out authority, armCount, prerequisite: prerequisite);
         }
@@ -8103,7 +8106,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                         ResolveWeapons,
                         out CharacterCareerSkillSpecializationSource specializationSource,
                         serializeSpecialization,
-                        computeSpecializationHash))
+                        computeSpecializationHash,
+                        creationIgnoresSourceDisabled: ignoresSourceDisabled))
                 {
                     blockers.Add(CharacterCreationSkillsBlockers.AuthorityUnavailable);
                     continue;
@@ -8981,15 +8985,19 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             Func<XElement[]?> resolveWeapons,
             out CharacterCareerSkillSpecializationSource source,
             Func<XElement, string>? serializeSpecialization,
-            Func<string, string> computeLowerSha256)
+            Func<string, string> computeLowerSha256,
+            bool creationIgnoresSourceDisabled = false)
         {
             source = CharacterCareerSkillSpecializationSource.Unavailable;
             string name = ReadValue(skill, "name");
             string category = ReadValue(skill, "category");
             string sourceBook = ReadValue(skill, "source");
+            // Only ProjectSkills supplies the exception after its strict row,
+            // flag and duplicate-identity checks. Direct career lookup and
+            // weapon sources keep their existing admission rules.
             if (string.IsNullOrWhiteSpace(name)
                 || string.IsNullOrWhiteSpace(category)
-                || !IsEnabledSource(sourceBook))
+                || (!creationIgnoresSourceDisabled && !IsEnabledSource(sourceBook)))
             {
                 return false;
             }

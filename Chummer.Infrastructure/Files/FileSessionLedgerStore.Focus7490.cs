@@ -15,7 +15,7 @@ public sealed partial class FileSessionLedgerStore
             => ordinal.ToString("D6", CultureInfo.InvariantCulture) + ".calendar-ack.json";
         public IReadOnlyList<SessionCalendarContinuation> ReadCalendarContinuations()
         {
-            var files = Directory.EnumerateFiles(scope, "*.calendar-ack.json").Order(StringComparer.Ordinal).ToArray();
+            var files = ScopeFiles("*.calendar-ack.json").Order(StringComparer.Ordinal).ToArray();
             Require(files.Length <= SessionCalendarContinuationRules.Maximum, "calendar-continuation-capacity");
             var origin = ReadOrigin();
             var rows = new List<SessionCalendarContinuation>();
@@ -55,10 +55,10 @@ public sealed partial class FileSessionLedgerStore
             => ordinal.ToString("D6", CultureInfo.InvariantCulture) + ".focus-" + kind + ".json";
         public IReadOnlyList<SessionFocusContinuationStored7490> ReadFocusContinuations7490()
         {
-            var files = Directory.EnumerateFiles(scope, "*.focus-intent.json").Order(StringComparer.Ordinal).ToArray();
+            var files = ScopeFiles("*.focus-intent.json").Order(StringComparer.Ordinal).ToArray();
             Require(files.Length <= SessionFocusContinuationRules7490.Maximum, "focus-continuation-capacity-invalid");
             foreach (var suffix in new[] { "ack", "retire" })
-                Conflict(Directory.EnumerateFiles(scope, "*.focus-" + suffix + ".json").All(f =>
+                Conflict(ScopeFiles("*.focus-" + suffix + ".json").All(f =>
                     File.Exists(f.Replace(".focus-" + suffix + ".json", ".focus-intent.json", StringComparison.Ordinal))),
                     "focus-continuation-orphan-result");
             var origin = ReadOrigin(); var rows = new List<SessionFocusContinuationStored7490>();

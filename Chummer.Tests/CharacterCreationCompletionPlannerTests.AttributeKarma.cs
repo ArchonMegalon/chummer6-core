@@ -233,16 +233,34 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         Assert.AreEqual((int?)3, investment.Value.Review.Balances.ResourcesKarmaInvestment);
         Assert.AreEqual((int?)7, investment.Value.Review.Balances.RemainingCreationKarma);
         Assert.AreEqual(0, investment.Value.Review.Blockers.Count);
-        var unpriced = CharacterCreationCompletionPlanner.Plan(inputs, request with { Contacts = [medic with { IsGroup = true }] });
-        Assert.AreEqual(0, unpriced.Value!.Selections.AttributeAllocations.Single(row => row.AttributeId == "BOD").KarmaLevels);
-        Assert.IsNull(unpriced.Value.Review.Balances.RemainingCreationKarma);
-        CollectionAssert.Contains(unpriced.Blockers.ToArray(), CharacterCreationContactsCompletionSchemas.KarmaContributionUnavailable);
+        var group = medic with { IsGroup = true };
+        var pricedGroup = CharacterCreationCompletionPlanner.Plan(inputs, request with { Contacts = [group] });
+        Assert.AreEqual((int?)2, pricedGroup.Value!.Review.Balances.ContactsKarmaCost);
+        Assert.AreEqual((int?)8, pricedGroup.Value.Review.Balances.RemainingCreationKarma);
+        Assert.AreEqual(0, pricedGroup.Value.Selections.AttributeAllocations.Single(row => row.AttributeId == "BOD").KarmaLevels);
 
         // A source-valid attribute increase is still inadmissible while a
         // dependent contact budget is illegal. Never silently drop the contact.
         var contactOverdraw = CharacterCreationCompletionPlanner.Plan(inputs, request with { Contacts = [medic with { Connection = 2, Loyalty = 2 }] });
         Assert.AreEqual(0, contactOverdraw.Value!.Selections.AttributeAllocations.Single(row => row.AttributeId == "BOD").KarmaLevels);
         CollectionAssert.Contains(contactOverdraw.Blockers.ToArray(), CharacterCreationContactsBlockers.BudgetExceeded);
+    }
+
+    [TestMethod]
+    public void Whole_attribute_karma_requires_a_price_for_the_proposed_paid_group_before_spending()
+    {
+        using var context = ReadyContext.Create(false, playerChosenAttributeIds: [],
+            amendSettings: settings => settings.Element("karmacost")!.SetElementValue("karmacontact", int.MaxValue));
+        var inputs = CharacterCreationCompletionReviewServiceTests.LoadInputs(context);
+        var group = new CharacterCreationKarmaContactSelection(Guid.Parse("38cb0c5b-eb71-4596-b1fa-97f6f513d529"),
+            new CharacterCreationContactIdentity("Medical Association", "Professional", "Seattle", "", "", "Human", "Other", "Adult",
+                "Professional", "Nuyen", "", "", ""), 1, 1, IsGroup: true);
+        var unpriced = CharacterCreationCompletionPlanner.Plan(inputs, KarmaRequest(inputs, "BOD", 2, 25) with { Contacts = [group] });
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, unpriced.Outcome);
+        Assert.AreEqual(0, unpriced.Value!.Selections.AttributeAllocations.Single(row => row.AttributeId == "BOD").KarmaLevels);
+        Assert.IsNull(unpriced.Value.Review.Balances.ContactsKarmaCost);
+        Assert.IsNull(unpriced.Value.Review.Balances.RemainingCreationKarma);
+        CollectionAssert.Contains(unpriced.Blockers.ToArray(), CharacterCreationContactsCompletionSchemas.KarmaContributionUnavailable);
     }
 
     [TestMethod]

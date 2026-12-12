@@ -313,14 +313,19 @@ public class WorkspaceServiceTests
         Assert.IsFalse(string.IsNullOrWhiteSpace(download.Value?.ReceiptId));
         Assert.IsNotNull(download.Value?.WorkflowDeterministicReceipt);
         Assert.AreEqual(WorkspaceDocumentFormat.NativeXml, download.Value?.Format);
-        string downloadedXml = Encoding.UTF8.GetString(Convert.FromBase64String(download.Value!.ContentBase64));
+        byte[] downloadedBytes = Convert.FromBase64String(download.Value!.ContentBase64);
+        using var downloadedStream = new MemoryStream(downloadedBytes);
+        XElement downloadedCharacter = XElement.Load(downloadedStream);
+        downloadedStream.Position = 0;
+        using var reader = new StreamReader(downloadedStream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        string downloadedXml = reader.ReadToEnd();
         XElement expectedCharacter = XElement.Parse(xml);
         expectedCharacter.SetElementValue("name", "Updated");
         expectedCharacter.SetElementValue("alias", "Alias");
         expectedCharacter.SetElementValue("notes", "Notes");
         expectedCharacter.SetElementValue("gamenotes", "Game Notes");
         expectedCharacter.SetElementValue("groupnotes", "Group Notes");
-        Assert.IsTrue(XNode.DeepEquals(expectedCharacter, XElement.Parse(downloadedXml)),
+        Assert.IsTrue(XNode.DeepEquals(expectedCharacter, downloadedCharacter),
             "Metadata update and save must preserve every other native character field.");
         Assert.AreEqual(downloadedXml, workspaceService.GetWorkspace(imported.Id).Value?.Document.Content);
 
@@ -758,7 +763,14 @@ public class WorkspaceServiceTests
             Assert.AreEqual(RulesetDefaults.Sr5, imported.RulesetId, $"{fileName} should import onto the SR5 lane.");
             Assert.IsFalse(string.IsNullOrWhiteSpace(imported.Id.Value), $"{fileName} should create a workspace id.");
             Assert.IsFalse(string.IsNullOrWhiteSpace(imported.Summary.Name), $"{fileName} should retain a character name.");
-            Assert.AreEqual(WorkspacePortabilityCompatibilityStates.Compatible, imported.Portability?.CompatibilityState, $"{fileName} should import as native governed XML.");
+            Assert.AreEqual("default.xml", XElement.Parse(xml).Element("settings")?.Value,
+                $"{fileName} should name the standalone settings used by this fixture corpus.");
+            Assert.AreEqual(WorkspacePortabilityCompatibilityStates.CompatibleWithWarnings, imported.Portability?.CompatibilityState);
+            Assert.IsTrue(imported.Portability!.Notes.Any(note => note.Code == "missing-settings"
+                && note.Severity == WorkspacePortabilityNoteSeverities.Warning));
+            CollectionAssert.AreEqual(new[] { "format-review-required" }, imported.Portability.Compatibility?.WarningCodes.ToArray());
+            CollectionAssert.AreEqual(Array.Empty<string>(), imported.Portability.Compatibility?.BlockingCodes.ToArray());
+            Assert.AreEqual(WorkspacePortabilityLossStates.None, imported.Portability.Loss?.State);
             Assert.IsNotNull(imported.WorkflowDeterministicReceipt, $"{fileName} should emit workflow-state proof on import.");
 
             foreach (string sectionId in sectionIds)

@@ -21,6 +21,16 @@ public sealed record CharacterSheetDerivedSection(
     // Absent on older records. Omit null to preserve their durable JSON/digest shape.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterSheetRuleModifier>? RuleModifiers { get; init; }
+    // Review of admitted, persisted dose state at its explicit saved clock.
+    // Review labels alone grant no arithmetic authority. The owner-bound Play
+    // calculator separately admits its bounded active-dose action projection.
+    // Null preserves the JSON/digest shape of runners without lifecycle state.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Chummer.Contracts.Workspaces.WorkspaceDrugDoseProjection>? DrugDoseReview { get; init; }
+    // Action-scoped tolerance evidence; never replaces the saved/raw condition
+    // or authorizes other drug effects. Absent on historical authorities.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterSheetDrugDoseTolerance? DrugDoseSocialTolerance { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterSpiritFocusTest10937>? SpiritFocusTests { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -97,6 +107,10 @@ public sealed record CharacterSheetAttributeValue(string Name, int Total)
     public int? AllocatedKarma { get; init; }
     public int? AugmentedModifier { get; init; }
 }
+
+public sealed record CharacterSheetDrugDoseTolerance(int RequestedRating, int ExistingRating,
+    int? AcceptedRating, int? RatingLimit, string? SourceDigest,
+    CharacterSheetConditionValues? Condition, string? UnavailableReason);
 
 /// <summary>Effective BOD/WIL feed monitors and recovery; recovery modifiers are not wounds.</summary>
 public sealed record CharacterSheetConditionValues(int PhysicalMaximum, int StunMaximum, int WoundThreshold,

@@ -3,6 +3,7 @@ using System.Text;
 using System.Xml;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -194,7 +195,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var first = PrepareDraft550(context, store, owners);
         Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(owners.Capture(), first.Command,
             CharacterCreationCampaignExecutionContext.Capture(first.Authority, CharacterCreationCampaignPhase.Apply)));
-        var export = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, 4 * 1024 * 1024);
+        const int transferLimit = WorkspacePrivateRuleSourceClosureBinding.MaximumBytes;
+        var export = store.ExportPrivateRuleSourceClosure(owners, owners.Capture(), context.WorkspaceId, transferLimit);
         byte[] original = export.ExportPrivateBytes(), record = File.ReadAllBytes(Record418(context));
         var parts = ReadWire654(original);
         // Hostile transport fixture only: neither local archive nor stored history
@@ -210,9 +212,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             CampaignCount = parts.Campaigns.Count
         };
         Assert.ThrowsExactly<WorkspacePrivateRuleSourceClosureLegacyFormatException>(() =>
-            WorkspacePrivateRuleSourceClosure.Import(bytes, expected, 4 * 1024 * 1024, context.Queries));
+            WorkspacePrivateRuleSourceClosure.Import(bytes, expected, transferLimit, context.Queries));
         CollectionAssert.AreEqual(record, File.ReadAllBytes(Record418(context)));
         Assert.AreEqual(export.Binding, WorkspacePrivateRuleSourceClosure.Import(
-            original, export.Binding, 4 * 1024 * 1024, context.Queries).Binding);
+            original, export.Binding, transferLimit, context.Queries).Binding);
     }
 }

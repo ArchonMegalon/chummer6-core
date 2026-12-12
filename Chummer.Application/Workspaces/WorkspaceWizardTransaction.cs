@@ -25,7 +25,8 @@ public static class WorkspaceWizardTransaction
         return new(WorkspaceWizardOutcome.Available,saved.Id,saved.ContentRevision,[],skills.Skills,skills.OmittedSkillCount,[],0);
     }
     public static string Hash<T>(T value) => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
-    public static string RequestDigest(WorkspaceWizardRequest request) => Hash(request);
+    public static string RequestDigest(WorkspaceWizardRequest request) => WorkspaceDrugDoseLifecycle.IsAction(request.Action)
+        ? WorkspaceDrugDoseLifecycle.RequestDigest(request) : Hash(request);
     public static Guid OperationIdentity(CharacterWorkspaceId id, long revision, WorkspaceWizardAction action)
         => new(SHA256.HashData(Encoding.UTF8.GetBytes(Hash(new { id, revision, action })))[..16]);
     public static bool Valid(WorkspaceWizardRequest? request) => request is { ExpectedContentRevision: > 0 and < long.MaxValue }
@@ -52,6 +53,8 @@ public static class WorkspaceWizardTransaction
             WorkspaceNuyenExpenseEdit a => a.ExpectedExpense is not null,
             WorkspaceManualNuyenEdit a => a.ExpectedState is not null,
             WorkspaceRunContacts a => CharacterRunContacts.ValidAction(a),
+            WorkspaceDrugDoseApply or WorkspaceDrugDoseAdvanceTime => WorkspaceDrugDoseLifecycle.ValidAction(request.Action),
+            WorkspaceDrugDoseInspect a => a.TargetDrugId != Guid.Empty,
             _ => false
         });
 
@@ -64,7 +67,8 @@ public static class WorkspaceWizardTransaction
     // Detach nested quote collections before binding or executing them. A caller
     // retaining an array must not change a prepared command during publication.
     public static WorkspaceWizardRequest Freeze(WorkspaceWizardRequest request)
-        => JsonSerializer.Deserialize<WorkspaceWizardRequest>(JsonSerializer.SerializeToUtf8Bytes(request))
+        => WorkspaceDrugDoseLifecycle.IsAction(request.Action) ? request
+        : JsonSerializer.Deserialize<WorkspaceWizardRequest>(JsonSerializer.SerializeToUtf8Bytes(request))
             ?? throw new InvalidDataException("Wizard request is unavailable.");
     public static bool ValidLedger(CharacterWorkspaceId id, long revision, IReadOnlyList<WorkspaceWizardReceipt>? receipts)
         => receipts is null || receipts.All(r => r is not null) && receipts.Select(r => r.OperationId).Distinct().Count() == receipts.Count
@@ -113,6 +117,8 @@ public static class WorkspaceWizardTransaction
     private static bool Hex(string? value) => value is { Length:64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     public static WorkspaceWizardResult Lookup(WorkspaceStoredDocument saved, string owner, WorkspaceWizardRequest request)
     {
+        if (WorkspaceDrugDoseLifecycle.IsAction(request.Action))
+            return WorkspaceDrugDoseLifecycle.Lookup(saved, new(owner), request);
         var rows = saved.Document.AuxiliaryState.WorkspaceWizardReceipts;
         if (!ValidLedger(saved.Id, saved.ContentRevision, rows)) throw new InvalidDataException("Wizard receipt history is invalid.");
         var prior = rows?.SingleOrDefault(r => r.OperationId == request.OperationId);
@@ -139,12 +145,15 @@ public static class WorkspaceWizardTransaction
         if (!Valid(r) || r.WorkspaceId != saved.Id || r.ExpectedContentRevision != saved.ContentRevision
             || saved.Document.Format != WorkspaceDocumentFormat.NativeXml || saved.Document.RulesetId != "sr5")
             throw new InvalidOperationException("The typed wizard target changed.");
+        if (WorkspaceDrugDoseLifecycle.IsAction(r.Action))
+            return WorkspaceDrugDoseLifecycle.Build(saved, r, new(owner), out receipt);
         var xml = saved.Document.Content;
         CharacterCareerAttributeAdvanceReceipt? attributeReceipt = null;
         CharacterCareerAttributeCorrectionPlan? correction = null;
         var runContacts = r.Action is WorkspaceRunContacts selection ? CharacterRunContacts.Review(saved, selection) : null;
         string result = r.Action switch
         {
+            WorkspaceDrugDoseApply => throw new InvalidOperationException(WorkspaceDrugDoseReviewProjector.LifecycleReason),
             WorkspaceRunContacts => xml,
             WorkspaceCalendarAdd a => CareerCalendarMutation.Add(xml, new(r.WorkspaceId,r.ExpectedContentRevision,
                 a.CalendarRevision,a.SourceAuthorityDigest,a.NewIdentity,a.FirstYear,a.FirstWeek)),

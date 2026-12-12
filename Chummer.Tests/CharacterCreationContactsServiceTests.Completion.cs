@@ -100,11 +100,10 @@ public sealed class ContactsCompletionTests
         CollectionAssert.Contains(overBudget.Blockers.ToArray(), CharacterCreationContactsBlockers.HighPlacesBudgetExceeded);
 
         var group = Contact("Neighborhood Association", connection: 1, loyalty: 1) with { IsGroup = true };
-        var unpriced = CharacterCreationContactsService.PreviewCompletion(inputs, attributes, [], [group]);
-        Assert.AreEqual(CharacterCreationContactOutcomes.Blocked, unpriced.Outcome);
-        Assert.IsNull(unpriced.Value!.AdditionalKarmaCost,
-            "Unsupported paid groups must not be represented as free completion choices.");
-        CollectionAssert.Contains(unpriced.Blockers.ToArray(), CharacterCreationContactsCompletionSchemas.KarmaContributionUnavailable);
+        var priced = CharacterCreationContactsService.PreviewCompletion(inputs, attributes, [], [group]);
+        Assert.AreEqual(CharacterCreationContactOutcomes.Available, priced.Outcome, string.Join(",", priced.Blockers));
+        Assert.AreEqual((int?)2, priced.Value!.AdditionalKarmaCost);
+        Assert.AreEqual(2, priced.Value.GroupKarma!.BaseGroupKarma);
 
         foreach (var outOfRange in new[]
         {

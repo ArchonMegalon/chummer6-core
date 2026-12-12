@@ -84,17 +84,28 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         {
             Selections = request.Selections with
             {
+                ChangeableAttributeIds = ["AGI"],
                 AttributeAllocations = request.Selections.AttributeAllocations.Where(row => row.AttributeId != "AGI")
                     .Append(new CharacterCreationAttributeAllocation("AGI", 1, 0)).ToArray(),
                 SkillAllocations = request.Selections.SkillAllocations.Append(
                     new CharacterCreationSkillAllocation(pistols.SourceSkillId, CharacterCreationSkillKinds.Active, 2, null, false)).ToArray()
             }
         };
+        var locked = CharacterCreationCompletionReviewService.Review(prepared.Inputs,
+            changed with { Selections = changed.Selections with { ChangeableAttributeIds = [] } },
+            ruleSources: prepared.Execution);
+        Assert.IsNotNull(locked.Value);
+        CollectionAssert.Contains(locked.Blockers.ToArray(), CharacterCreationCompletionReviewSchemas.SelectionPreservationConflict);
+        AssertNoMechanics695(locked.Value!.CompleteAssessment);
         var evaluated = Review695(prepared, changed);
         AssertMechanics695(evaluated.CompleteAssessment!);
         Assert.AreEqual(2, evaluated.Skills!.Skills.Single(row => row.SourceSkillId == pistols.SourceSkillId).EffectiveRating);
         Assert.AreEqual(2, evaluated.Skills.Attributes.Attributes.Single(row => row.AttributeId == "AGI").Current);
         Assert.AreEqual(baseline.Skills!.ActiveSkillPointBudget.Used + 2, evaluated.Skills.ActiveSkillPointBudget.Used);
+        CollectionAssert.AreEqual(request.Selections.SkillAllocations.ToArray(),
+            evaluated.Request.Selections.SkillAllocations.Where(row => row.SourceSkillId != pistols.SourceSkillId).ToArray());
+        CollectionAssert.AreEqual(request.Selections.QualityOptionIds.ToArray(), evaluated.Request.Selections.QualityOptionIds.ToArray());
+        CollectionAssert.AreEqual(request.Selections.Gear.ToArray(), evaluated.Request.Selections.Gear.ToArray());
         Assert.AreNotEqual(MechanicsRows695(baseline.CompleteAssessment!).First().EvaluationDigest,
             MechanicsRows695(evaluated.CompleteAssessment!).First().EvaluationDigest);
         Assert.AreEqual(before, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
@@ -146,17 +157,61 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Mechanics695_Unexecuted_active_original_effect_stays_unresolved()
     {
-        // Negative fixture only: authority binds this original before any drafts.
-        // The strict ordinary positive above is never simplified or edited.
+        // Existing improvements correctly prevent ordinary draft creation. Start
+        // with admitted choices, then exercise the mechanics graph evaluator's
+        // original-effect boundary directly, without inventing draft authority.
         using var context = Ready695.Create(includeGearReview: true, includeNonEmptyPurchases: true,
-            qualityName: "Ambidextrous", beforeDrafts: root => root.Element("improvements")!.Add(
-                CharacterCreationAwakenedLegacyProjector.Improvement("UnexecutedMechanic695", "", "", "Custom", 7)),
-            prepareSource: _ => { });
+            qualityName: "Ambidextrous", prepareSource: _ => { });
         var prepared = Prepare695(context, context.Store, new Owners695());
         var request = Request695(prepared.Inputs);
-        var evaluated = CharacterCreationCompletionReviewService.Review(prepared.Inputs, request, ruleSources: prepared.Execution);
-        AssertNoMechanics695(evaluated.Value?.CompleteAssessment);
-        Assert.IsFalse(evaluated.Value?.CompleteAssessment?.SatisfiesComplete ?? false);
+        var evaluated = Review695(prepared, request);
+        AssertMechanics695(evaluated.CompleteAssessment!);
+        var original = context.Store.Get(context.WorkspaceId).Value!;
+        string before = CharacterCreationFinalizationDigest.Compute(original);
+        var graph = XDocument.Parse(original.Document.Content).Root!;
+        var deltas = new List<CharacterCreationFinalizationDelta>();
+        int order = 0;
+        string seed = evaluated.ReviewDigest;
+        graph.Add(CharacterCreationFinalizationProjector.BuildAttributes(
+            evaluated.Skills!.Attributes.Attributes, deltas, ref order));
+        graph.Add(CharacterCreationFinalizationProjector.BuildSkills(
+            evaluated.Skills.Skills, evaluated.Skills.SkillGroups, prepared.Inputs.Skills.SelectedActiveSkillPoints,
+            prepared.Inputs.Skills.SelectedSkillGroupPoints, seed, deltas, ref order));
+        var qualities = evaluated.UpstreamBudget!.Qualities.Qualities;
+        graph.Add(new XElement("qualities"));
+        foreach (var quality in qualities.Selections)
+        {
+            Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildQualityGraph(quality, seed,
+                out var nodes, out var improvements));
+            graph.Element("qualities")!.Add(nodes);
+            graph.Element("improvements")!.Add(improvements);
+        }
+        var source = context.Resolver.TryCreateContext(original.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCareerReputationSettings(out var settings, out _));
+        Assert.IsTrue(CharacterCareerReputationProjector.TryEvaluateGraph(graph, settings!,
+            CharacterCareerReputationProjector.CharacterReputationPhase.Creation, out var reputation, out _));
+        // This pure graph fixture has no priced effects. Domain receipt strings
+        // cannot authorize an unknown original or an unowned Ambidextrous row.
+        var consumers = new Mechanics695Execution.DomainExecutions(null, "", "", "", "", "", reputation!,
+            evaluated.UpstreamBudget.Magic, [], prepared.Inputs.Skills.MovementCapability,
+            evaluated.Lifestyles, evaluated.Contacts);
+        Assert.IsTrue(Mechanics695Execution.TryEvaluateGraph(graph, evaluated.Skills, prepared.Inputs.Skills.Authority,
+            qualities, consumers, seed, out var baseline));
+        Assert.IsTrue(baseline!.Hands.Ambidextrous);
+        string baselineGraph = graph.ToString(SaveOptions.DisableFormatting);
+        foreach (string type in new[] { "UnexecutedMechanic695", "Ambidextrous" })
+        {
+            var changed = new XElement(graph);
+            var effect = CharacterCreationAwakenedLegacyProjector.Improvement(type, "", "", "Custom",
+                type == "Ambidextrous" ? 0 : 7);
+            Assert.AreEqual("1", effect.Element("enabled")!.Value);
+            changed.Element("improvements")!.Add(effect);
+            Assert.IsFalse(Mechanics695Execution.TryEvaluateGraph(changed, evaluated.Skills, prepared.Inputs.Skills.Authority,
+                qualities, consumers, seed, out var unresolved), type);
+            Assert.IsNull(unresolved, type);
+        }
+        Assert.AreEqual(baselineGraph, graph.ToString(SaveOptions.DisableFormatting));
+        Assert.AreEqual(before, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
     }
 
     [TestMethod]

@@ -39,7 +39,7 @@ class WorkspaceRuleQuestionWorkflowTests(unittest.TestCase):
 
     def test_hosted_step_reuses_exact_sdk_restored_project_and_only_two_classes(self) -> None:
         self.assertLess(
-            self.workflow.index("- name: Build and run affected authority tests"),
+            self.workflow.index("- name: Build and prepare affected authority tests"),
             self.workflow.index("- name: Build and run workspace rule question tests"),
         )
         self.assertLess(
@@ -54,7 +54,7 @@ class WorkspaceRuleQuestionWorkflowTests(unittest.TestCase):
         # The affected-authority step has already built this exact project/TFM.
         # Preserve its build failure and run the independent 108-row TRX gate.
         self.assertIn("--no-build", self.run_step)
-        affected = self.workflow.split("- name: Build and run affected authority tests", 1)[1].split("- name:", 1)[0]
+        affected = self.workflow.split("- name: Build and prepare affected authority tests", 1)[1].split("- name:", 1)[0]
         self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected)
         self.assertNotIn("--no-build", affected)
         self.assertEqual(

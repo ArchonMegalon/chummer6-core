@@ -78,11 +78,14 @@ internal static class SessionPlaySustainingEffects
     }
 
     internal static CharacterSheetDerivedSection Recalculate(CharacterSheetDerivedSection derived,
-        SessionPlaySustainingAuthority authority, SessionPlaySustainingProjection state, int wound)
+        SessionPlaySustainingAuthority authority, SessionPlaySustainingProjection state, int wound, int? doseSocialWound = null)
     {
         var basis = authority.Basis;
         var skills = basis.Skills.ToDictionary(s => s.Id, StringComparer.Ordinal);
         int adjustment = checked(wound + state.DicePoolPenalty);
+        int SkillAdjustment(CharacterSheetSkillValue skill) => doseSocialWound is { } dose
+            && Chummer.Application.Characters.CharacterSheetDerivedQuery.IsDoseSocialSkill(skill)
+                ? checked(dose + state.DicePoolPenalty) : adjustment;
         var other = derived.OtherPoolsAndModifiers!.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         // Existing Core Composure/Memory consumers are unclamped and ignore wounds.
         other["Composure"] = checked(basis.Composure + state.DicePoolPenalty);
@@ -90,8 +93,8 @@ internal static class SessionPlaySustainingEffects
         return derived with {
             DefensePool = basis.RawDefense is { } defense ? Math.Max(0, checked(defense + adjustment)) : null,
             Skills = derived.Skills.Select(s => !skills.TryGetValue(s.Guid, out var raw) ? s : s with {
-                DicePool = s.DicePool is null ? null : raw.CanRoll ? Math.Max(0, checked(raw.RawPool + adjustment)) : 0,
-                Specializations = s.Specializations.Select(p => p with { DicePool = Math.Max(0, checked(raw.RawPool + p.Bonus + adjustment)) }).ToArray()
+                DicePool = s.DicePool is null ? null : raw.CanRoll ? Math.Max(0, checked(raw.RawPool + SkillAdjustment(s))) : 0,
+                Specializations = s.Specializations.Select(p => p with { DicePool = Math.Max(0, checked(raw.RawPool + p.Bonus + SkillAdjustment(s))) }).ToArray()
             }).ToArray(),
             OtherPoolsAndModifiers = other,
             // Local instances have their own identities. Do not manufacture saved

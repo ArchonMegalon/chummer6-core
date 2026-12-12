@@ -87,7 +87,7 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
     {
         var (saved, operation) = PendingRoll();
         string original = JsonSerializer.Serialize(saved);
-        var reopened = JsonSerializer.Deserialize<WorkspaceStoredDocument>(original)!;
+        var reopened = WorkspaceSnapshotTestReader.ReadSnapshot(original);
         var result = Tx.Lookup(Owner, reopened, operation.Command.Request.OperationId, operation.CommandDigest);
         Assert.AreEqual(Sr5RecoveryOutcome.Unknown, result.Outcome);
         Assert.AreEqual(operation.Digest, result.Operation!.Digest);
@@ -109,7 +109,7 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
         int[] dice = values.Split(',').Select(int.Parse).ToArray();
         var rolled = Tx.FinishRoll(saved.Document, operation, dice);
         string original = JsonSerializer.Serialize(saved with { Document = rolled.Document });
-        var reopened = JsonSerializer.Deserialize<WorkspaceStoredDocument>(original)!;
+        var reopened = WorkspaceSnapshotTestReader.ReadSnapshot(original);
         Assert.IsTrue(Tx.IsValidHistory(reopened));
         var result = Tx.Lookup(Owner, reopened, operation.Command.Request.OperationId, operation.CommandDigest);
         Assert.AreEqual(Sr5RecoveryOutcome.Recovered, result.Outcome);
@@ -128,7 +128,10 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
         var (saved, pending) = PendingRoll(bindIncarnation: false);
         var rolled = Tx.FinishRoll(saved.Document, pending, new[] { 1, 2, 3, 4, 5, 6 });
         var legacy = saved with { Document = rolled.Document, LocalHistory = null };
-        var reopened = JsonSerializer.Deserialize<WorkspaceStoredDocument>(JsonSerializer.Serialize(legacy))!;
+        string original = JsonSerializer.Serialize(legacy);
+        var reopened = WorkspaceSnapshotTestReader.ReadSnapshot(original);
+        Assert.IsNull(reopened.LocalHistory);
+        Assert.AreEqual(original, JsonSerializer.Serialize(reopened));
         var result = Tx.Lookup(Owner, reopened, pending.Command.Request.OperationId, pending.CommandDigest);
         Assert.AreEqual(Sr5RecoveryOutcome.Recovered, result.Outcome);
         Assert.IsNull(result.Operation!.Command.LocalIncarnationId);

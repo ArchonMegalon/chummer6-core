@@ -533,27 +533,54 @@ class SourceShardTests(unittest.TestCase):
         finally:
             shards.stop_children(active)
 
-    def test_workflow_builds_once_on_same_runner_and_strictly_gates_downstream(self):
+    def test_workflow_builds_once_shards_original_batches_and_strictly_gates_downstream(self):
         workflow = (ROOT / '.github/workflows/package-plane.yml').read_text()
-        source, rest = workflow.split('  source-regressions:\n', 1)[1].split('  no-siblings:\n', 1)
-        step = source.split('      - name: Build and run affected authority tests\n', 1)[1].split('      - name:', 1)[0]
-        self.assertEqual(1, step.count('dotnet build '))
-        for token in ('--no-restore', 'timeout-minutes: 340', 'run-source-regressions.py'):
+        prepare, rest = workflow.split('  prepare-source-regressions:\n', 1)[1].split('  linux-source-shards:\n', 1)
+        execute, rest = rest.split('  source-regressions:\n', 1)
+        aggregate, consumer = rest.split('  no-siblings:\n', 1)
+        step = prepare.split('      - name: Build and prepare affected authority tests\n', 1)[1].split('      - name:', 1)[0]
+        self.assertEqual(1, workflow.count('dotnet build Chummer.Tests/Chummer.Tests.csproj'))
+        for token in ('--no-restore', '--prepare-hosted', 'run-source-regressions.py'):
             self.assertIn(token, step)
-        self.assertIn('timeout-minutes: 355', source)
-        for token in ('--plan-only', '--sdk-version'): self.assertNotIn(token, step)
-        for token in ('continue-on-error', 'strategy:'): self.assertNotIn(token, source)
-        self.assertIn('Run Career Calendar authority tests', source)
-        self.assertIn('"total": 108, "executed": 108, "passed": 108', source)
-        self.assertIn("if: github.event_name != 'pull_request' || github.event.pull_request.number != 185", workflow)
-        self.assertIn("DEFER_REGRESSIONS: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 185 }}", rest)
-        self.assertIn('[[ "${SOURCE_REGRESSION_RESULT}" == "skipped" && "${WINDOWS_REGRESSION_RESULT}" == "skipped" ]]', rest)
-        self.assertIn('needs: [source-regressions, windows-source-regressions]', rest)
-        self.assertIn('if [[ "${SOURCE_REGRESSION_RESULT}" != "success" || "${WINDOWS_REGRESSION_RESULT}" != "success" ]]', rest)
+        for token in ('--plan-only', '--sdk-version', '--hosted-windows'):
+            self.assertNotIn(token, workflow)
+        for token in ('continue-on-error', 'dotnet build ', 'dotnet restore ', '--prepare-hosted'):
+            self.assertNotIn(token, execute + aggregate)
+        for token in ('max-parallel: 16', 'fail-fast: false', '--run-shard', 'timeout-minutes: 340',
+                      'needs: prepare-source-regressions', 'needs.prepare-source-regressions.outputs.plan-sha256',
+                      'artifact-ids: ${{ needs.prepare-source-regressions.outputs.bundle-artifact-id }}',
+                      'core-linux-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}',
+                      'if: always()', '/batch-*/results.trx', '/batch-*/vstest.log', 'if-no-files-found: error'):
+            self.assertIn(token, execute)
+        for token in ('needs: [prepare-source-regressions, linux-source-shards]', 'if: always() &&',
+                      '--aggregate-hosted', '--shard-results', 'merge-multiple: false',
+                      '[[ "${PREPARE_RESULT}" == "success" && "${SHARD_RESULT}" == "success" ]]'):
+            self.assertIn(token, aggregate)
+        self.assertIn('Run Career Calendar authority tests', prepare)
+        self.assertIn('"total": 108, "executed": 108, "passed": 108', prepare)
+        self.assertIn("if: github.event_name != 'pull_request' || github.event.pull_request.number != 185", prepare)
+        self.assertIn('needs: [source-regressions, windows-source-regressions]', consumer)
+        self.assertIn('if [[ "${SOURCE_REGRESSION_RESULT}" != "success" || "${WINDOWS_REGRESSION_RESULT}" != "success" ]]', consumer)
         self.assertEqual(330 * 60, shards.BUDGET_SECONDS)
-        self.assertLess(shards.BUDGET_SECONDS / 60, 340)
-        self.assertLess(340, 355)
-        self.assertLess(355, 360)
+        self.assertEqual(45 * 60, shards.BATCH_SECONDS)
+        self.assertEqual(16, shards.HOSTED_SHARDS)
+        self.assertIn('timeout-minutes: 355', execute)
+        self.assertIn('timeout-minutes: 75', prepare)
+        self.assertIn('timeout-minutes: 30', aggregate)
+
+    def test_final_source_gate_rejects_all_unsuccessful_upstream_states(self):
+        import textwrap
+        workflow = (ROOT / '.github/workflows/package-plane.yml').read_text()
+        gate = workflow.split('      - name: Require preparation and every Linux shard to succeed\n', 1)[1]
+        script = textwrap.dedent(gate.split('        run: |\n', 1)[1].split('      - name:', 1)[0])
+        states = ('success', 'failure', 'cancelled', 'skipped', '', 'unknown')
+        for prepare in states:
+            for shard in states:
+                with self.subTest(prepare=prepare, shard=shard):
+                    result = subprocess.run(['bash', '--noprofile', '--norc', '-c', script],
+                        env={'PATH': os.defpath, 'PREPARE_RESULT': prepare, 'SHARD_RESULT': shard},
+                        capture_output=True, timeout=5)
+                    self.assertEqual(prepare == shard == 'success', result.returncode == 0)
 
 
 if __name__ == '__main__':

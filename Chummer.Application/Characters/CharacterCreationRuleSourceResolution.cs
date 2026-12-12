@@ -234,12 +234,20 @@ public sealed partial class CharacterCreationRuleSourceExecutionContext(
         }
         else
         {
-            // Older/portable contexts have no store observation. Preserve their
-            // conservative reconstruction; never infer local history from origins.
+            // Older/portable contexts have no store observation. Restore only the
+            // exact historical choice observation, as selected replay does. The
+            // skill reader must reconstruct its source-bound receipt chain before
+            // accepting these untrusted origins; they grant no local provenance.
             var document = new WorkspaceDocument(captured.RawCharacterXml, RulesetDefaults.Sr5);
             document = document with { State = document.State with { AuxiliaryState = captured.AuxiliaryState } };
             original = new WorkspaceStoredDocument(captured.WorkspaceId, document,
-                captured.ContentRevision, captured.SavedRevision, DateTimeOffset.UnixEpoch);
+                captured.ContentRevision, captured.SavedRevision, DateTimeOffset.UnixEpoch)
+            {
+                // Composite successors intentionally retain only explicit origins.
+                // Do not infer extra grants from the original draft or source plan.
+                CompletionReplaySkillOrigins = captured.AuxiliaryState.CharacterCreationCompletionDrafts is null
+                    ? inputs.Skills.AdmittedChoiceOrigins?.ToArray() : null
+            };
         }
         var result = Resolve(original, request, cancellationToken);
         CharacterCreationCompletionCost3340.Log.Checkpoint(24); // cost3340 resolve.comparison.begin

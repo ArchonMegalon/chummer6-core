@@ -137,6 +137,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
     {
         Identity(owner.NormalizedValue, "owner-required"); Identity(characterId, "character-required");
         Require(!owner.UsesLocalSingleUserValue || owner.IsLocalSingleUser, "trusted-local-owner-required");
+        Conflict(workspace.Id.Value == characterId, "session-workspace-mismatch");
         var document = workspace.Document;
         Conflict(document.State.RulesetId == "sr5", "edition-not-supported");
         var runtimeFingerprint = CurrentRuntimeFingerprint(owner, characterId);
@@ -236,6 +237,25 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             }
             derived = neutral;
         }
+        derived = WorkspaceDrugDoseLifecycle.ProjectSheetReview(workspace, owner, derived);
+        bool dosePoolsApplied = false;
+        if (retainedCondition5412 && wounds && derived.UnavailableReason is null)
+        {
+            try
+            {
+                derived = CharacterSheetDerivedQuery.ProjectActiveDoseSocialPools(owner, workspace, sources,
+                    environmentDigest!, importedCurrent5699, derived, ref sustaining, out dosePoolsApplied);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or OverflowException)
+            {
+                throw new SessionPlayException(SessionPlayFailures.Unavailable("drug-dose-calculation-unavailable"));
+            }
+        }
+        if (derived.DrugDoseReview is { Count: > 0 })
+            diagnostics.Add(new(dosePoolsApplied ? "drug-dose-play-pools" : "drug-dose-review-only", "consumables",
+                dosePoolsApplied ? WorkspaceDrugDoseLifecycle.PlayPoolsNotice : WorkspaceDrugDoseLifecycle.ReviewNotice));
+        if (derived.DrugDoseSocialTolerance?.UnavailableReason is { } toleranceReason)
+            diagnostics.Add(new("drug-dose-tolerance-unavailable", "consumables", toleranceReason));
         diagnostics.Add(new("local-owner-overlay-only", "campaign-session",
             "This local owner overlay does not authorize campaign roles, lifecycle transitions or canonical settlement."));
         diagnostics.Add(new("portable-runtime-bundle-unavailable", "runtime-bundle",
@@ -250,7 +270,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         if (derived.PhysicalInitiative is null || !wounds)
             diagnostics.Add(new("initiative-authority-unavailable", "initiative", "Physical initiative needs an exact source projection and supported wound authority."));
         diagnostics.Add(new("effects-annotation-only", "effects", "Effect labels are private annotations; they do not authorize mechanical dice or tracker changes."));
-        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize drug/equipment consumption effects."));
+        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize consumption effects. An exact Standard/Tank dose requires explicit campaign confirmation through WorkspaceDrugDoseInspect. Only its admitted active Con/Negotiation pools, including source-supported tolerance against current wounds, and their Social limit are calculated in Play; other drug effects and aftermath remain unsupported."));
         diagnostics.Add(new("external-sync-unavailable", "external-sync", "Local replica reconciliation has no remote transport or server receipt."));
         ammunition = SessionAmmunitionSettlementRules5712.RetainFeed(ammunition, document.AuxiliaryState.SessionPlaySettlement5712);
         diagnostics.AddRange(ammunitionDiagnostics5701);

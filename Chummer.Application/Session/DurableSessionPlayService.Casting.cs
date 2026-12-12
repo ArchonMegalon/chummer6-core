@@ -6,6 +6,17 @@ namespace Chummer.Application.Session;
 
 public sealed partial class DurableSessionPlayService
 {
+    private static bool UnpublishedDirectCastSourceFailure(SessionPlayOperation intent, Exception error)
+        => intent.Events.Count == 1 && intent.Events[0].EventType == SessionPlayEventTypes.SpellCast
+            && error is IOException or UnauthorizedAccessException or SessionPlayException { Failure.Kind: "unavailable" };
+
+    private static SessionPlayFailure DirectCastNotApplied()
+        => new("casting-operation-not-applied", "unavailable", new(
+            "session-play", SessionOperationFailureClasses.Interrupted,
+            SessionOperationRetryClasses.ContinueWithCurrentState, false, false, true,
+            "session.play.casting-operation-not-applied",
+            [new(SessionOperationSafeActionIds.Continue, "session.recovery.action.continue_current_state", true)]));
+
     public SessionApiResult<SessionPlayCastingReview> PreviewCharacterCasting(OwnerScope owner,
         string characterId, SessionPatchRequest request) => Guard(() =>
     {

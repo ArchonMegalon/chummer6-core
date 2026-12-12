@@ -167,7 +167,7 @@ class RuntimeSourcePresealTests(unittest.TestCase):
 
     def test_workflow_gates_every_package_step_and_publisher_on_recipe(self):
         workflow = (ROOT / ".github/workflows/package-plane.yml").read_text()
-        source, tail = workflow.split("  source-regressions:\n", 1)[1].split("  no-siblings:\n", 1)
+        source, tail = workflow.split("  prepare-source-regressions:\n", 1)[1].split("  no-siblings:\n", 1)
         consumer, publisher = tail.split("  publish-public-runtime-package-handoff:\n", 1)
         for step in ("Install the digest-locked .NET SDK archive",
                      "Assert the package plane uses exact SDK 10.0.103",

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Discover, partition and attest affected Core rows on the existing source runner.
+"""Discover, partition and attest affected Core rows on source runners.
 
 No builds/restores, third-party Python packages, merged TRX, or retries. The job
-builds once before this script. Original VSTest TRX files remain the evidence.
+builds once before this script. Hosted shards reuse that exact compiled graph
+and discovery; the aggregate rechecks original VSTest TRX as the evidence.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import time
 import xml.etree.ElementTree as ET
 
@@ -28,6 +30,10 @@ _platform_spec.loader.exec_module(platforms)
 
 SDK = "10.0.103"
 MAX_WORKERS = 4
+# Hosted runners have four CPUs. One VSTest host owns each runner so CPU-heavy
+# policy methods retain the uncontended 45-minute session budget. Capacity comes
+# from independent runners, never more contenders on the same runner.
+HOSTED_SHARDS = 16
 # Run 48365289309 completed 900 of 4083 Linux rows in 69 minutes.
 # Allow one bounded run of the full selection plus method startup overhead.
 BUDGET_SECONDS = 330 * 60
@@ -461,6 +467,151 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
             "elapsed_seconds": time.monotonic() - start})
 
 
+def hosted_partition(batches):
+    """Distribute whole batches; the two dependent hosts stay on one runner.
+
+    The existing expensive-first order is striped across runners. Batch count
+    balances startup work, not an invented row-to-runtime estimate.
+    """
+    if not batches or any(not batch for batch in batches):
+        raise ValueError('empty hosted batch selection')
+    phases = retained_dependencies(batches)
+    groups = ([phases] if phases else []) + [[i] for i in range(len(batches)) if i not in phases]
+    shards = [[] for _ in range(min(HOSTED_SHARDS, len(groups)))]
+    for group in groups:
+        target = min(range(len(shards)), key=lambda i: (len(shards[i]), i))
+        shards[target].extend(group)
+    return shards
+
+
+def hosted_run():
+    run = {key: os.environ.get(key, '') for key in ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')}
+    if any(not re.fullmatch(r'[1-9][0-9]*', value) for value in run.values()):
+        raise ValueError('hosted execution requires the current Actions run and attempt')
+    return run
+
+
+def prepare_hosted(plan, seed, relative, output):
+    if os.environ.get('GITHUB_SHA') != plan['source_commit']:
+        raise ValueError('hosted source differs from Actions authority SHA')
+    plan['hosted'] = {'version': 1, 'run': hosted_run(), 'workers': 1,
+                      'shards': hosted_partition(plan['batches']), 'assembly_relative': relative.as_posix()}
+    with tarfile.open(output / 'seed.tar.gz', 'w:gz', compresslevel=1) as archive:
+        archive.add(seed, arcname='seed')
+    plan['hosted']['seed_sha256'] = sha(output / 'seed.tar.gz')
+    write_json(output / 'plan.json', plan)
+    matrix = {'include': [{'shard': i} for i in range(len(plan['hosted']['shards']))]}
+    with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
+        stream.write('plan-sha256=' + sha(output / 'plan.json') + '\n')
+        stream.write('matrix=' + json.dumps(matrix, separators=(',', ':')) + '\n')
+    shutil.rmtree(seed)
+    print(f"Prepared {len(matrix['include'])} serial hosted shards; no test execution claimed.", flush=True)
+
+
+def load_hosted_bundle(root, bundle, plan_hash):
+    platforms.require_hex(plan_hash, 64, 'hosted plan hash')
+    if sha(bundle / 'plan.json') != plan_hash:
+        raise ValueError('hosted plan hash mismatch')
+    plan = platforms.strict_json((bundle / 'plan.json').read_bytes())
+    discovery = platforms.strict_json((bundle / 'discovery.json').read_bytes())
+    hosted = plan['hosted']
+    if (plan['plan_only'] or plan['sdk'] != SDK or hosted['version'] != 1 or hosted['workers'] != 1
+            or hosted['run'] != hosted_run() or plan['source_commit'] != os.environ.get('GITHUB_SHA')
+            or plan['source_commit'] != checked(['git', 'rev-parse', 'HEAD'], cwd=root)
+            or plan['budget_seconds'] != BUDGET_SECONDS or plan['batch_budget_seconds'] != BATCH_SECONDS):
+        raise ValueError('hosted run/source/recipe mismatch')
+    paths, old = source_selection(root)
+    if platforms.strict_json((bundle / 'source-files.json').read_bytes()) != paths or old != plan['old_terms']:
+        raise ValueError('hosted source selection mismatch')
+    selected, previous = select_cases(discovery, old)
+    linux, windows = platforms.partition_platforms(selected)
+    if (plan['selected'] != selected or plan['historical_ids'] != sorted(previous)
+            or plan['historical_rows'] != len(previous) or plan['union_rows'] != len(selected)
+            or plan['added_rows'] != len(selected) - len(previous) or plan['linux_rows'] != len(linux)
+            or plan['windows_required'] != windows or plan['batches'] != partition(linux)
+            or hosted['shards'] != hosted_partition(plan['batches'])
+            or any(plan[key] != discovery[key] for key in ('assembly_sha256', 'adapter_sha256'))):
+        raise ValueError('hosted discovery/partition coverage mismatch')
+    relative = Path(hosted['assembly_relative'])
+    if relative != Path('Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll'):
+        raise ValueError('unexpected hosted assembly path')
+    if sha(bundle / 'seed.tar.gz') != hosted['seed_sha256']:
+        raise ValueError('hosted seed archive mismatch')
+    seed = bundle / 'seed'
+    if seed.exists():
+        raise ValueError('hosted seed destination already exists')
+    with tarfile.open(bundle / 'seed.tar.gz') as archive:
+        for member in archive.getmembers():
+            name = Path(member.name)
+            if (name.is_absolute() or '..' in name.parts or not name.parts or name.parts[0] != 'seed'
+                    or not (member.isfile() or member.isdir())):
+                raise ValueError('unsafe hosted seed archive member')
+        archive.extractall(bundle, filter='data')
+    if platforms.bind_candidate_inputs(root, seed, relative, plan, SDK) != plan['inputs']:
+        raise ValueError('hosted candidate inputs mismatch')
+    return plan, seed, relative
+
+
+def run_hosted_shard(root, plan, plan_hash, seed, relative, shard, output):
+    assignments = plan['hosted']['shards']
+    if type(shard) is not int or not 0 <= shard < len(assignments):
+        raise ValueError('invalid hosted shard')
+    dotnet = str(Path(shutil.which('dotnet')).resolve())
+    if checked([dotnet, '--version'], cwd=root) != SDK:
+        raise ValueError('hosted SDK mismatch')
+    resources = capacity()  # Still fail closed on insufficient runner memory.
+    indices = assignments[shard]
+    batches = [plan['batches'][i] for i in indices]
+    completed = run_batches(batches, output, dotnet, seed, relative, workers=1)
+    if platforms.bind_candidate_inputs(root, seed, relative, plan, SDK) != plan['inputs']:
+        raise ValueError('candidate inputs changed during hosted execution')
+    # Portable paths refer only to this shard's original TRX files. Global batch
+    # indices are restored here; local scheduler progress remains diagnostic.
+    for receipt in completed:
+        receipt['batch'] = indices[receipt['batch']]
+        receipt['trx'] = Path(receipt['trx']).relative_to(output).as_posix()
+    write_json(output / 'shard.json', {'outcome': 'Passed', 'shard': shard,
+               'plan_sha256': plan_hash, 'inputs': plan['inputs'], 'run': plan['hosted']['run'],
+               'workers': 1, 'resources': resources, 'completed': completed})
+
+
+def aggregate_hosted(plan, plan_hash, results, output):
+    """Qualify only original rows, never a shard's claimed success/count alone."""
+    (output / 'windows-selection.json').unlink(missing_ok=True)
+    (output / 'linux-summary.json').unlink(missing_ok=True)
+    assignments = plan['hosted']['shards']
+    run = plan['hosted']['run']
+    prefix = f"core-linux-{run['GITHUB_RUN_ID']}-{run['GITHUB_RUN_ATTEMPT']}-"
+    folders = {prefix + str(i) for i in range(len(assignments))}
+    if not results.is_dir() or {p.name for p in results.iterdir()} != folders:
+        raise ValueError('missing or unexpected hosted shard artifacts')
+    completed = []
+    for shard, indices in enumerate(assignments):
+        folder = results / (prefix + str(shard))
+        receipt = platforms.strict_json((folder / 'shard.json').read_bytes())
+        if (receipt['outcome'] != 'Passed' or type(receipt['shard']) is not int or receipt['shard'] != shard
+                or receipt['plan_sha256'] != plan_hash or receipt['inputs'] != plan['inputs']
+                or receipt['run'] != plan['hosted']['run'] or receipt['workers'] != 1):
+            raise ValueError('hosted shard authority mismatch')
+        actual = [r['batch'] for r in receipt['completed']]
+        if any(type(i) is not int for i in actual) or Counter(actual) != Counter(indices):
+            raise ValueError('hosted shard batch coverage mismatch')
+        for item in receipt['completed']:
+            local = indices.index(item['batch'])
+            path = folder / f'batch-{local:04d}' / 'results.trx'
+            if (item['trx'] != f'batch-{local:04d}/results.trx' or path.is_symlink()
+                    or any(parent.is_symlink() for parent in path.parents)):
+                raise ValueError('unsafe or misassigned hosted TRX path')
+            completed.append({**item, 'trx': str(path)})
+    linux, windows = platforms.verify_linux_originals(plan['selected'], plan['batches'], completed, verify_trx)
+    write_json(output / 'windows-selection.json', {'inputs': plan['inputs'], 'cases': windows})
+    write_json(output / 'linux-summary.json', {'outcome': 'Passed', 'plan_sha256': plan_hash,
+               'inputs': plan['inputs'], 'linux_rows': len(linux), 'windows_rows_pending': len(windows),
+               'shards': len(assignments), 'completed': completed})
+    print(f'{len(linux)} Linux rows verified across {len(assignments)} shards; '
+          f'{len(windows)} Windows rows still required.', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo-root', type=Path, default=Path.cwd())
@@ -468,11 +619,34 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--plan-only', action='store_true')
     parser.add_argument('--hosted-windows', action='store_true',
-                        help='verify the Linux results and export the exact nine cases for the Windows Actions job')
+                        help='verify the Linux results and export the selected native cases for the Windows Actions job')
     parser.add_argument('--reconcile', action='store_true', help='recheck preserved Linux originals and live owner status; no execution')
     parser.add_argument('--sdk-version', default=SDK, help='override only for explicit cached-binary discovery')
+    hosted = parser.add_mutually_exclusive_group()
+    hosted.add_argument('--prepare-hosted', action='store_true')
+    hosted.add_argument('--run-shard', type=int)
+    hosted.add_argument('--aggregate-hosted', action='store_true')
+    parser.add_argument('--bundle', type=Path)
+    parser.add_argument('--plan-sha256')
+    parser.add_argument('--shard-results', type=Path)
     args = parser.parse_args()
     root, assembly, output = args.repo_root.resolve(), args.assembly.resolve(), args.output.resolve()
+    hosted_mode = args.prepare_hosted or args.run_shard is not None or args.aggregate_hosted
+    if hosted_mode and (args.plan_only or args.reconcile or args.hosted_windows or args.sdk_version != SDK):
+        parser.error('hosted modes require exact SDK and cannot combine with legacy modes')
+    if args.run_shard is not None or args.aggregate_hosted:
+        if not args.bundle or not args.plan_sha256 or (args.aggregate_hosted and not args.shard_results):
+            parser.error('hosted execution requires bundle, plan hash and aggregate shard results')
+        plan, seed, relative = load_hosted_bundle(root, args.bundle.resolve(), args.plan_sha256)
+        output.mkdir(parents=True, exist_ok=False)
+        if args.aggregate_hosted:
+            aggregate_hosted(plan, args.plan_sha256, args.shard_results.resolve(), output)
+            # Only exact Linux coverage releases the original graph to Windows.
+            with tarfile.open(output / 'graph.tar.gz', 'w:gz', compresslevel=1) as archive:
+                archive.add((seed / relative).parent, arcname='.')
+        else:
+            run_hosted_shard(root, plan, args.plan_sha256, seed, relative, args.run_shard, output)
+        return
     if args.sdk_version != SDK and not args.plan_only:
         parser.error('execution requires the locked SDK')
     if args.reconcile:
@@ -513,9 +687,12 @@ def main():
     seed = output / 'seed'
     relative = snapshot(root, assembly, seed)
     plan['inputs'] = platforms.bind_candidate_inputs(root, seed, relative, discovery, args.sdk_version)
+    if args.prepare_hosted:
+        prepare_hosted(plan, seed, relative, output)
+        return
     write_json(output / 'plan.json', plan)
     # Existing CI logs carry the measured public source/compiled hashes and
-    # nine test identities to the release controller. Keep host paths private.
+    # selected Windows test identities to the release controller. Keep host paths private.
     print("Native Windows inputs " + json.dumps({
         'plan_only': False, 'selected': [{'fqn': row['fqn'], 'display': row['display'], 'id': row['id']}
                                         for row in windows], 'inputs': plan['inputs']},
@@ -539,7 +716,7 @@ def finish_coverage(output, plan, completed):
     coverage = platforms.assess_coverage(plan['selected'], plan['batches'], completed, verify_trx, plan['inputs'])
     write_json(output / 'platform-coverage.json', coverage)
     if coverage['outcome'] != 'Passed':
-        raise ValueError(f"{coverage['linux_rows']} Linux rows passed; nine native Windows rows unverified: "
+        raise ValueError(f"{coverage['linux_rows']} Linux rows passed; {coverage['required_rows'] - coverage['linux_rows']} native Windows rows unverified: "
                          + coverage['windows']['reason'])
     write_json(output / 'summary.json', {"outcome": "Passed", "rows": len(plan['selected']), "batches": completed,
                                        "assembly_sha256": plan['assembly_sha256'], "windows": coverage['windows']})

@@ -55,7 +55,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
 
     private WorkspaceWizardResult ObserveWizard(IOwnerContextAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, WorkspaceWizardRequest request, WorkspaceWizardCommand? command,
-        bool preview, CancellationToken cancellationToken, IRulesetWorkspaceCodecResolver? unboundCodecs = null)
+        bool preview, CancellationToken cancellationToken, IRulesetWorkspaceCodecResolver? unboundCodecs = null, WorkspaceDrugDoseLifecycle.Admission? admittedDose = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!WorkspaceWizardTransaction.Valid(request) || !IsCurrentSaveOwner(owners, expected, lease)) return WizardRefused();
@@ -81,6 +81,11 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // compatibility route. A retained refusal never authorizes that route.
             if (current is null)
             {
+                if (WorkspaceDrugDoseLifecycle.IsAction(request.Action))
+                    return ObserveUnboundDrugDose(owners, expected, lease, request, command, preview, admittedDose,
+                        saved, path, ledger, cancellationToken, ref dispatched);
+                if (request.Action is WorkspaceDrugDoseInspect)
+                    return WizardRefused("Restore this runner's retained rules before reviewing a dose. No dose was consumed.");
                 if (request.Action is WorkspaceConditionCorrection)
                     return CorrectUnboundCondition(owners, expected, lease, request, command, preview,
                         unboundCodecs, saved, path, ledger, cancellationToken, ref dispatched);
@@ -102,10 +107,35 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 current.Capture.IntegrityDigest, current.Execution.ExecutionProfile, current.Execution.ExecutionProfileFingerprint,
                 Runtime = typeof(WorkspaceWizardTransaction).Module.ModuleVersionId });
             if (command is not null && command.BindingDigest != binding) return WizardRefused("The reviewed owner, source or character changed.");
+            if (request.Action is WorkspaceDrugDoseInspect)
+            {
+                // A fabricated command cannot turn recipe evidence into apply
+                // authority. This branch never calls Build or publishes a receipt.
+                WorkspaceDrugDoseReviewProjector.TryReview(expected.Owner, saved, request,
+                    WizardSources(current, cancellationToken), out var dose, out var reason);
+                CheckRead();
+                return new(dose?.CanApply == true ? WorkspaceWizardOutcome.Available : WorkspaceWizardOutcome.Rejected,
+                    Error: dose?.CanApply == true ? null : reason) { DrugDose = dose };
+            }
+            if (request.Action is WorkspaceDrugDoseApply { TableRuling: not null } apply)
+            {
+                // Recompile from the current retained recipe for both preview and
+                // commit. A client digest or confirmation never supplies effects.
+                var inspect = request with { Action = new WorkspaceDrugDoseInspect(apply.TargetDrugId, apply.Time, apply.TableRuling) };
+                if (!WorkspaceDrugDoseReviewProjector.TryReview(expected.Owner, saved, inspect,
+                    WizardSources(current, cancellationToken), out var dose, out var reason)
+                    || dose?.Plan is null || dose.ApplyRequest != request)
+                    return WizardRefused(reason.Length == 0 ? "The reviewed dose or stable operation identity changed." : reason);
+                admittedDose = WorkspaceDrugDoseLifecycle.AdmitResolvedPlan((IOwnerContextLeaseAccessor)owners,
+                    expected, lease, saved, dose.Plan);
+            }
             // Exact retained source bytes, never an ambient resolver or supplied settings.
-            var replacement = WorkspaceWizardTransaction.Build(saved, request, expected.Owner.NormalizedValue,
+            WorkspaceWizardReceipt receipt;
+            var replacement = admittedDose is not null
+                ? WorkspaceDrugDoseLifecycle.BuildAdmitted((IOwnerContextLeaseAccessor)owners, expected, lease, saved, request, admittedDose, out receipt)
+                : WorkspaceWizardTransaction.Build(saved, request, expected.Owner.NormalizedValue,
                 WizardSources(current,cancellationToken), new XmlCharacterMetadataCommands(new CharacterFileService()),
-                _retainedCharacterQueries!, out var receipt,
+                _retainedCharacterQueries!, out receipt,
                 request.Action is WorkspaceConditionCorrection
                     ? CharacterCurrentConditionMonitorQuery.Project(saved, WizardSources(current, cancellationToken), current.Recovery)
                     : null);

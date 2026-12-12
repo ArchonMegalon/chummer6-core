@@ -109,7 +109,7 @@ public sealed class CharacterSourceTargetLookupTests
     {
         // Unit-test the private immutable-tree lookup only; this does not issue
         // a capture/admission or bypass the integration path's byte fences.
-        var snapshot = Activator.CreateInstance(SnapshotType, Members, null, [null, false, false, null], null)!;
+        var snapshot = Activator.CreateInstance(SnapshotType, Members, null, [null, false, false, null, null], null)!;
         SnapshotType.GetMethod("SetEffectiveDocument", Members)!.Invoke(snapshot, ["catalog", document]);
         return snapshot;
     }
