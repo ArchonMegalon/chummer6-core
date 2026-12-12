@@ -217,7 +217,20 @@ public sealed class WorkspaceCharacterAfterRunRewardTests
             : Command(new WorkspaceCharacterAfterRunRewardService(fixture.Store));
         Assert.AreEqual(atomic ? CharacterAfterRunRewardOutcome.Applied : CharacterAfterRunRewardOutcome.Unavailable,
             service.Commit(command).Outcome);
-        Assert.AreEqual(atomic ? 38 : 30, service.Read(WorkspaceId).Snapshot!.AvailableKarma);
+        var read = service.Read(WorkspaceId);
+        if (headless && !atomic)
+        {
+            // The headless host supplies owner authority, but this test store cannot perform an owner-bound read.
+            Assert.AreEqual(CharacterAfterRunRewardOutcome.Unavailable, read.Outcome);
+            Assert.IsNull(read.Snapshot);
+            var retained = new WorkspaceCharacterAfterRunRewardService(store).Read(WorkspaceId);
+            Assert.AreEqual(30, retained.Snapshot!.AvailableKarma);
+        }
+        else
+        {
+            Assert.AreEqual(CharacterAfterRunRewardOutcome.Available, read.Outcome);
+            Assert.AreEqual(atomic ? 38 : 30, read.Snapshot!.AvailableKarma);
+        }
         Assert.AreEqual(atomic ? 2L : 1L, store.Get(WorkspaceId).Value!.ContentRevision);
     }
 

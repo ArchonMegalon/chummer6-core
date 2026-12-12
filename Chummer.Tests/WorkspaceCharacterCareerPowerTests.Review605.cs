@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
@@ -19,18 +18,16 @@ public sealed partial class WorkspaceCharacterCareerPowerTests
     public void Delegation_history_json_omits_default_and_preserves_validated_true()
     {
         using var f = new Fixture(linked: true);
-        var readOptions = new JsonSerializerOptions();
-        readOptions.Converters.Add(new DelegationHistoryDocumentReader());
         var empty = f.Saved();
         Assert.IsFalse(empty.HasDelegatedGmHistory);
         var emptyJson = JsonSerializer.Serialize(empty);
         var wire = JsonNode.Parse(emptyJson)!.AsObject();
         Assert.IsFalse(wire.ContainsKey(nameof(WorkspaceStoredDocument.HasDelegatedGmHistory)));
-        Assert.IsFalse(JsonSerializer.Deserialize<WorkspaceStoredDocument>(emptyJson, readOptions)!.HasDelegatedGmHistory);
+        Assert.IsFalse(WorkspaceSnapshotTestReader.ReadSnapshot(emptyJson).HasDelegatedGmHistory);
 
         // Explicit false from newer writers has the same empty-history semantics.
         wire[nameof(WorkspaceStoredDocument.HasDelegatedGmHistory)] = false;
-        var explicitFalse = JsonSerializer.Deserialize<WorkspaceStoredDocument>(wire.ToJsonString(), readOptions)!;
+        var explicitFalse = WorkspaceSnapshotTestReader.ReadSnapshot(wire.ToJsonString());
         Assert.IsFalse(explicitFalse.HasDelegatedGmHistory);
         Assert.AreEqual(emptyJson, JsonSerializer.Serialize(explicitFalse));
 
@@ -40,29 +37,7 @@ public sealed partial class WorkspaceCharacterCareerPowerTests
         var delegatedJson = JsonSerializer.Serialize(delegated);
         Assert.IsTrue(JsonNode.Parse(delegatedJson)![nameof(WorkspaceStoredDocument.HasDelegatedGmHistory)]!
             .GetValue<bool>());
-        Assert.IsTrue(JsonSerializer.Deserialize<WorkspaceStoredDocument>(delegatedJson, readOptions)!.HasDelegatedGmHistory);
-    }
-
-    // Test-only reader: WorkspaceDocument deliberately has several public constructors.
-    // All writes above use the unchanged production/default JSON serialization policy.
-    private sealed class DelegationHistoryDocumentReader : JsonConverter<WorkspaceDocument>
-    {
-        public override WorkspaceDocument Read(ref Utf8JsonReader reader, Type typeToConvert,
-            JsonSerializerOptions options)
-        {
-            using var json = JsonDocument.ParseValue(ref reader);
-            var root = json.RootElement;
-            var state = root.GetProperty("State");
-            return new(new WorkspaceDocumentState(state.GetProperty("RulesetId").GetString()!,
-                state.GetProperty("SchemaVersion").GetInt32(), state.GetProperty("PayloadKind").GetString()!,
-                state.GetProperty("Payload").GetString()!)
-            {
-                AuxiliaryState = state.GetProperty("AuxiliaryState").Deserialize<WorkspaceDocumentAuxiliaryState>(options)!
-            }, (WorkspaceDocumentFormat)root.GetProperty("Format").GetInt32());
-        }
-
-        public override void Write(Utf8JsonWriter writer, WorkspaceDocument value, JsonSerializerOptions options)
-            => throw new NotSupportedException("Use the default writer to verify the production wire policy.");
+        Assert.IsTrue(WorkspaceSnapshotTestReader.ReadSnapshot(delegatedJson).HasDelegatedGmHistory);
     }
 
     [TestMethod]

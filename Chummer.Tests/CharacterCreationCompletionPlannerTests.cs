@@ -117,7 +117,7 @@ public sealed partial class CharacterCreationCompletionPlannerTests
     }
 
     [TestMethod]
-    public void Whole_plan_reserves_real_resource_investment_before_additional_power_points_and_never_prices_unknown_contacts_as_zero()
+    public void Whole_plan_reserves_real_resource_investment_before_additional_power_points()
     {
         using var context = CharacterCreationCompletionReviewServiceTests.CreateSavedContext();
         var inputs = CharacterCreationCompletionReviewServiceTests.LoadInputs(context);
@@ -143,22 +143,45 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         Assert.IsFalse(allowed.Value.Magic.IsMagicComplete);
         CollectionAssert.DoesNotContain(allowed.Blockers.ToArray(), CharacterCreationMagicCompletionBlockers.PowerPointSpendNotAllowed);
 
-        var group = inputs.Contacts.Contacts.Single() with
+        AssertUnchanged(context, files);
+    }
+
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(int.MaxValue)]
+    public void Whole_plan_uses_the_bound_group_contact_rate_and_stops_when_its_price_is_unavailable(int rate)
+    {
+        using var context = CharacterCreationCompletionReviewServiceTests.CreateSavedContext(
+            amendSettings: settings => settings.Element("karmacost")!.SetElementValue("karmacontact", rate));
+        var inputs = CharacterCreationCompletionReviewServiceTests.LoadInputs(context);
+        var files = Snapshot(context);
+        var original = inputs.Contacts.Contacts.Single();
+        var group = original with
         {
             ContactId = Guid.Parse("a974a52d-b37f-4acb-a52d-d41e9b92250a"), IsGroup = true,
-            Identity = inputs.Contacts.Contacts.Single().Identity with { Name = "Explicit proposed group" }
+            Identity = original.Identity with { Name = "Explicit proposed group" }
         };
-        var unpriced = CharacterCreationCompletionPlanner.Plan(inputs,
-            RetainingRequest(inputs) with { Contacts = [.. inputs.Contacts.Contacts, group] });
-        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, unpriced.Outcome);
-        Assert.IsNotNull(unpriced.Value);
-        Assert.IsNotNull(unpriced.Value!.Attributes);
-        Assert.IsNotNull(unpriced.Value.Skills);
-        Assert.IsNull(unpriced.Value.Magic);
-        Assert.IsNull(unpriced.Value.Purchases);
-        Assert.IsNull(unpriced.Value.Review.Balances.RemainingCreationKarma);
-        CollectionAssert.Contains(unpriced.Blockers.ToArray(), CharacterCreationCompletionPlanBlockers.KarmaReserveUnavailable);
+        var result = CharacterCreationCompletionPlanner.Plan(inputs,
+            RetainingRequest(inputs) with { Contacts = [original, group] });
         AssertUnchanged(context, files);
+        if (rate == 1)
+        {
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, result.Outcome, string.Join(",", result.Blockers));
+            // Three Karma are already invested in resources. The paid group costs two more.
+            Assert.AreEqual(5, result.Value!.Magic!.Request.KarmaToReserve);
+            Assert.AreEqual((int?)5, result.Value.Review.Balances.RemainingCreationKarma);
+            return;
+        }
+
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, result.Outcome);
+        Assert.IsNotNull(result.Value);
+        Assert.IsNotNull(result.Value!.Attributes);
+        Assert.IsNotNull(result.Value.Skills);
+        Assert.IsNull(result.Value.Magic);
+        Assert.IsNull(result.Value.Purchases);
+        Assert.IsNull(result.Value.Review.Balances.RemainingCreationKarma);
+        CollectionAssert.Contains(result.Blockers.ToArray(), CharacterCreationCompletionPlanBlockers.KarmaReserveUnavailable);
+        CollectionAssert.Contains(result.Blockers.ToArray(), CharacterCreationContactsCompletionSchemas.KarmaContributionUnavailable);
     }
 
     [TestMethod]

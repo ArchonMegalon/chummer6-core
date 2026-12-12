@@ -171,33 +171,66 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void Initiative925_committed_v4_complete_retry_requires_genuine_complete_and_reconciles_before_refusal()
     {
-        using var context = Ready886.Create(includeGearReview: true, includeNonEmptyPurchases: true,
-            qualityName: "Ambidextrous", wrapResolver: V4Sources905,
+        using var context = Ready886.Create(includeGearReview: true, wrapResolver: V4Sources905,
             prepareSource: root => ChangeHuman886(root, row => row.SetElementValue("initiativedice", 2)));
         var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
         var stamp = owners.Capture();
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
         var service = new OwnerBoundCharacterCreationCompletionService(store, owners, context.Resolver, context.Queries);
         CharacterCreationCompletionApplyRequest command;
+        CharacterCreationCompletionFinalizationProjection projection;
+        CampaignAuthority518 authority;
         using (CharacterCreationCompletionDraftTransaction.BeginValidationOperation())
         {
             var reader = new OwnerBoundCharacterCreationCompletionReader(store, owners, context.Resolver, context.Queries);
             var prepared = Success425(reader.LoadCompletionInputsWithInitiativeSourceExecution(stamp,
-                new(context.WorkspaceId), includeLoadout: true));
-            var proposal = SourceRequest696(prepared.Inputs) with
-            { ProfileSettingsExecutionSchema = CharacterCreationCompletionReviewSchemas.ProfileSettingsExecutionV1 };
+                new(context.WorkspaceId), includeLoadout: true, includeSourcebooks: true));
+            var inputs = prepared.Inputs;
+            var baseline = Read839(store, owners, context.WorkspaceId);
+            var binding = new CharacterCreationCampaignBinding(CharacterCreationCampaignBinding.SchemaV1,
+                new(stamp.Owner.Value, baseline.Id, baseline.ContentRevision, baseline.SavedRevision,
+                    Hash518("initiative925-continuation")[7..], inputs.RuleSourceCaptureDigest!, inputs.Skills.Binding.RawCharacterXmlDigest,
+                    baseline.Document.AuxiliaryStateDigest, inputs.SnapshotDigest, inputs.EffectivePolicy!.PolicyDigest,
+                    Hash518("initiative925-observation")), Hash518("initiative925-transition"));
+            authority = new(binding, CharacterCreationCampaignState.AuthenticatedAbsence);
+            var campaign = CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Review);
+            // An explicit paid quality keeps the source-priced purchase in this scenario.
+            // The empty gear basket has canonical NoCapacityTargets coverage.
+            var quality = inputs.Lifestyles.Qualities.Authority.Options.Single(row => row.IsSelectable && row.Name == "Ambidextrous");
+            Assert.AreEqual(4, quality.KarmaCost);
+            var proposal = SourcebookRequest800(inputs);
+            proposal = proposal with
+            {
+                Selections = proposal.Selections with { QualityOptionIds = [quality.OptionId] },
+                CampaignAuthority = binding,
+                ProfileSettingsExecutionSchema = CharacterCreationCompletionReviewSchemas.ProfileSettingsExecutionV1,
+                LifecycleResultSchema = CharacterCreationCompletionReviewSchemas.LifecycleResultV1,
+                EssenceResultSchema = CharacterCreationCompletionReviewSchemas.EssenceResultV1,
+                AugmentationEvaluationSchema = CharacterCreationAugmentationEvaluation.SchemaV1,
+                EquipmentReviewSchema = CharacterCreationAmmunitionEvaluation.ChoicesV1
+            };
             Assert.AreEqual(CharacterCreationPolicyRequirement.Complete, proposal.PolicyRequirement);
             Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, proposal.RuleSourceExecutionSchema);
-            var reviewed = CharacterCreationCompletionReviewService.Review(prepared.Inputs, proposal, ruleSources: prepared.Execution);
+            var reviewed = CharacterCreationCompletionReviewService.Review(inputs, proposal,
+                ruleSources: prepared.Execution, campaign: campaign);
             Assert.IsNotNull(reviewed.Value?.CompleteAssessment, string.Join(",", reviewed.Blockers));
             string diagnostic = "Complete setup refused; no committed-retry coverage: "
                 + string.Join(",", reviewed.Blockers) + "; "
                 + CompleteDiagnostic788(prepared.Inputs, reviewed.Value!.CompleteAssessment!);
             Assert.IsTrue(reviewed.Value.CompleteAssessment!.SatisfiesComplete, diagnostic);
             Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, reviewed.Outcome, diagnostic);
-            var cash = Success425(service.LoadStartingCash(stamp, context.WorkspaceId, proposal));
-            var admitted = Success425(service.Review(stamp, context.WorkspaceId, proposal,
-                new(cash.AuthorityDigest, cash.Dice * 3)));
+            Assert.AreEqual(25, reviewed.Value.Balances.CreationKarmaTotal);
+            Assert.AreEqual(21, reviewed.Value.Balances.RemainingCreationKarma);
+            Assert.AreEqual(0, reviewed.Value.Balances.KarmaOverspend);
+            var cash = Success425(service.LoadStartingCashWithCampaign(stamp, context.WorkspaceId, proposal, campaign));
+            var admitted = Success425(service.ReviewWithCampaign(stamp, context.WorkspaceId, proposal,
+                new(cash.AuthorityDigest, cash.Dice * 3), campaign));
+            projection = admitted.Projection;
+            Assert.AreEqual(21, projection.KarmaBeforeCarryover);
+            Assert.AreEqual(Math.Min(21, projection.CarryoverPolicy.MaximumKarma), projection.KarmaRemaining);
+            Assert.AreEqual(2, projection.PhysicalInitiative886!.BaseDice);
+            Assert.AreEqual(2, projection.PhysicalInitiative886.Dice);
+            Assert.IsTrue(projection.PhysicalInitiative886.Created);
             command = Command(admitted) with { IdempotencyKey = "initiative925-real-complete" };
         }
         Assert.IsTrue(CharacterCreationCompletionTransaction.IsConfirmed(command));
@@ -207,21 +240,31 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreSame(historical, historical.ForCreationSourceExecution(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV3));
         var unavailable = new OwnerBoundCharacterCreationCompletionService(store, owners, historical, context.Queries);
         var original = PersistedBytes925(context);
-        var fresh = unavailable.Apply(stamp, command);
+        var fresh = unavailable.ApplyWithCampaign(stamp, command,
+            CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Apply));
         Assert.IsNull(fresh.Value);
         CollectionAssert.Contains(fresh.Blockers.ToArray(), CharacterCreationCompletionReviewSchemas.SnapshotConflict);
-        Assert.IsNull(unavailable.Apply(stamp, command with { Proposal = command.Proposal with
-            { RuleSourceExecutionSchema = "chummer.creation-rule-source-execution.v925-unsupported" } }).Value);
+        Assert.IsNull(unavailable.ApplyWithCampaign(stamp, command with { Proposal = command.Proposal with
+            { RuleSourceExecutionSchema = "chummer.creation-rule-source-execution.v925-unsupported" } },
+            CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Apply)).Value);
         AssertPersistedBytes925(context, original);
         Assert.AreEqual(0, probe.LiveContextReads);
         Assert.AreEqual(0, owners.ActiveLeases);
 
-        var receipt = Success425(service.Apply(stamp, command));
+        var receipt = Success425(service.ApplyWithCampaign(stamp, command,
+            CharacterCreationCampaignExecutionContext.Capture(authority, CharacterCreationCampaignPhase.Apply)));
+        var committed = Read839(store, owners, context.WorkspaceId);
+        Assert.AreEqual(receipt.PreviousContentRevision + 1, receipt.ContentRevision);
+        Assert.AreEqual(projection.CharacterXml, committed.Document.Content);
+        var character = XDocument.Parse(committed.Document.Content).Root!;
+        Assert.AreEqual(projection.KarmaRemaining, (int)character.Element("karma")!);
+        Assert.AreEqual("2", character.Elements("initiativedice").Single().Value);
         Assert.AreEqual(0, owners.ActiveLeases);
         Directory.Delete(Path.Combine(context.Directory, "source"), recursive: true);
         var persisted = PersistedBytes925(context);
         var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
         var reopened = new OwnerBoundCharacterCreationCompletionService(cold, owners, historical, context.Queries);
+        int campaignReads = authority.Reads;
         for (int attempt = 0; attempt < 2; attempt++)
         {
             var repeated = Success425(reopened.Apply(stamp, command));
@@ -230,6 +273,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Assert.AreEqual(0, probe.LiveContextReads);
             Assert.AreEqual(0, owners.ActiveLeases);
         }
+        Assert.AreEqual(campaignReads, authority.Reads);
         var newKey = reopened.Apply(stamp, command with { IdempotencyKey = "initiative925-new-complete-key" });
         Assert.IsNull(newKey.Value);
         CollectionAssert.Contains(newKey.Blockers.ToArray(), CharacterCreationFinalizationBlockers.CharacterAlreadyCreated);

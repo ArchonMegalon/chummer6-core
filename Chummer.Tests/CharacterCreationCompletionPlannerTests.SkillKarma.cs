@@ -301,18 +301,32 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         var choices = result.Value.Selections;
         var manual = choices.SkillAllocations.Select(item => item.SourceSkillId == source.SourceSkillId
             ? item with { SpecializationOptionId = source.Specializations[0].OptionId } : item).ToArray();
-        var baseline = CharacterCreationSkillsService.PreviewWithProposedAttributes(inputs.Skills,
-            choices.AttributeAllocations, manual, choices.GroupAllocations).Value!;
+        // Compare the same completion contract: even an empty purchase list
+        // projects funded group members and their persistence policy.
+        var baselineResult = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills,
+            choices.AttributeAllocations, manual, choices.GroupAllocations, []);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, baselineResult.Outcome, string.Join(",", baselineResult.Blockers));
+        var baseline = baselineResult.Value!;
         var quote = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills,
             choices.AttributeAllocations, manual, choices.GroupAllocations,
             [new(source.SourceSkillId, source.Kind, source.SourceNodeDigest, 3)]);
         Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, quote.Outcome, string.Join(",", quote.Blockers));
         var increased = quote.Value!.Skills.Single(item => item.SourceSkillId == source.SourceSkillId);
+        Assert.AreEqual(3, increased.Rating);
         Assert.AreEqual(3, increased.PointCost);
+        Assert.AreEqual(1, increased.KarmaLevels);
+        Assert.AreEqual(3 * inputs.Skills.KarmaPurchasePolicy.KarmaImproveActiveSkill, increased.KarmaCost);
         Assert.IsFalse(increased.KarmaSpecialization);
         Assert.AreEqual(baseline.Skills.Single(item => item.SourceSkillId == source.SourceSkillId).SpecializationOptionId,
             increased.SpecializationOptionId);
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(baseline.SkillGroups, quote.Value.SkillGroups));
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(baseline.ActiveSkillPointBudget,
+            quote.Value.ActiveSkillPointBudget));
+        var duplicate = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills,
+            choices.AttributeAllocations, manual, choices.GroupAllocations,
+            [new(source.SourceSkillId, source.Kind, source.SourceNodeDigest, 3, source.Specializations[0].OptionId)]);
+        Assert.IsNull(duplicate.Value);
+        CollectionAssert.Contains(duplicate.Blockers.ToArray(), CharacterCreationSkillKarmaPurchaseBlockers.PurchaseInvalid);
     }
 
     [TestMethod]
@@ -465,8 +479,9 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         var files = Snapshot(context);
         var request = RetainingRequest(inputs);
         var choices = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs);
-        var baseline = CharacterCreationSkillsService.PreviewWithProposedAttributes(inputs.Skills,
-            choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations);
+        // Both quotes use the same Karma policy, including its source anchors for funded groups.
+        var baseline = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills,
+            choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, []);
         Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, baseline.Outcome, string.Join(",", baseline.Blockers));
         // Select an actual admitted free grant, not an arbitrary catalog skill.
         var grant = baseline.Value!.Skills.Where(row => row.Kind == CharacterCreationSkillKinds.Active
@@ -1413,10 +1428,32 @@ public sealed partial class CharacterCreationCompletionPlannerTests
             choices.SkillAllocations, choices.GroupAllocations, Purchases22(inputs));
         var old = CharacterCreationSkillsService.PreviewCompletionPurchases(historical, choices.AttributeAllocations,
             choices.SkillAllocations, choices.GroupAllocations, Purchases22(inputs));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, current.Outcome, string.Join(",", current.Blockers));
         Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, old.Outcome, string.Join(",", old.Blockers));
         Assert.AreEqual(22, old.Value!.Skills.Sum(row => row.KarmaCost));
-        Assert.AreEqual(JsonSerializer.Serialize(current.Value!.Skills), JsonSerializer.Serialize(old.Value.Skills));
-        Assert.AreEqual(JsonSerializer.Serialize(current.Value.SkillGroups), JsonSerializer.Serialize(old.Value.SkillGroups));
+        var point = CharacterCreationSkillsService.PreviewWithProposedAttributes(historical, choices.AttributeAllocations,
+            choices.SkillAllocations, choices.GroupAllocations).Value!;
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(point.SkillGroups, old.Value.SkillGroups));
+        var currentBaseline = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills, choices.AttributeAllocations,
+            choices.SkillAllocations, choices.GroupAllocations, []);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, currentBaseline.Outcome, string.Join(",", currentBaseline.Blockers));
+        var groupMembers = currentBaseline.Value!.Skills.Where(row => row.GroupRating > 0).ToArray();
+        Assert.IsTrue(groupMembers.Length > 0);
+        Assert.IsTrue(old.Value.Skills.All(row => row.GroupRating == 0));
+        Assert.AreEqual(historical.SnapshotDigest, old.Value.SkillsSnapshotDigest);
+        // Current policy binds a new snapshot and adds the previously implicit
+        // funded group members and persistence metadata. Every historical row,
+        // price and budget stays exact, including the recomputed proposal digest.
+        var expected = old.Value with
+        {
+            SkillsSnapshotDigest = inputs.Skills.SnapshotDigest,
+            Skills = old.Value.Skills.Concat(groupMembers).OrderBy(row => row.Kind, StringComparer.Ordinal)
+                .ThenBy(row => row.SourceSkillId, StringComparer.Ordinal).ToArray(),
+            SkillGroups = currentBaseline.Value.SkillGroups,
+            ProposalDigest = string.Empty
+        };
+        expected = expected with { ProposalDigest = CharacterCreationSkillsDigest.Compute(expected) };
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(expected, current.Value));
         var group = inputs.Skills.Authority.SkillGroups.Single(row => row.Name == "Athletics");
         var purchases = EnabledGroupMembers(inputs, group).Select(row => Purchase(row, 2)).ToArray();
         var funded = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs.Skills, choices.AttributeAllocations,

@@ -95,6 +95,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var option = prepared.Inputs.Magic.Authority.Spells.Single(row => row.Identity.SourceId == fixture.Second);
         var request = SelectSpell739(Request695(prepared.Inputs), option.Identity);
         Assert.AreEqual(option.Identity, prepared.Inputs.Magic.Selections.Spells.Single());
+        Assert.IsTrue(prepared.Inputs.Skills.AdmittedChoiceOrigins?.Any(row =>
+            row.Origin == CharacterCreationSkillChoiceOriginKinds.AutomaticGrant) == true);
         var full = ReviewDescriptor772(prepared, request);
         AssertMechanics695(full.CompleteAssessment!);
         byte[] retained = prepared.Execution.ExportPrivateInputs();
@@ -121,11 +123,14 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         }
         System.IO.Directory.Delete(sourceRoot, recursive: true);
         Assert.IsNull(context.Resolver.TryCreateContext(original.Document.Content));
-        var cold = ReviewDescriptor772(new(prepared.Inputs, new(restored!, context.Queries)), request);
+        var coldInputs = JsonSerializer.Deserialize<CharacterCreationCompletionReviewInputs>(
+            JsonSerializer.Serialize(prepared.Inputs))!;
+        var cold = ReviewDescriptor772(new(coldInputs, new(restored!, context.Queries)), request);
         AssertMechanics695(cold.CompleteAssessment!);
         CollectionAssert.AreEqual(MechanicsRows695(full.CompleteAssessment!).Select(row => row.EvaluationDigest).ToArray(),
             MechanicsRows695(cold.CompleteAssessment!).Select(row => row.EvaluationDigest).ToArray());
         Assert.AreEqual(JsonSerializer.Serialize(full.UpstreamBudget!.Magic), JsonSerializer.Serialize(cold.UpstreamBudget!.Magic));
+        Assert.AreEqual(JsonSerializer.Serialize(full), JsonSerializer.Serialize(cold));
         Assert.AreEqual(before, JsonSerializer.Serialize(store.Get(context.WorkspaceId).Value));
         Assert.AreEqual(0, owners.ActiveLeases);
     }

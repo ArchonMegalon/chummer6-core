@@ -66,8 +66,8 @@ class RuntimePackageLockTests(unittest.TestCase):
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
     def test_next_wave_candidate_is_bound_to_locally_validated_semantic_commit(self) -> None:
-        self.assertEqual("e25620c84f5dc26f87df1155928953da6fc87850", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261211.170.she25620c84f5d", runtime.PACKAGE_VERSION)
+        self.assertEqual("b8148ec60ba6be04895718f31ff018bfd32f62f9", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261212.204.shb8148ec60ba6b", runtime.PACKAGE_VERSION)
 
     def test_career_magic_intake_is_in_runtime_and_required_consumer_tests(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
@@ -772,6 +772,45 @@ class RuntimePackageLockTests(unittest.TestCase):
         altered["allowed_recipe_delta"].pop()
         with self.assertRaisesRegex(runtime.RuntimePackagePlaneError, "allowed package recipe delta"):
             runtime.validate_lock_payload(altered)
+
+    def test_tracked_restore_lock_changes_remain_outside_recipe_authority(self) -> None:
+        # Exercise real Git deltas without changing this checkout's source locks.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            member = "Chummer.Application/packages.lock.json"
+            path = root / member
+            path.parent.mkdir()
+            original = (REPO_ROOT / member).read_bytes()
+            path.write_bytes(original)
+            for args in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=Unit Test", "-c", "user.email=unit@example.invalid",
+                          "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                          "commit", "-qm", "Temporary lock fixture"]):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+            graph = json.loads(original)
+            graph["dependencies"]["net10.0"]["Chummer.Engine.Contracts"] = {
+                "type": "Direct", "requested": "[9.9.9, )", "resolved": "9.9.9",
+                "contentHash": "untrusted",
+            }
+            run = runtime._run
+
+            def observed_delta(command, *, cwd):
+                if tuple(command[:3]) == ("git", "diff", "--name-only"):
+                    delta = run(("git", "diff", "--name-only", "HEAD"), cwd=root)
+                    return "\n".join((*runtime.ALLOWED_RECIPE_DELTA, delta))
+                return run(command, cwd=cwd)
+
+            for label, raw in (("graph", json.dumps(graph).encode()),
+                               ("whitespace", original + b"\n"), ("deletion", None)):
+                with self.subTest(change=label):
+                    if raw is None:
+                        path.unlink()
+                    else:
+                        path.write_bytes(raw)
+                    with mock.patch.object(runtime, "_run", side_effect=observed_delta):
+                        with self.assertRaisesRegex(runtime.RuntimePackagePlaneError,
+                                                    r"extra=\['Chummer.Application/packages.lock.json'\]"):
+                            runtime.validate_repository(REPO_ROOT, self.lock)
 
     def test_canonicalizer_digest_is_fail_closed(self) -> None:
         altered = copy.deepcopy(self.lock)
@@ -1751,7 +1790,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(
             encoding="utf-8"
         )
-        source, rest = workflow.split("  source-regressions:\n", 1)[1].split(
+        source, rest = workflow.split("  prepare-source-regressions:\n", 1)[1].split(
             "  no-siblings:\n", 1
         )
         consumer, publisher = rest.split(
@@ -1772,7 +1811,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
                 self.assertIn("--extract-sdk-archive", job)
                 self.assertIn('test "$(dotnet --version)" = "10.0.103"', job)
         for step in (
-            "Build and run affected authority tests",
+            "Build and prepare affected authority tests",
             "Build and run workspace rule question tests",
             "Run Career Calendar authority tests",
             "Revalidate locked owner feed after early test graphs",
@@ -1846,7 +1885,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
 
     def test_bootstrap_freshness_runs_in_the_affected_authority_filter(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/package-plane.yml").read_text(encoding="utf-8")
-        affected_step = workflow.split("- name: Build and run affected authority tests", 1)[1]
+        affected_step = workflow.split("- name: Build and prepare affected authority tests", 1)[1]
         affected_step = affected_step.split("- name:", 1)[0]
         self.assertIn("dotnet build Chummer.Tests/Chummer.Tests.csproj", affected_step)
         self.assertIn("run-source-regressions.py", affected_step)
@@ -1948,6 +1987,23 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
         build = bootstrap.split('dotnet build "$repo_root/Chummer.Contracts/Chummer.Contracts.csproj"', 1)[1]
         commands.append(('Chummer.Contracts bootstrap', build.split('\n\n', 1)[0],
                          'obj/bootstrap-contracts.packages.lock.json'))
+        verifier = (REPO_ROOT / 'scripts/ai/verify-no-siblings-package-plane.sh').read_text()
+        arrays = '\n'.join(re.search(rf'^{name}=\(.*?^\)', verifier, re.M | re.S).group()
+                           for name in ('restore_lock_properties', 'runtime_properties', 'common_properties'))
+        for match in re.finditer(r'^\s*dotnet (?:restore|pack) (?:[^\n]*\\\n)*[^\n]*', verifier, re.M):
+            command = match.group().strip()
+            # The package-only probe is outside the source checkout; it has no
+            # committed lock or project references. All source graphs are covered.
+            if '--no-restore' in command or '$runtime_consumer_root/' in command:
+                continue
+            variables = sorted(set(re.findall(r'\$(\w+)', arrays + command)))
+            assignments = '\n'.join(f'{name}=fixture-{name}' for name in variables)
+            captured = subprocess.check_output(
+                ['bash', '-eu', '-c', assignments + '\n' + arrays
+                 + '\ndotnet() { printf "%s\\0" "$@"; }\n' + command], text=True)
+            arguments = captured.rstrip('\0').split('\0')
+            commands.append(('no-siblings ' + arguments[1], ' '.join(arguments),
+                             'obj/package-plane.packages.lock.json'))
         for project, command, expected_lock in commands:
             lock_options = re.findall(r'-p:(?:RestorePackagesWithLockFile|NuGetLockFilePath)=\S+', command)
             with self.subTest(project=project), tempfile.TemporaryDirectory() as temporary:

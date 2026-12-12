@@ -18,14 +18,15 @@ try {
     Set-Location "$root\core"
     if ((& $dotnet --version) -ne '10.0.103') { throw 'Wrong SDK' }
     $assembly = "$root\core\Chummer.Tests\bin\Release\net10.0\Chummer.Tests.dll"
-    $methods = (Get-Content -Raw "$root\windows-selection.json" | ConvertFrom-Json).cases.fqn | Sort-Object -Unique
+    $cases = @((Get-Content -Raw "$root\windows-selection.json" | ConvertFrom-Json).cases)
+    $methods = $cases.fqn | Sort-Object -Unique
     if (-not $methods -or @($methods | Where-Object { $_ -notmatch '^[A-Za-z_][A-Za-z0-9_.]*$' }).Count) { throw 'Invalid native test selection' }
     $filter = ($methods | ForEach-Object { "FullyQualifiedName=$_" }) -join '|'
-    & $dotnet vstest $assembly "--TestCaseFilter:$filter" "--ResultsDirectory:$out" '--logger:trx;LogFileName=nine.trx' *> "$out\vstest.log"
+    & $dotnet vstest $assembly "--TestCaseFilter:$filter" "--ResultsDirectory:$out" '--logger:trx;LogFileName=native-windows.trx' *> "$out\vstest.log"
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) { throw "vstest exit $exitCode" }
-    [xml] $trx = Get-Content -Raw "$out\nine.trx"
+    [xml] $trx = Get-Content -Raw "$out\native-windows.trx"
     $rows = @($trx.SelectNodes('//*[local-name()="UnitTestResult"]'))
-    if ($rows.Count -ne 9 -or @($rows | Where-Object { $_.outcome -ne 'Passed' }).Count -ne 0) { throw 'Expected nine original passing NTFS rows' }
+    if ($rows.Count -ne $cases.Count -or @($rows | Where-Object { $_.outcome -ne 'Passed' }).Count -ne 0) { throw 'Expected a passing NTFS result for every selected row' }
     exit 0
 } catch { $_.Exception.Message | Set-Content "$out\error.txt"; exit 1 }

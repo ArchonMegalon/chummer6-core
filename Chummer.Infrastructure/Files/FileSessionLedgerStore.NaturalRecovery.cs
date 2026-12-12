@@ -14,10 +14,10 @@ public sealed partial class FileSessionLedgerStore
     {
         public IReadOnlyList<SessionNaturalRecoveryStored> ReadNaturalRecoveries()
         {
-            var files = Directory.EnumerateFiles(scope, "*.recovery-intent.json").Order(StringComparer.Ordinal).ToArray();
+            var files = ScopeFiles("*.recovery-intent.json").Order(StringComparer.Ordinal).ToArray();
             Require(files.Length <= SessionNaturalRecoveryRules.MaximumOperations, "recovery-capacity-invalid");
             foreach (string suffix in new[] { ".recovery-fence.json", ".recovery-ack.json" })
-                Conflict(Directory.EnumerateFiles(scope, "*" + suffix).All(f => File.Exists(f.Replace(suffix, ".recovery-intent.json", StringComparison.Ordinal))), "recovery-orphan-ack");
+                Conflict(ScopeFiles("*" + suffix).All(f => File.Exists(f.Replace(suffix, ".recovery-intent.json", StringComparison.Ordinal))), "recovery-orphan-ack");
             var origin = ReadOrigin(); var list = new List<SessionNaturalRecoveryStored>(); var ids = new HashSet<Guid>();
             for (int i = 0; i < files.Length; i++)
             {

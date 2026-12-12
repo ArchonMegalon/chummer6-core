@@ -114,11 +114,11 @@ class PlatformTests(unittest.TestCase):
         discovery = {key: self.inputs[key] for key in ('assembly_sha256', 'adapter_sha256')}
         discovery['cases'] = native
         result = platforms.verify_originals(self.inputs, self.windows, discovery, xml(native), shards.verify_trx)
-        self.assertEqual(9, result['original_rows_verified'])
+        self.assertEqual(len(self.windows), result['original_rows_verified'])
         self.assertFalse(result['qualified'])  # A synthetic fixture NEVER confers authority.
         for raw in (xml(native[:-1]), xml(native).replace(b'outcome="Passed"', b'outcome="Failed"', 1),
                     xml(native).replace(b'outcome="Passed"', b'outcome="NotExecuted"', 1),
-                    xml(native).replace(b'total="9"', b'total="8"')):
+                    xml(native).replace(f'total="{len(native)}"'.encode(), b'total="0"')):
             with self.assertRaises(ValueError):
                 platforms.verify_originals(self.inputs, self.windows, discovery, raw, shards.verify_trx)
         discovery['assembly_sha256'] = 'f' * 64
@@ -132,13 +132,13 @@ class PlatformTests(unittest.TestCase):
         plan = {'selected': self.local + self.windows, 'batches': [self.local], 'inputs': self.inputs,
                 'assembly_sha256': self.inputs['assembly_sha256']}
         with mock.patch.object(platforms, 'owner_status', side_effect=ValueError('missing')):
-            with self.assertRaisesRegex(ValueError, 'nine native'):
+            with self.assertRaisesRegex(ValueError, '10 native'):
                 shards.finish_coverage(self.path, plan, completed)
         self.assertFalse((self.path / 'summary.json').exists())
         owner_result = self.check()
         with mock.patch.object(platforms, 'owner_status', return_value=owner_result):
             shards.finish_coverage(self.path, plan, completed)
-            self.assertEqual(10, json.loads((self.path / 'summary.json').read_text())['rows'])
+            self.assertEqual(len(self.local) + len(self.windows), json.loads((self.path / 'summary.json').read_text())['rows'])
             for done in ([], completed * 2, [{**completed[0], 'rows': 99}]):
                 with self.assertRaises(ValueError):
                     shards.finish_coverage(self.path, plan, done)
@@ -184,15 +184,15 @@ class PlatformTests(unittest.TestCase):
               mock.patch.object(platforms, 'bind_candidate_inputs', return_value=self.inputs),
               mock.patch.object(shards, 'run_batches', side_effect=run) as batches,
               mock.patch.object(platforms, 'owner_status', side_effect=ValueError('missing')) as status):
-            with self.assertRaisesRegex(ValueError, 'nine native'):
+            with self.assertRaisesRegex(ValueError, '10 native'):
                 shards.main()
             self.assertFalse((output / 'summary.json').exists())
             status.side_effect = None
-            status.return_value = {'status': 'passed', 'rows': 9, 'status_id': 42}
+            status.return_value = {'status': 'passed', 'rows': len(self.windows), 'status_id': 42}
             with mock.patch.object(sys, 'argv', command + ['--reconcile']):
                 shards.main()
             batches.assert_called_once()
-            self.assertEqual(10, json.loads((output / 'summary.json').read_text())['rows'])
+            self.assertEqual(len(self.local) + len(self.windows), json.loads((output / 'summary.json').read_text())['rows'])
 
 
 class CandidateBindingTests(unittest.TestCase):
@@ -328,6 +328,261 @@ class CandidateBindingTests(unittest.TestCase):
             platforms.tree_files(self.graph)
         with self.assertRaisesRegex(ValueError, 'unsafe'):
             platforms.manifest_hash(self.graph, ['../Product.dll'])
+
+
+
+class HostedBundleTests(unittest.TestCase):
+    """Tiny fake graphs and synthetic XML exercise transport, never product proof."""
+
+    def setUp(self):
+        CandidateBindingTests.setUp(self)
+        self.relative = Path('Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll')
+        graph = (self.seed / self.relative).parent
+        old_graph = self.path / 'temporary-graph'
+        shutil.move(str(self.graph), str(old_graph))
+        graph.parent.mkdir(parents=True)
+        shutil.move(str(old_graph), str(graph))
+        self.graph = graph
+        (graph / 'Tests.dll').rename(graph / 'Chummer.Tests.dll')
+        self.discovery = {'assembly_sha256': shards.sha(self.seed / self.relative),
+                          'adapter_sha256': shards.sha(graph / 'MSTest.TestAdapter.dll')}
+        self.inputs = CandidateBindingTests.bind(self)
+        self.env = {'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '2',
+                    'GITHUB_SHA': self.inputs['source_commit'], 'GITHUB_OUTPUT': str(self.path / 'outputs')}
+        patcher = mock.patch.dict(os.environ, self.env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # Two dependent hosts plus ordinary whole-method batches with DataRows.
+        rows = [case('phase-' + str(i), *name.rsplit('.', 1))
+                for i, name in enumerate(shards.RETAINED_PHASES)]
+        rows += [case(f'policy-{i}-{j}', 'Chummer.Tests.CharacterCreationEffectivePolicyTests',
+                      f'Method{i:03}', f'Method{i:03}({j})') for i in range(20) for j in range(2)]
+        rows += native_rows()
+        self.old = sorted({row['fqn'].rsplit('.', 1)[0] for row in rows})
+        self.discovery.update(cases=rows, fixtures={'Chummer.Tests/Fixture.cs': self.old})
+        selected, previous = shards.select_cases(self.discovery, self.old)
+        linux, windows = platforms.partition_platforms(selected)
+        self.plan = {'source_commit': self.inputs['source_commit'], 'sdk': shards.SDK,
+                     **{key: self.discovery[key] for key in ('assembly_sha256', 'adapter_sha256')},
+                     'historical_rows': len(previous), 'union_rows': len(selected), 'added_rows': 0,
+                     'historical_ids': sorted(previous), 'old_terms': self.old,
+                     'batches': shards.partition(linux), 'selected': selected, 'linux_rows': len(linux),
+                     'windows_required': windows, 'budget_seconds': shards.BUDGET_SECONDS,
+                     'batch_budget_seconds': shards.BATCH_SECONDS, 'plan_only': False, 'inputs': self.inputs}
+        shards.write_json(self.path / 'source-files.json', ['Chummer.Tests/Fixture.cs'])
+        shards.write_json(self.path / 'discovery.json', self.discovery)
+        shards.prepare_hosted(self.plan, self.seed, self.relative, self.path)
+        self.plan_hash = shards.sha(self.path / 'plan.json')
+        self.results = self.path / 'results'
+        self.results.mkdir()
+        self.output = self.path / 'aggregate'
+        self.output.mkdir()
+        patcher = mock.patch.object(shards, 'source_selection', return_value=(['Chummer.Tests/Fixture.cs'], self.old))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def load(self, plan_hash=None):
+        return shards.load_hosted_bundle(self.root, self.path, plan_hash or self.plan_hash)
+
+    def receipts(self):
+        for i, indices in enumerate(self.plan['hosted']['shards']):
+            folder = self.results / f'core-linux-123-2-{i}'
+            folder.mkdir()
+            completed = []
+            for local, index in enumerate(indices):
+                path = folder / f'batch-{local:04d}' / 'results.trx'
+                path.parent.mkdir()
+                rows = self.plan['batches'][index]
+                trx(rows).write(path)
+                completed.append({'batch': index, 'rows': len(rows), 'sha256': shards.sha(path),
+                                  'trx': path.relative_to(folder).as_posix()})
+            shards.write_json(folder / 'shard.json', {'outcome': 'Passed', 'shard': i,
+                'plan_sha256': self.plan_hash, 'inputs': self.inputs, 'run': self.plan['hosted']['run'],
+                'workers': 1, 'completed': completed})
+
+    def aggregate(self):
+        shards.aggregate_hosted(self.plan, self.plan_hash, self.results, self.output)
+
+    def test_prepare_load_and_relocate_exact_seed_without_build_or_discovery(self):
+        self.assertFalse(self.seed.exists())
+        self.assertFalse((self.path / 'windows-selection.json').exists())
+        outputs = dict(line.split('=', 1) for line in (self.path / 'outputs').read_text().splitlines())
+        self.assertEqual(self.plan_hash, outputs['plan-sha256'])
+        self.assertEqual(16, len(json.loads(outputs['matrix'])['include']))
+        plan, seed, relative = self.load()
+        self.assertEqual(self.plan, plan)
+        self.assertEqual(self.inputs, platforms.bind_candidate_inputs(self.root, seed, relative, plan, shards.SDK))
+        # Absolute discovery paths need not exist on a different hosted runner.
+        relocated = self.path / 'relocated'
+        relocated.mkdir()
+        for name in ('plan.json', 'discovery.json', 'source-files.json', 'seed.tar.gz'):
+            shutil.copy2(self.path / name, relocated / name)
+        with mock.patch.dict(os.environ):
+            os.environ.pop('CHUMMER_AMEND9967_FIXTURE', None)
+            os.environ.pop('CHUMMER_AMEND9976_BASE_SOURCES', None)
+            _, new_seed, _ = shards.load_hosted_bundle(self.root, relocated, self.plan_hash)
+        self.assertEqual(shards.sha(seed / relative), shards.sha(new_seed / relative))
+
+    def test_plan_source_run_and_selection_drift_fail_before_execution(self):
+        original = (self.path / 'plan.json').read_bytes()
+        changes = [lambda p: p.update(plan_only=True),
+                   lambda p: p.update(source_commit='0' * 40),
+                   lambda p: p['hosted']['run'].update(GITHUB_RUN_ATTEMPT='1'),
+                   lambda p: p['hosted'].update(workers=4),
+                   lambda p: p['hosted']['shards'][0].pop(),
+                   lambda p: p['batches'][0].clear(),
+                   lambda p: p['selected'].pop(),
+                   lambda p: p.update(linux_rows=p['linux_rows'] - 1),
+                   lambda p: p['inputs'].update(compiled_graph_sha256='0' * 64)]
+        for change in changes:
+            with self.subTest(change=change), mock.patch.object(shards, 'run_batches') as run:
+                plan = json.loads(original)
+                change(plan)
+                shards.write_json(self.path / 'plan.json', plan)
+                with self.assertRaises(ValueError):
+                    self.load(shards.sha(self.path / 'plan.json'))
+                run.assert_not_called()
+                if self.seed.exists():
+                    shutil.rmtree(self.seed)
+        (self.path / 'plan.json').write_bytes(original)
+        with self.assertRaisesRegex(ValueError, 'plan hash'):
+            self.load('0' * 64)
+        (self.root / 'Chummer.Tests/Fixture.cs').write_text('changed source')
+        with self.assertRaisesRegex(ValueError, 'uncommitted'):
+            self.load()
+
+    def test_changed_archive_or_compiled_graph_cannot_pass(self):
+        original = (self.path / 'seed.tar.gz').read_bytes()
+        (self.path / 'seed.tar.gz').write_bytes(original + b'changed')
+        with self.assertRaisesRegex(ValueError, 'seed archive'):
+            self.load()
+        (self.path / 'seed.tar.gz').write_bytes(original)
+        self.load()
+        (self.seed / self.relative).write_bytes(b'changed compiled graph')
+        shards.prepare_hosted(self.plan, self.seed, self.relative, self.path)
+        with self.assertRaisesRegex(ValueError, 'changed since discovery'):
+            self.load(shards.sha(self.path / 'plan.json'))
+
+    def test_exact_originals_gate_windows_handoff(self):
+        self.receipts()
+        self.aggregate()
+        handoff = json.loads((self.output / 'windows-selection.json').read_text())
+        self.assertEqual(self.inputs, handoff['inputs'])
+        self.assertEqual(self.plan['windows_required'], handoff['cases'])
+        summary = json.loads((self.output / 'linux-summary.json').read_text())
+        self.assertEqual(self.plan['linux_rows'], summary['linux_rows'])
+        self.assertEqual(10, summary['windows_rows_pending'])
+        # Even after a prior good aggregate, missing evidence removes the handoff.
+        shutil.rmtree(self.results / 'core-linux-123-2-1')
+        with self.assertRaisesRegex(ValueError, 'missing or unexpected'):
+            self.aggregate()
+        self.assertFalse((self.output / 'windows-selection.json').exists())
+
+    def test_duplicate_missing_foreign_failed_or_misassigned_shards_fail_closed(self):
+        self.receipts()
+        path = self.results / 'core-linux-123-2-0/shard.json'
+        original = path.read_bytes()
+        changes = [lambda r: r.update(shard=1), lambda r: r.update(outcome='Incomplete'),
+                   lambda r: r.update(plan_sha256='0' * 64),
+                   lambda r: r['inputs'].update(source_commit='0' * 40),
+                   lambda r: r['run'].update(GITHUB_RUN_ATTEMPT='1'),
+                   lambda r: r['completed'].append(r['completed'][0]),
+                   lambda r: r['completed'].pop(),
+                   lambda r: r['completed'][0].update(batch=999),
+                   lambda r: r['completed'][0].update(trx='../other/results.trx'),
+                   lambda r: r['completed'][0].update(rows=999),
+                   lambda r: r['completed'][0].update(sha256='0' * 64)]
+        for change in changes:
+            with self.subTest(change=change):
+                receipt = json.loads(original)
+                change(receipt)
+                shards.write_json(path, receipt)
+                with self.assertRaises(ValueError):
+                    self.aggregate()
+                self.assertFalse((self.output / 'windows-selection.json').exists())
+        path.write_bytes(original)
+        (self.results / 'unexpected-shard').mkdir()
+        with self.assertRaisesRegex(ValueError, 'unexpected'):
+            self.aggregate()
+
+    def test_rehashed_failing_missing_duplicate_or_renamed_original_rows_fail(self):
+        self.receipts()
+        folder = self.results / 'core-linux-123-2-0'
+        receipt = json.loads((folder / 'shard.json').read_text())
+        path = folder / receipt['completed'][0]['trx']
+        original = path.read_bytes()
+        changes = [lambda tree: tree.find('t:Results/t:UnitTestResult', shards.NS).set('outcome', 'Failed'),
+                   lambda tree: tree.find('t:Results/t:UnitTestResult', shards.NS).set('testName', 'other'),
+                   lambda tree: tree.find('t:Results', shards.NS).clear(),
+                   lambda tree: tree.find('t:Results', shards.NS).append(
+                       copy.deepcopy(tree.find('t:Results/t:UnitTestResult', shards.NS)))]
+        import xml.etree.ElementTree as ET
+        for change in changes:
+            with self.subTest(change=change):
+                tree = ET.ElementTree(ET.fromstring(original))
+                change(tree)
+                tree.write(path)
+                receipt['completed'][0]['sha256'] = shards.sha(path)
+                shards.write_json(folder / 'shard.json', receipt)
+                with self.assertRaises(ValueError):
+                    self.aggregate()
+                self.assertFalse((self.output / 'windows-selection.json').exists())
+
+    def test_each_runner_uses_one_host_and_binds_success_after_execution(self):
+        plan, seed, relative = self.load()
+        folder = self.path / 'execute'
+        folder.mkdir()
+        def execute(batches, output, *args, **kwargs):
+            self.assertEqual(1, kwargs['workers'])
+            completed = []
+            for local, rows in enumerate(batches):
+                path = output / f'batch-{local:04d}/results.trx'
+                path.parent.mkdir()
+                trx(rows).write(path)
+                completed.append({'batch': local, 'trx': str(path), 'rows': len(rows), 'sha256': shards.sha(path)})
+            return completed
+        with mock.patch.object(shards.shutil, 'which', return_value='/stub/dotnet'), \
+             mock.patch.object(shards, 'checked', return_value=shards.SDK), \
+             mock.patch.object(shards, 'capacity', return_value={'workers': 4}), \
+             mock.patch.object(shards, 'run_batches', side_effect=execute):
+            shards.run_hosted_shard(self.root, plan, self.plan_hash, seed, relative, 0, folder)
+        receipt = json.loads((folder / 'shard.json').read_text())
+        self.assertEqual(plan['hosted']['shards'][0], [r['batch'] for r in receipt['completed']])
+        self.assertEqual(self.plan_hash, receipt['plan_sha256'])
+        self.assertTrue(all(not Path(r['trx']).is_absolute() for r in receipt['completed']))
+
+    def test_failed_shard_never_emits_a_success_receipt(self):
+        plan, seed, relative = self.load()
+        folder = self.path / 'failed-execute'
+        folder.mkdir()
+        with mock.patch.object(shards.shutil, 'which', return_value='/stub/dotnet'), \
+             mock.patch.object(shards, 'checked', return_value=shards.SDK), \
+             mock.patch.object(shards, 'capacity', return_value={'workers': 4}), \
+             mock.patch.object(shards, 'run_batches', side_effect=TimeoutError('synthetic timeout')):
+            with self.assertRaisesRegex(TimeoutError, 'synthetic'):
+                shards.run_hosted_shard(self.root, plan, self.plan_hash, seed, relative, 0, folder)
+        self.assertFalse((folder / 'shard.json').exists())
+
+    def test_large_plan_preserves_all_required_rows_and_705_batches(self):
+        # Synthetic scale model, explicitly not rediscovery of the product DLL.
+        rows = [case('phase-' + str(i), *name.rsplit('.', 1))
+                for i, name in enumerate(shards.RETAINED_PHASES)]
+        rows += [case(f'{i}-{j}', 'Chummer.Tests.CharacterCreationEffectivePolicyTests',
+                      f'Synthetic{i:03}', f'Synthetic{i:03}({j})')
+                 for i in range(703) for j in range(7 if i < 74 else 6)]
+        self.assertEqual(4304, len(rows + native_rows()))
+        batches = shards.partition(rows)
+        self.assertEqual(705, len(batches))
+        assignments = shards.hosted_partition(batches)
+        self.assertEqual(16, len(assignments))
+        self.assertEqual(assignments, shards.hosted_partition(shards.partition(list(reversed(rows)))))
+        self.assertCountEqual(range(705), [i for group in assignments for i in group])
+        self.assertLessEqual(max(map(len, assignments)) - min(map(len, assignments)), 1)
+        phases = shards.retained_dependencies(batches)
+        self.assertTrue(any(all(i in group for i in phases) for group in assignments))
+        self.assertCountEqual(rows, [r for group in assignments for i in group for r in batches[i]])
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            shards.hosted_partition([])
 
 
 if __name__ == '__main__':

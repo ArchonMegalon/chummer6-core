@@ -116,8 +116,7 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
         // Duplicate keys are rejected before materializing a retained dictionary.
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
-        SkipText654(reader);
-        reader.ReadByte(); // V3 sender path-order recipe
+        ReadPortableHeader654(reader);
         for (int i = 0; i < 5; i++) SkipText654(reader);
         Assert.AreEqual(0, reader.ReadInt32()); // no overlay packs
         Assert.AreEqual(0, reader.ReadInt32()); // no selected custom directories
@@ -301,6 +300,20 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
         CollectionAssert.AreEqual(bytes, restored!.ExportPrivateInputs());
     }
 
+    private static string ReadText654(BinaryReader reader) =>
+        Encoding.UTF8.GetString(reader.ReadBytes(reader.ReadInt32()));
+
+    private static (bool NativeFocus, char Separator, string Recipe) ReadPortableHeader654(BinaryReader reader)
+    {
+        string format = ReadText654(reader);
+        bool nativeFocus = format == "chummer-private-rule-inputs-v5";
+        bool versioned = nativeFocus || format == "chummer-private-rule-inputs-v4";
+        Assert.IsTrue(format == RetainedCharacterRuleSourceInputs.PortableFormat || versioned);
+        char separator = (char)reader.ReadByte();
+        string recipe = versioned ? ReadText654(reader) : RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244;
+        return (nativeFocus, separator, recipe);
+    }
+
     private static void SkipText654(BinaryReader reader)
     {
         int length = reader.ReadInt32();
@@ -313,15 +326,10 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
     {
         using var stream = new MemoryStream(bytes);
         using var r = new BinaryReader(stream, Encoding.UTF8);
-        string Text() => Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32()));
+        string Text() => ReadText654(r);
         string root = OperatingSystem.IsWindows() ? @"C:\__chummer_rule_closure__" : "/__chummer_rule_closure__";
         string Address() { string value = Text(); return value.Length == 0 ? "" : Path.Combine(root, value.Replace('/', Path.DirectorySeparatorChar)); }
-        string format = Text();
-        bool nativeFocus = format == "chummer-private-rule-inputs-v5";
-        bool versioned = nativeFocus || format == "chummer-private-rule-inputs-v4";
-        Assert.IsTrue(format == RetainedCharacterRuleSourceInputs.PortableFormat || versioned);
-        char separator = (char)r.ReadByte();
-        string recipe = versioned ? Text() : RetainedCharacterRuleSourceInputs.LegacyDependencyRecipe1244;
+        var (nativeFocus, separator, recipe) = ReadPortableHeader654(r);
         string character = Text(), policy = Text(), profile = Text(), data = Address(), language = Address();
         var packs = new ContentOverlayPack[r.ReadInt32()];
         for (int i = 0; i < packs.Length; i++)

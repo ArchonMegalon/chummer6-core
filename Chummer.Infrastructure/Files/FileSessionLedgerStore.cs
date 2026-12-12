@@ -31,12 +31,9 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         EnsureNoLinks(lockPath);
         using var lease = OpenPrivateFile(lockPath, FileMode.OpenOrCreate);
         string scope = Path.Combine(_root, Hash(JsonSerializer.Serialize(new[] { owner.NormalizedValue, characterId }, Json)));
-        EnsureNoLinks(scope);
-        if (!Directory.Exists(scope))
-        {
-            Require(Directory.EnumerateDirectories(_root).Count() < SessionPlayLimits.MaxCharacters, "character-storage-capacity-reached");
-            CreatePrivateDirectory(scope);
-        }
+        _ = ScopeExists(scope);
+        // Recovery can read an absent journal under this lock without consuming a character slot.
+        // The first durable write allocates the scope while the same lease is still held.
         return action(new Transaction(_root, scope, owner.NormalizedValue, characterId));
     }
 
@@ -44,16 +41,14 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
     {
         Identity(owner.NormalizedValue, "owner-required"); Identity(characterId, "character-required");
         Require(!owner.UsesLocalSingleUserValue || owner.IsLocalSingleUser, "trusted-local-owner-required");
-        EnsureNoLinks(_root);
-        if (!Directory.Exists(_root)) return action(null);
+        if (!ScopeExists(_root)) return action(null);
         string lockPath = Path.Combine(_root, "writer.lock");
         EnsureNoLinks(lockPath);
         // Open existing lock read-only, with the same exclusive sharing as writers.
         // No mkdir, OpenOrCreate, chmod, archive repair or source capture.
         using var lease = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None);
         string scope = Path.Combine(_root, Hash(JsonSerializer.Serialize(new[] { owner.NormalizedValue, characterId }, Json)));
-        EnsureNoLinks(scope);
-        return action(Directory.Exists(scope) ? new Transaction(_root, scope, owner.NormalizedValue, characterId) : null);
+        return action(ScopeExists(scope) ? new Transaction(_root, scope, owner.NormalizedValue, characterId) : null);
     }
 
     public ISessionLedgerStore ForOwner(OwnerScope owner, string characterId) => new LedgerView(this, owner, characterId);
@@ -69,7 +64,8 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         public Task<CachedClientPayload<SessionLedger>?> GetAsync(string overlayId, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
-            var value = store.Execute(owner, characterId, tx => {
+            var value = store.Inspect(owner, characterId, tx => {
+                if (tx is null) return null;
                 var origin = tx.ReadOrigin();
                 if (origin is null || origin.OverlayId != overlayId) return null;
                 var events = Events(tx.ReadOperations());
@@ -107,6 +103,7 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         {
             // Execute holds the cross-process writer lock. Any extra entry can be a
             // decision, an uncertain write, or a record from a newer application.
+            if (!ScopeExists(scope)) return false;
             string originPath = Path.Combine(scope, "origin.json");
             if (Directory.EnumerateFileSystemEntries(scope).Any(path => path != originPath))
                 return false;
@@ -122,9 +119,9 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
         public IReadOnlyList<SessionPlayStoredOperation> ReadOperations()
         {
             var origin = ReadOrigin();
-            var intents = Directory.EnumerateFiles(scope, "*.intent.json").Order(StringComparer.Ordinal).ToArray();
+            var intents = ScopeFiles("*.intent.json").Order(StringComparer.Ordinal).ToArray();
             Require(intents.Length <= SessionPlayLimits.MaxOperations, "journal-operation-capacity-invalid");
-            var results = Directory.EnumerateFiles(scope, "*.result.json").ToArray();
+            var results = ScopeFiles("*.result.json").ToArray();
             Require(results.Length <= intents.Length && results.All(r => File.Exists(r.Replace(".result.json", ".intent.json", StringComparison.Ordinal))),
                 "journal-orphan-result");
             var list = new List<SessionPlayStoredOperation>();
@@ -187,6 +184,9 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
                 && record.Digest == Digest(record.Payload), "journal-record-corrupt");
             return record!.Payload;
         }
+        private IEnumerable<string> ScopeFiles(string pattern = "*")
+            => ScopeExists(scope) ? Directory.EnumerateFiles(scope, pattern) : [];
+
         private void Write<T>(string file, T payload, long reserve, bool completesPending, bool replaceOrigin = false)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(new Record<T>(Schema, Digest(payload), payload), Json);
@@ -196,18 +196,18 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
                 && !File.Exists(f.Replace(".intent.json", ".result.json", StringComparison.Ordinal)));
             if (all.Length + 1 + pending + (reserve > 0 ? (int)(reserve / SessionPlayLimits.MaxRecordBytes) : 0) - (completesPending ? 1 : 0) > 16384)
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-file-capacity-reached"));
-            long ownPending = Directory.EnumerateFiles(scope, "*.intent.json").Count(f =>
+            long ownPending = ScopeFiles("*.intent.json").Count(f =>
                 !File.Exists(f.Replace(".intent.json", ".result.json", StringComparison.Ordinal)));
             long transferPending = all.Count(f => f.EndsWith(".transfer-intent.json", StringComparison.Ordinal)
                 && !File.Exists(f.Replace(".transfer-intent.json", ".transfer-ack.json", StringComparison.Ordinal)));
-            long ownTransferPending = Directory.EnumerateFiles(scope, "*.transfer-intent.json").Count(f =>
+            long ownTransferPending = ScopeFiles("*.transfer-intent.json").Count(f =>
                 !File.Exists(f.Replace(".transfer-intent.json", ".transfer-ack.json", StringComparison.Ordinal)));
             int recoveryPending = RecoveryReservations(all);
-            int ownRecoveryPending = RecoveryReservations(Directory.EnumerateFiles(scope));
+            int ownRecoveryPending = RecoveryReservations(ScopeFiles());
             int FocusReservations(IEnumerable<string> names) => names.Where(f => f.EndsWith(".focus-intent.json", StringComparison.Ordinal)
                 && !File.Exists(f.Replace(".focus-intent.json", ".focus-ack.json", StringComparison.Ordinal)))
                 .Sum(f => File.Exists(f.Replace(".focus-intent.json", ".focus-retire.json", StringComparison.Ordinal)) ? 1 : 2);
-            int focusPending = FocusReservations(all), ownFocusPending = FocusReservations(Directory.EnumerateFiles(scope));
+            int focusPending = FocusReservations(all), ownFocusPending = FocusReservations(ScopeFiles());
             bool focusRetire = file.EndsWith(".focus-retire.json", StringComparison.Ordinal);
             bool focusAck = file.EndsWith(".focus-ack.json", StringComparison.Ordinal);
             int focusReleased = focusRetire ? 1 : focusAck
@@ -221,7 +221,7 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
             long released = (completesPending || transferAck || recoveryAck ? SessionPlayLimits.MaxRecordBytes : 0L)
                 + (long)focusReleased * SessionPlayLimits.MaxRecordBytes;
             long bytesUsed = all.Sum(f => new FileInfo(f).Length);
-            long scopeBytes = Directory.EnumerateFiles(scope).Sum(f => new FileInfo(f).Length);
+            long scopeBytes = ScopeFiles().Sum(f => new FileInfo(f).Length);
             if (bytesUsed + bytes.Length + pending * SessionPlayLimits.MaxRecordBytes + reserve - released > SessionPlayLimits.MaxStoreBytes
                 || scopeBytes + bytes.Length + ownPending * SessionPlayLimits.MaxRecordBytes + reserve - released > SessionPlayLimits.MaxCharacterBytes)
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-storage-capacity-reached"));
@@ -231,11 +231,28 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
                 Conflict(file == "origin.json" && File.Exists(target), "journal-origin-missing");
             else
                 Conflict(!File.Exists(target), "journal-record-already-exists");
+            if (!ScopeExists(scope))
+            {
+                Require(Directory.EnumerateDirectories(root).Count() < SessionPlayLimits.MaxCharacters, "character-storage-capacity-reached");
+                CreatePrivateDirectory(scope);
+                EnsureNoLinks(scope);
+            }
             string temp = Path.Combine(scope, ".pending-" + Guid.NewGuid().ToString("N") + ".tmp");
             using (var stream = OpenPrivateFile(temp, FileMode.CreateNew))
             { stream.Write(bytes); stream.Flush(flushToDisk: true); }
             File.Move(temp, target, overwrite: replaceOrigin);
         }
+    }
+    private static bool ScopeExists(string scope)
+    {
+        EnsureNoLinks(scope);
+        FileAttributes attributes;
+        try { attributes = File.GetAttributes(scope); }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        // An existing file or unreadable scope is a storage failure, never an empty journal.
+        if ((attributes & FileAttributes.Directory) == 0) throw new IOException("Journal scope is not a directory.");
+        return true;
     }
     private static IEnumerable<string> Files(string root)
     {

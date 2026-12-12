@@ -1444,7 +1444,8 @@ public sealed partial class FileWorkspaceStore :
         OrdinaryRosterRecordRead? ordinaryRosterRead = null,
         bool sharedRead = false,
         SessionPlayReadScope? sessionPlayRead = null,
-        NativePlayReadback1414? nativePlayRead = null)
+        NativePlayReadback1414? nativePlayRead = null,
+        bool checkpointRead = false)
     {
         using var openTiming = StartupActivities8910.StartActivity("workspace-open");
         delegatedEditLedger = [];
@@ -1548,7 +1549,9 @@ public sealed partial class FileWorkspaceStore :
         // Custody alone never authorizes normal reads or computations.
         if (!privateClosureRead && (record.RetainedRuleSources?.PrivateClosureBinding is not null
             || record.RetainedRuleSources?.CurrentEnvironment is not null)) return UnavailableRead();
-        if ((continuationRead || localAdoptionRead || privateClosureRead)
+        // A plain local checkpoint preserves SR6 receipts in the same record.
+        // Transfer, adoption and retained-rule reads still require their own support.
+        if ((continuationRead || localAdoptionRead || privateClosureRead && (!checkpointRead || record.RetainedRuleSources is not null))
             && record.AuxiliaryState?.Sr6CareerAttributeReceipts is not null)
             return UnavailableRead();
         if (((continuationRead && !privateClosureRead) || localAdoptionRead) && record.RetainedRuleSources is not null)
@@ -1579,7 +1582,8 @@ public sealed partial class FileWorkspaceStore :
         // draft-prefix memo for nested ordinary readers. The record-only cache
         // has no replay inputs and cannot stand in for that validation.
         if ((campaignTagged || recovery is not null || !HasReadValidation(validationKey))
-            && (!IsValidAuxiliaryState(id, contentRevision, document.AuxiliaryState, authorityRecovery)
+            && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
+                || !IsValidAuxiliaryState(id, contentRevision, document.AuxiliaryState, authorityRecovery)
                 || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                 || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
                 || !CharacterCreationCompletionTransaction.IsValidCurrentDocument(document, contentRevision, authorityRecovery)
@@ -1927,6 +1931,8 @@ public sealed partial class FileWorkspaceStore :
             return false;
         }
 
+        // Only the leased dose lifecycle writer may change its persisted state.
+        if (!WorkspaceDrugDoseLifecycle.SameState(currentState, replacementState)) return false;
         if (!CharacterCareerGearEquipmentTransaction.Same(currentState.CharacterCareerLoadoutPresets,
                 replacementState.CharacterCareerLoadoutPresets)) return false;
         if (!CharacterCareerGearEquipmentTransaction.Same(currentState.RunContactPlan,
