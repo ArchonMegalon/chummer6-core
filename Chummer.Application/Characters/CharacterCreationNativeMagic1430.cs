@@ -149,16 +149,18 @@ internal static class CharacterCreationNativeMagic1430
         if (policy.IgnoreArt.HasValue)
         {
             var benefits = Rows(graph, "metamagics", "metamagic");
-            // Echoes share the saved metamagics container but have no magical
-            // Art prerequisite. Only the complete retained Echo/source/effect
-            // proof can distinguish them here; a saved source flag is insufficient.
-            bool provenEchoes = imported is { IsCurrent: true }
-                && imported.Owners!.RetainedGrades5719 is { Resonance: true } grades
-                && benefits.Length == grades.Owners.Count
-                && benefits.All(row => grades.Owners.Any(owner =>
-                    owner.SavedXml == row.ToString(SaveOptions.DisableFormatting)));
-            if (Rows(graph, "arts", "art").Length != 0 || benefits.Length != 0 && !provenEchoes
-                || graph.Descendants().Any(node => node.Name.LocalName is "art" or "metamagicart")) throw Invalid();
+            // The retained grade compiler authenticates both Echoes and magical
+            // benefits, including every Art prerequisite and current-grade effect.
+            // Match that proof to this exact saved graph; a source flag alone is
+            // insufficient, and this policy observation never purchases an Art.
+            var grades = imported is { IsCurrent: true } ? imported.Owners!.RetainedGrades5719 : null;
+            bool provenBenefits = grades is not null && MatchesSavedRows(benefits, grades.Owners.Select(owner => owner.SavedXml));
+            var arts = Rows(graph, "arts", "art");
+            bool provenArts = grades is { Resonance: false, Arts: { } ownedArts }
+                && MatchesSavedRows(arts, ownedArts.Select(owner => owner.SavedXml));
+            if ((arts.Length != 0 && !provenArts) || (benefits.Length != 0 && !provenBenefits)
+                || graph.Descendants().Any(node => (node.Name.LocalName is "art" or "metamagicart")
+                    && !(provenArts && arts.Contains(node)))) throw Invalid();
             art = A1430.NoArtRequirementOperation;
         }
         var improved = A1430.SettingAbsent;
@@ -470,6 +472,10 @@ internal static class CharacterCreationNativeMagic1430
             CultureInfo.InvariantCulture, out int value) ? value : throw Invalid();
     private static decimal Decimal(XElement parent, string name)
         => decimal.TryParse(Scalar(parent, name), NumberStyles.Number, CultureInfo.InvariantCulture, out decimal value) ? value : throw Invalid();
+    private static bool MatchesSavedRows(IEnumerable<XElement> displayed, IEnumerable<string> authenticated)
+        => displayed.Select(row => row.ToString(SaveOptions.DisableFormatting)).Order(StringComparer.Ordinal)
+            .SequenceEqual(authenticated.Order(StringComparer.Ordinal), StringComparer.Ordinal);
+
     private static XElement[] Rows(XElement parent, string container, string row)
     {
         if (One(parent, container) is not { } node) return [];
