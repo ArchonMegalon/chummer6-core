@@ -35,15 +35,16 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
             var history = History(operations);
             var snapshot = Replay(tx, origin, history, operations.LastOrDefault(o => o.Result?.Snapshot is not null)?.Intent.OperationId ?? "", out var elemental);
             CheckReplay(tx, operations, snapshot);
-            SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history, CapabilityHistory7494(tx));
+            var capabilityHistory = CapabilityHistory7494(tx);
+            SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history, capabilityHistory);
             snapshot = snapshot with { BaseCharacterVersion = CurrentPlayVersion5712(tx, current) };
             return Dashboard(origin, snapshot, CurrentPlayBinding5712(tx, origin.Authority)) with {
                 ElementalEffects = elemental.Effects.Count == 0 ? null : elemental,
                 InitiativeUpgrade = SessionPlayInitiativeUpgrade5110.Offer(origin,
-                    SessionPlayMagicUpgrade5311.CurrentCapabilities(origin, current, history, CapabilityHistory7494(tx)), snapshot),
-                MagicUpgrade = SessionPlayMagicUpgrade5311.Offer(origin, current, snapshot, CapabilityHistory7494(tx)),
-                AmmunitionUpgrade11207 = SessionPlayAmmunitionUpgrade11207.Offer(origin, current, snapshot, CapabilityHistory7494(tx)),
-                IndirectUpgrade = SessionPlayIndirectUpgrade5338.Offer(origin, current, snapshot, CapabilityHistory7494(tx)) };
+                    SessionPlayMagicUpgrade5311.CurrentCapabilities(origin, current, history, capabilityHistory), snapshot),
+                MagicUpgrade = SessionPlayMagicUpgrade5311.Offer(origin, current, snapshot, capabilityHistory),
+                AmmunitionUpgrade11207 = SessionPlayAmmunitionUpgrade11207.Offer(origin, current, snapshot, capabilityHistory),
+                IndirectUpgrade = SessionPlayIndirectUpgrade5338.Offer(origin, current, snapshot, capabilityHistory) };
         }));
 
     public SessionApiResult<SessionOverlaySnapshot> ApplyCharacterPatches(OwnerScope owner, string characterId, SessionPatchRequest? request)
