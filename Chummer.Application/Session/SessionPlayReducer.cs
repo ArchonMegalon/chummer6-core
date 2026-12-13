@@ -363,6 +363,8 @@ public static class SessionPlayReducer
             derived.SpiritFocusTests, adjustment, mechanicalProjection?.DicePoolPenalty ?? 0) };
         derived = derived with { MeleeWeaponTests = SessionPlayMelee.Project(
             derived.MeleeWeaponTests, adjustment, mechanicalProjection?.DicePoolPenalty ?? 0) };
+        derived = derived with { RangedWeaponTests = SessionPlayRanged.Project(
+            derived.RangedWeaponTests, adjustment, mechanicalProjection?.DicePoolPenalty ?? 0) };
         int? score = initiative is null ? null : Math.Max(0, checked(initiative.Value + EffectiveInitiative() - initiativeReference));
         // Event cursors retain their original wire identity; condition revision and the
         // canonical review bind healing. Existing typed events validate Cursor(prefix).

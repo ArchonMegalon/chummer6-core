@@ -22,6 +22,11 @@ public interface ICharacterSheetOwnerSourceContext
     // ambiguous or unsupported custom category mechanics fail closed.
     bool TryResolveSheetSpellCategory(string category, out CharacterSheetOwnerSource? source)
     { source = null; return false; }
+
+    // Effective range row plus global modifiers from the same captured catalog.
+    // Unsupported selected amendments must fail closed, never use bundled defaults.
+    bool TryResolveSheetWeaponRange(string name, out CharacterSheetOwnerSource? source)
+    { source = null; return false; }
     bool TryResolveSheetWareGrade(string kind, string name, out CharacterSheetOwnerSource? source);
 }
 

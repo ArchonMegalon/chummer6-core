@@ -14,7 +14,8 @@ public sealed record CharacterSr5TableDiceProjection(
     /// The weapon ID is an explicit owned-instance selection, never a name match.
     /// The sheet already includes wounds, sustaining and admitted rule amendments.</summary>
     public static CharacterSr5TableDiceProjection Project(string rulesetId,
-        CharacterSheetDerivedSection sheet, Guid? selectedWeaponId = null)
+        CharacterSheetDerivedSection sheet, Guid? selectedWeaponId = null,
+        CharacterSr5RangedAttackChoice? rangedChoice = null)
     {
         ArgumentNullException.ThrowIfNull(sheet);
         string? blocked = rulesetId != "sr5"
@@ -41,9 +42,12 @@ public sealed record CharacterSr5TableDiceProjection(
         else
         {
             var weapons = sheet.MeleeWeaponTests?.Where(weapon => weapon.WeaponId == selectedWeaponId).ToArray() ?? [];
-            if (weapons.Length != 1)
+            var ranged = sheet.RangedWeaponTests?.Where(weapon => weapon.WeaponId == selectedWeaponId).ToArray() ?? [];
+            if (weapons.Length == 0 && ranged.Length == 1)
+                attack = RangedPool(sheet, ranged[0], rangedChoice);
+            else if (weapons.Length != 1 || ranged.Length != 0)
                 attack = Unavailable("Weapon attack",
-                    "The selected weapon has no supported current equipped melee test. Ranged or contextual attacks require a separate Core action evaluator.");
+                    "The selected owned weapon has no unique supported current equipped attack test.");
             else
             {
                 var weapon = weapons[0];
@@ -53,6 +57,52 @@ public sealed record CharacterSr5TableDiceProjection(
             }
         }
         return new(sheet, perception, attack);
+    }
+
+    private static CharacterSr5TableDicePool RangedPool(CharacterSheetDerivedSection sheet,
+        CharacterRangedWeaponTest weapon, CharacterSr5RangedAttackChoice? choice)
+    {
+        var skills = sheet.Skills.Where(s => s.Guid == weapon.SkillId).ToArray();
+        var skill = skills.Length == 1 ? skills[0] : null;
+        CharacterSr5TableDicePool Result(int? pool, string? reason,
+            CharacterRangedWeaponRangeBand? band = null, CharacterSheetSpecializationValue? specialization = null)
+            => Pool(weapon.WeaponName, pool, reason) with { RangedWeapon = weapon,
+                RangedChoice = choice, Skill = skill, RangeBand = band, Specialization = specialization };
+        if (weapon.UnavailableReason is not null) return Result(null, weapon.UnavailableReason);
+        if (weapon.UnpenalizedDicePool is null || weapon.Range is null
+            || !Guid.TryParse(weapon.SkillSourceId, out var skillSourceId) || skillSourceId == Guid.Empty
+            || !CharacterCreationFinalizationDigest.IsCanonical(weapon.SkillSourceDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(weapon.LoadoutAuthorityDigest)
+            || skill is null || skill.Name != weapon.Skill || skill.Attribute != weapon.Attribute
+            || skill.EffectiveRating is not > 0 || skill.DicePool is null || skill.UnavailableReason is not null)
+            return Result(null, "The selected weapon lacks current governed skill and source evidence.");
+        if (choice is null || choice.Specialization is null)
+            return Result(null, "Choose fire mode, range, specialization (or none), and ordinary-shot conditions.");
+        if (choice.FireMode is not ("SS" or "SA") || !weapon.FireModes.Contains(choice.FireMode, StringComparer.Ordinal)
+            || !choice.NoPriorRecoil || !choice.NoAmmunitionTestModifiers || !choice.NoOtherSituationalModifiers)
+            return Result(null, "Only one source-supported SS/SA shot without prior recoil, ammunition test modifiers or other situational modifiers is supported.");
+        var bands = weapon.Range.Bands.Where(b => b.Name == choice.RangeBand).ToArray();
+        if (bands.Length != 1 || bands[0].Modifier > 0)
+            return Result(null, "Choose a supported source-resolved range band; out-of-range attacks are unavailable.");
+        CharacterSheetSpecializationValue? spec = null;
+        if (choice.Specialization.Length > 0)
+        {
+            var specs = skill.Specializations.Where(s => s.Name == choice.Specialization).ToArray();
+            if (specs.Length != 1 || specs[0].Bonus < 0
+                || !weapon.Specializations.Contains(choice.Specialization, StringComparer.Ordinal))
+                return Result(null, "The chosen specialization is not uniquely learned and supported by this weapon's current source.");
+            spec = specs[0];
+        }
+        try
+        {
+            // Apply all terms to the retained signed basis, then clamp once. Neither
+            // the already-penalized skill pool nor a clamped specialization pool is a basis.
+            int current = checked(weapon.UnpenalizedDicePool.Value + weapon.WoundModifier + weapon.SustainingModifier);
+            if (Math.Max(0, current) != skill.DicePool)
+                return Result(null, "The weapon and skill do not share the same current condition and sustaining projection.");
+            return Result(Math.Max(0, checked(current + (spec?.Bonus ?? 0) + bands[0].Modifier)), null, bands[0], spec);
+        }
+        catch (OverflowException) { return Result(null, "The current attack modifiers exceed the supported numerical range."); }
     }
 
     private static CharacterSr5TableDicePool Pool(string label, int? dicePool, string? reason)
@@ -71,4 +121,8 @@ public sealed record CharacterSr5TableDicePool(string Label, int? DicePool, stri
     public bool CanRoll => UnavailableReason is null && DicePool is > 0;
     public CharacterSheetSkillValue? Skill { get; init; }
     public CharacterMeleeWeaponTest? Weapon { get; init; }
+    public CharacterRangedWeaponTest? RangedWeapon { get; init; }
+    public CharacterSr5RangedAttackChoice? RangedChoice { get; init; }
+    public CharacterRangedWeaponRangeBand? RangeBand { get; init; }
+    public CharacterSheetSpecializationValue? Specialization { get; init; }
 }

@@ -71,6 +71,7 @@ internal sealed class SessionPlayCapabilityHistory7494(
             Derived = checkpoint.Revision > latestAmmunitionRevision
                 ? prior.Derived with { Skills = checkpoint.Authority.Derived.Skills,
                     MeleeWeaponTests = prior.Derived.MeleeWeaponTests is null ? null : checkpoint.Authority.Derived.MeleeWeaponTests,
+                    RangedWeaponTests = prior.Derived.RangedWeaponTests is null ? null : checkpoint.Authority.Derived.RangedWeaponTests,
                     SpiritFocusTests = SessionPlaySpiritFocus11098.Adopt(prior.Derived, checkpoint.Authority.Derived) } : prior.Derived
         };
 }
