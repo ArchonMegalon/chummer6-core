@@ -158,6 +158,17 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
         long nextContentRevision,
         WorkspaceDocument currentDocument,
         WorkspaceDocument replacementDocument)
+        => IsValidTransition(workspaceId, previousContentRevision, previousSavedRevision,
+            nextContentRevision, currentDocument, replacementDocument, skillsState: null);
+
+    internal static bool IsValidTransition(
+        CharacterWorkspaceId workspaceId,
+        long previousContentRevision,
+        long previousSavedRevision,
+        long nextContentRevision,
+        WorkspaceDocument currentDocument,
+        WorkspaceDocument replacementDocument,
+        CharacterCreationSkillsState? skillsState)
     {
         IReadOnlyList<CharacterCreationFinalizationReceiptLedgerEntry>? currentLedger =
             currentDocument.AuxiliaryState.CharacterCreationFinalizationReceipts;
@@ -168,6 +179,12 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
             || replacementLedger is not { Count: 1 }
             || nextContentRevision != previousContentRevision + 1
             || !IsValidLedger(workspaceId, nextContentRevision, replacementLedger))
+            return false;
+
+        // A new sparse paid-group finalization needs the live review supplied by
+        // the typed transaction. Historical archive reads do not enter this gate.
+        if (skillsState is null && CharacterCreationSkillsService.NeedsGroupProjection(
+                currentDocument.AuxiliaryState.CharacterCreationSkillsDraft))
             return false;
 
         var startingCash = replacementDocument.AuxiliaryState.CharacterCreationFinalizationArchive?.StartingCash;
@@ -196,7 +213,7 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
                 out decimal karmaRemaining,
                 out decimal startingNuyen,
                 out decimal nuyenRemaining,
-                out _, receipt.CarryoverPolicy, startingCash)
+                out _, receipt.CarryoverPolicy, startingCash, skillsState)
             || !string.Equals(expectedXml, replacementDocument.Content, StringComparison.Ordinal))
             return false;
 

@@ -17,6 +17,8 @@ namespace Chummer.Application.Characters;
 /// </summary>
 public static class CharacterCreationFinalizationProjector
 {
+    // Historical receipt replay has only the original sparse draft. Live ordinary
+    // finalization supplies its validated skill state through the overload below.
     public static bool TryProject(
         WorkspaceStoredDocument workspace,
         out string characterXml,
@@ -28,15 +30,31 @@ public static class CharacterCreationFinalizationProjector
         out string[] blockers,
         CharacterCreationKarmaCarryoverPolicy? carryoverPolicy,
         CharacterCreationFinalizationStartingCash? startingCash = null)
+        => TryProject(workspace, out characterXml, out deltas, out sourceAnchorIds,
+            out karmaRemaining, out startingNuyen, out nuyenRemaining, out blockers,
+            carryoverPolicy, startingCash, skillsState: null);
+
+    internal static bool TryProject(
+        WorkspaceStoredDocument workspace,
+        out string characterXml,
+        out CharacterCreationFinalizationDelta[] deltas,
+        out string[] sourceAnchorIds,
+        out decimal karmaRemaining,
+        out decimal startingNuyen,
+        out decimal nuyenRemaining,
+        out string[] blockers,
+        CharacterCreationKarmaCarryoverPolicy? carryoverPolicy,
+        CharacterCreationFinalizationStartingCash? startingCash,
+        CharacterCreationSkillsState? skillsState)
         => TryProjectCore(workspace, out characterXml, out deltas, out sourceAnchorIds,
             out karmaRemaining, out startingNuyen, out nuyenRemaining, out blockers,
-            carryoverPolicy, startingCash, contactsInputOnly: false);
+            carryoverPolicy, startingCash, contactsInputOnly: false, skillsState: skillsState);
 
     /// <summary>Read-only draft projection; does not choose starting cash or finalize the runner.</summary>
     internal static bool TryProjectContactInputs(WorkspaceStoredDocument workspace,
         CharacterCreationKarmaCarryoverPolicy carryoverPolicy, out string characterXml, out string[] blockers)
         => TryProjectCore(workspace, out characterXml, out _, out _, out _, out _, out _, out blockers,
-            carryoverPolicy, null, contactsInputOnly: true);
+            carryoverPolicy, null, contactsInputOnly: true, skillsState: null);
 
     private static bool TryProjectCore(
         WorkspaceStoredDocument workspace,
@@ -49,7 +67,8 @@ public static class CharacterCreationFinalizationProjector
         out string[] blockers,
         CharacterCreationKarmaCarryoverPolicy? carryoverPolicy,
         CharacterCreationFinalizationStartingCash? startingCash,
-        bool contactsInputOnly)
+        bool contactsInputOnly,
+        CharacterCreationSkillsState? skillsState)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         characterXml = string.Empty;
@@ -223,7 +242,16 @@ public static class CharacterCreationFinalizationProjector
             }
             CharacterCreationHeritageGraph832.ApplyMovement(root, heritage);
             ReplaceDirect(root, BuildAttributes(attributes!, projected, ref order));
-            ReplaceDirect(root, BuildSkills(skills!, projected, ref order));
+            IReadOnlyList<CharacterCreationSkillProjection> finalSkills = skills!.Skills;
+            if (!contactsInputOnly && skillsState is not null
+                && !CharacterCreationSkillsService.TryProjectFinalizationSkills(
+                    workspace, skillsState, out finalSkills))
+            {
+                blockers = [CharacterCreationFinalizationBlockers.DraftAuthorityInvalid];
+                return false;
+            }
+            ReplaceDirect(root, BuildSkills(finalSkills, skills.SkillGroups, skills.ActivePointTotal,
+                skills.SkillGroupPointTotal, skills.DraftDigest, projected, ref order));
             SetDirect(root, "magenabled", "False");
             SetDirect(root, "resenabled", "False");
             SetDirect(root, "depenabled", "False");

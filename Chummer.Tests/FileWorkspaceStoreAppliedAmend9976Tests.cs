@@ -20,6 +20,40 @@ namespace Chummer.Tests;
 [TestClass]
 public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
 {
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Priority_funded_group_finalization_rejects_generic_sparse_write_and_reopens_native_archive(bool includeExplicitMember)
+    {
+        using var f = new SavedRunner(false, createImport: sources =>
+            CreatePriorityImport10101(sources, fundAthletics: true,
+                includeExplicitMember: includeExplicitMember, verifyFinalizationBoundary: true));
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Priority_funded_group_members_survive_import_and_retained_source_reopen(bool includeExplicitMember)
+    {
+        string? imported = null;
+        using var f = new SavedRunner(false, createImport: sources =>
+            imported = CreatePriorityImport10101(sources, fundAthletics: true, includeExplicitMember: includeExplicitMember));
+        // SavedRunner imports only the finalized XML, then reviews and confirms
+        // local capture through the production retained-source admission path.
+        var admitted = f.ReadCurrent();
+        Assert.AreEqual(imported, admitted.Document.Content);
+        Assert.IsNull(admitted.Document.AuxiliaryState.CharacterCreationSkillsDraft);
+        Assert.IsNull(admitted.Document.AuxiliaryState.CharacterCreationFinalizationArchive);
+        var closure = f.Export();
+        string auxiliary = JsonSerializer.Serialize(admitted.Document.AuxiliaryState);
+        Directory.Move(f.Sources, f.Sources + "-offline");
+        f.Reopen();
+        var reopened = f.ReadCurrent();
+        Assert.AreEqual(imported, reopened.Document.Content);
+        Assert.AreEqual(auxiliary, JsonSerializer.Serialize(reopened.Document.AuxiliaryState));
+        CollectionAssert.AreEqual(closure.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+    }
+
     [TestMethod]
     public void Portable_export_cancellation_reaches_retained_rule_admission()
     {
@@ -529,6 +563,10 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
     // Import the whole finalized .chum5 payload, never relabel Soma's allocations
     // or transplant native creation receipts to a different workspace id.
     internal static string CreatePriorityImport10101(string sources)
+        => CreatePriorityImport10101(sources, fundAthletics: false, includeExplicitMember: false);
+
+    private static string CreatePriorityImport10101(string sources, bool fundAthletics, bool includeExplicitMember,
+        bool verifyFinalizationBoundary = false)
     {
         string directory = Path.Combine(Path.GetTempPath(), "chummer-priority-import10101-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -592,9 +630,35 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             var skillState = skills.Load(new(id)).Value!;
             var native = skillState.Authority.KnowledgeSkills.First(x => x.CanBeNativeLanguage);
             CharacterCreationSkillAllocation[] allocations = [new(native.SourceSkillId, CharacterCreationSkillKinds.Knowledge, null, null, true)];
-            var skillPreview = skills.Preview(new(skillState.Binding, allocations, [])).Value!;
+            var athletics = fundAthletics ? skillState.Authority.SkillGroups.Single(group => group.Name == "Athletics") : null;
+            // This human can run and swim but cannot fly. Exercise all three
+            // applicable Athletics members without granting the fourth.
+            string[] memberIds = athletics is null ? [] : new[] { "Gymnastics", "Running", "Swimming" }
+                .Select(name => skillState.Authority.ActiveSkills.Single(skill => skill.Name == name).SourceSkillId)
+                .ToArray();
+            string? flightId = athletics is null ? null : skillState.Authority.ActiveSkills
+                .Single(skill => skill.Name == "Flight").SourceSkillId;
+            if (athletics is not null)
+                CollectionAssert.AreEquivalent(memberIds.Append(flightId!).ToArray(), athletics.MemberSkillSourceIds.ToArray());
+            CharacterCreationSkillGroupAllocation[] groups = athletics is null ? [] : [new(athletics.GroupId, 1)];
+            var personal = includeExplicitMember ? skillState.Authority.ActiveSkills.Single(skill => skill.Name == "Pistols") : null;
+            if (includeExplicitMember)
+                allocations = [.. allocations,
+                    new(memberIds[0], CharacterCreationSkillKinds.Active, 1, null, false),
+                    new(personal!.SourceSkillId, CharacterCreationSkillKinds.Active, 2, null, false)];
+            var skillPreview = skills.Preview(new(skillState.Binding, allocations, groups)).Value!;
             Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, skills.Confirm(new(skillPreview.Binding,
-                allocations, [], skillPreview.PreviewDigest, "skills-import10101", true)).Outcome);
+                allocations, groups, skillPreview.PreviewDigest, "skills-import10101", true)).Outcome);
+            var savedSkills = store.Get(id).Value!.Document.AuxiliaryState.CharacterCreationSkillsDraft!;
+            if (fundAthletics)
+            {
+                Assert.AreEqual(includeExplicitMember ? 2 : 0, savedSkills.ActivePointUsed);
+                Assert.AreEqual(1, savedSkills.SkillGroupPointUsed);
+                Assert.AreEqual(0, savedSkills.KnowledgePointUsed);
+                Assert.AreEqual(allocations.Length, savedSkills.Skills.Count, "The saved draft must remain sparse.");
+                Assert.AreEqual(allocations.Length, savedSkills.Allocations.Count);
+            }
+            string savedSkillsJson = JsonSerializer.Serialize(savedSkills);
             var qualities = new CharacterCreationQualitiesService(store, resolver, prerequisites, attributes);
             var qualityPreview = qualities.Preview(new(qualities.Load(new(id)).Value!.Binding, [])).Value!;
             Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, qualities.Confirm(new(qualityPreview.Binding,
@@ -624,9 +688,41 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             var review = reviewed.Value!;
             Assert.IsTrue(review.CanConfirm, string.Join(",", review.Blockers));
             Assert.IsNotNull(review.Plan);
-            var applied = finalizer.Confirm(new(state.Binding, review.PreviewDigest,
-                review.Plan!.PlanDigest, "priority-import10101", true) { StartingCash = review.Plan.StartingCash });
+            if (fundAthletics)
+            {
+                Assert.IsFalse(review.Plan!.OrderedDeltas.Any(row =>
+                    row.DeltaId == $"skill:{CharacterCreationSkillKinds.Active}:{flightId}"));
+                foreach (string sourceId in memberIds)
+                {
+                    var member = skillState.Authority.ActiveSkills.Single(skill => skill.SourceSkillId == sourceId);
+                    var delta = review.Plan!.OrderedDeltas.Single(row => row.DeltaId == $"skill:{CharacterCreationSkillKinds.Active}:{sourceId}");
+                    Assert.AreEqual(sourceId, delta.TargetId);
+                    Assert.AreEqual(member.Name, delta.TargetName);
+                }
+                var repeated = finalizer.Review(new(state.Binding) { StartingCash = review.Plan!.StartingCash });
+                Assert.AreEqual(review.Plan.PlanDigest, repeated.Value?.Plan?.PlanDigest,
+                    "Expanded member identities and audit deltas must be deterministic.");
+                Assert.AreEqual(savedSkillsJson, JsonSerializer.Serialize(
+                    store.Get(id).Value!.Document.AuxiliaryState.CharacterCreationSkillsDraft));
+            }
+            var beforeFinalization = store.Get(id).Value!;
+            var finalSkillsState = fundAthletics ? skills.Load(new(id)).Value : null;
+            var command = new CharacterCreationFinalizationConfirmRequest(state.Binding, review.PreviewDigest,
+                review.Plan!.PlanDigest, "priority-import10101", true) { StartingCash = review.Plan.StartingCash };
+            if (verifyFinalizationBoundary)
+                AssertSparseGroupGenericFinalizationRejected(directory, store, beforeFinalization, finalizer, command);
+            var applied = finalizer.Confirm(command);
             Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied, applied.Outcome, string.Join(",", applied.Blockers));
+            if (fundAthletics)
+            {
+                var finalized = store.Get(id).Value!;
+                Assert.AreEqual(savedSkillsJson, JsonSerializer.Serialize(finalized.Document.AuxiliaryState
+                    .CharacterCreationFinalizationArchive!.State.CharacterCreationSkillsDraft));
+                Assert.IsTrue(CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidTransition(id,
+                    beforeFinalization.ContentRevision, beforeFinalization.SavedRevision, finalized.ContentRevision,
+                    beforeFinalization.Document, finalized.Document, finalSkillsState),
+                    "Receipt replay must verify the expanded output against the validated skill authority.");
+            }
             string xml = store.Get(id).Value!.Document.Content;
             character = XElement.Parse(xml);
             Assert.AreEqual("True", character.Element("created")!.Value);
@@ -634,9 +730,213 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             Assert.AreEqual(CharacterCreationBootstrapProfiles.PrioritySettingsProfileId, character.Element("settings")!.Value);
             CollectionAssert.AreEqual(new[] { "Seed9967", "First", "Second" },
                 character.Element("customdatadirectorynames")!.Elements("directoryname").Select(x => x.Value).ToArray());
+            if (athletics is not null)
+            {
+                var newSkills = character.Element("newskills")!;
+                var active = newSkills.Element("skills")!.Elements("skill").ToArray();
+                Assert.AreEqual(memberIds.Length + (includeExplicitMember ? 1 : 0), active.Length);
+                Assert.IsFalse(active.Any(row => Guid.Parse(row.Element("suid")!.Value) == Guid.Parse(flightId!)));
+                Assert.AreEqual(active.Length, active.Select(row => row.Element("suid")!.Value).Distinct().Count());
+                Assert.AreEqual(active.Length, active.Select(row => row.Element("guid")!.Value).Distinct().Count());
+                foreach (string sourceId in memberIds)
+                {
+                    var member = active.Single(row => Guid.Parse(row.Element("suid")!.Value) == Guid.Parse(sourceId));
+                    Assert.AreNotEqual(Guid.Empty, Guid.Parse(member.Element("guid")!.Value));
+                    Assert.AreEqual("0", member.Element("base")!.Value, "The group supplies this rank exactly once.");
+                    Assert.AreEqual("0", member.Element("karma")!.Value);
+                }
+                if (personal is not null)
+                    Assert.AreEqual("2", active.Single(row => Guid.Parse(row.Element("suid")!.Value)
+                        == Guid.Parse(personal.SourceSkillId)).Element("base")!.Value);
+                var group = newSkills.Element("groups")!.Elements("group").Single();
+                Assert.AreEqual("Athletics", group.Element("name")!.Value);
+                Assert.AreEqual("1", group.Element("base")!.Value);
+                Assert.AreEqual("0", group.Element("karma")!.Value);
+                Assert.AreEqual("True", newSkills.Element("knoskills")!.Elements("skill").Single()
+                    .Element("isnativelanguage")!.Value);
+            }
+            if (verifyFinalizationBoundary)
+                AssertNativeGroupFinalizationReopen(directory, sources, store.Get(id).Value!, command, resolver, queries);
             return xml;
         }
         finally { Directory.Delete(directory, true); }
+    }
+
+    private static void AssertSparseGroupGenericFinalizationRejected(string directory, FileWorkspaceStore store,
+        WorkspaceStoredDocument before, CharacterCreationFinalizationService finalizer,
+        CharacterCreationFinalizationConfirmRequest command)
+    {
+        Assert.IsTrue(CharacterCreationSkillsService.NeedsGroupProjection(
+            before.Document.AuxiliaryState.CharacterCreationSkillsDraft));
+        var prepared = finalizer.PrepareCommit(command, out var expanded);
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Available, prepared.Outcome,
+            string.Join(",", prepared.Blockers));
+        Assert.IsNotNull(expanded);
+        var archive = expanded!.AuxiliaryState.CharacterCreationFinalizationArchive!;
+        var receipt = prepared.Value!;
+        // Reconstruct the historical sparse projection using the actual saved
+        // choices and cash. No missing member authority is invented for history.
+        Assert.IsTrue(CharacterCreationFinalizationProjector.TryProject(before, out string sparseXml,
+            out var deltas, out var anchors, out decimal karma, out decimal startingNuyen,
+            out decimal remainingNuyen, out var blockers, receipt.CarryoverPolicy, archive.StartingCash),
+            string.Join(",", blockers));
+        Assert.AreNotEqual(expanded.Content, sparseXml);
+        var plan = new CharacterCreationFinalizationPlan(CharacterCreationFinalizationSchemas.PlanV1,
+            command.Binding, deltas, karma, startingNuyen, remainingNuyen, anchors,
+            CharacterCreationFinalizationProjector.ComputeRawCharacterXmlDigest(sparseXml), string.Empty)
+        {
+            CarryoverPolicy = receipt.CarryoverPolicy,
+            StartingCash = receipt.StartingCash,
+            StartingCashAuthorityDigest = receipt.StartingCashAuthorityDigest
+        };
+        plan = plan with { PlanDigest = CharacterCreationFinalizationDigest.Compute(plan) };
+        var review = new CharacterCreationFinalizationReview(CharacterCreationFinalizationSchemas.ReviewV1,
+            command.Binding, plan, deltas, [], anchors, RequiresExplicitConfirmation: true,
+            CanConfirm: true, PreviewDigest: string.Empty);
+        review = review with { PreviewDigest = CharacterCreationFinalizationDigest.Compute(review) };
+        var historicalCommand = command with
+        {
+            PlanDigest = plan.PlanDigest,
+            PreviewDigest = review.PreviewDigest,
+            IdempotencyKey = "historical-sparse-group"
+        };
+        string idempotencyDigest = CharacterCreationFinalizationDigest.ComputeIdempotencyKeyDigest(historicalCommand.IdempotencyKey);
+        string commandDigest = CharacterCreationFinalizationService.ComputeCommandDigest(historicalCommand);
+        receipt = receipt with
+        {
+            ReceiptId = CharacterCreationFinalizationDigest.Compute(new
+            {
+                Schema = CharacterCreationFinalizationSchemas.ReceiptV1,
+                before.Id,
+                idempotencyDigest,
+                commandDigest
+            }),
+            IdempotencyKeyDigest = idempotencyDigest,
+            CommandDigest = commandDigest,
+            PlanDigest = plan.PlanDigest,
+            PreviewDigest = review.PreviewDigest,
+            RawCharacterXmlDigest = plan.ExpectedResultRawCharacterXmlDigest,
+            ReceiptDigest = string.Empty
+        };
+        receipt = receipt with { ReceiptDigest = CharacterCreationFinalizationDigest.ComputeReceiptDigest(receipt) };
+        var sparse = expanded with { State = expanded.State with
+        {
+            Payload = sparseXml,
+            AuxiliaryState = CharacterCreationFinalizationReceiptLedgerIntegrity.ConsumeDrafts(
+                before.Document.AuxiliaryState, [new(idempotencyDigest, commandDigest, receipt)], archive.StartingCash)
+        } };
+        Assert.IsTrue(WorkspaceAuxiliaryStateIntegrity.IsValidShape(before.Id,
+            receipt.ContentRevision, sparse.AuxiliaryState));
+        Assert.IsTrue(CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidArchive(before.Id,
+            receipt.ContentRevision, sparse.AuxiliaryState.CharacterCreationFinalizationArchive!,
+            sparse.AuxiliaryState.CharacterCreationFinalizationReceipts));
+        var historical = new WorkspaceStoredDocument(before.Id, sparse, receipt.ContentRevision,
+            receipt.SavedRevision, DateTimeOffset.UnixEpoch);
+        Assert.IsTrue(CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(historical,
+            out var history, out long historyRevision));
+        Assert.AreEqual(before.ContentRevision, historyRevision);
+        Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState), JsonSerializer.Serialize(history));
+
+        Assert.IsFalse(CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidTransition(before.Id,
+            before.ContentRevision, before.SavedRevision, receipt.ContentRevision, before.Document, sparse),
+            "Historical sparse projection cannot authorize a newly submitted paid-group finalization.");
+        string path = Directory.GetFiles(directory, before.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] bytes = File.ReadAllBytes(path);
+        DateTime writeTime = File.GetLastWriteTimeUtc(path);
+        var rejected = ((IWorkspaceAuxiliaryStateAtomicCommitCapability)store)
+            .ReplaceWorkspaceDocumentAndAuxiliaryStateAndCheckpoint(before.Id, before.ContentRevision,
+                before.Document.AuxiliaryStateDigest, sparse);
+        Assert.IsFalse(rejected.Success, "The generic store must require live paid-group authority.");
+        var unchanged = store.Get(before.Id).Value!;
+        Assert.AreEqual(before.ContentRevision, unchanged.ContentRevision);
+        Assert.AreEqual(before.SavedRevision, unchanged.SavedRevision);
+        Assert.AreEqual(before.Document.Content, unchanged.Document.Content);
+        Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState),
+            JsonSerializer.Serialize(unchanged.Document.AuxiliaryState));
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+        Assert.AreEqual(writeTime, File.GetLastWriteTimeUtc(path));
+    }
+
+    private static void AssertNativeGroupFinalizationReopen(string directory, string sources,
+        WorkspaceStoredDocument finalized, CharacterCreationFinalizationConfirmRequest command,
+        ICharacterSourceDataResolver resolver, XmlCharacterFileQueries queries)
+    {
+        string path = Directory.GetFiles(directory, finalized.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] bytes = File.ReadAllBytes(path);
+        DateTime writeTime = File.GetLastWriteTimeUtc(path);
+        var freshStore = new FileWorkspaceStore(directory);
+        var read = freshStore.Get(finalized.Id);
+        Assert.IsTrue(read.Success, read.Error);
+        AssertFinalizedGroupUnchanged(finalized, read.Value!);
+        var replay = freshStore.CommitFinalization(OwnerScope.LocalSingleUser, command, resolver, queries);
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Replayed, replay.Outcome,
+            string.Join(",", replay.Blockers));
+        Assert.AreEqual(JsonSerializer.Serialize(finalized.Document.AuxiliaryState.CharacterCreationFinalizationReceipts![0].Receipt),
+            JsonSerializer.Serialize(replay.Value));
+        CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+        Assert.AreEqual(writeTime, File.GetLastWriteTimeUtc(path));
+
+        var owners = new Owners9976();
+        string trust = Path.Combine(directory, ".workspace-origin-custody");
+        var retainedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(directory, queries,
+            new FileWorkspaceStore.OriginTrustDomain(trust));
+        var bridge = new WorkspaceRoamingRuleEnvironmentBridge(retainedStore, owners, resolver, queries);
+        using (var exported = bridge.Export(owners.Capture(), finalized.Id))
+        using (var review = bridge.ReviewLocalCapture(owners.Capture(), exported))
+        {
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome,
+                string.Join(",", review.Result.Blockers ?? []));
+            var captured = bridge.ConfirmLocalCapture(review);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, captured.Outcome,
+                string.Join(",", captured.Blockers ?? []));
+        }
+        var closure = retainedStore.ExportCurrentRuleEnvironmentClosure(owners, owners.Capture(), finalized.Id,
+            WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, resolver, Chummer5aLegacyImportCompatibility.ProfileV2);
+        bytes = File.ReadAllBytes(path);
+        writeTime = File.GetLastWriteTimeUtc(path);
+        string offline = sources + "-native-finalization-offline";
+        Directory.Move(sources, offline);
+        try
+        {
+            var reopenedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(directory,
+                new XmlCharacterFileQueries(new CharacterFileService()), new FileWorkspaceStore.OriginTrustDomain(trust));
+            var reopened = reopenedStore.WithCurrentRuleEnvironment(owners, owners.Capture(), finalized.Id, (saved, _) =>
+            {
+                // Capture establishes a new local history boundary. The original
+                // receipt is preserved as history, but cannot authorize local replay.
+                var archived = saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt;
+                Assert.AreEqual(JsonSerializer.Serialize(replay.Value), JsonSerializer.Serialize(archived));
+                Assert.IsNotNull(saved.LocalHistory);
+                Assert.IsTrue(saved.LocalHistory!.IsImportedRevision(archived.ContentRevision));
+                Assert.IsFalse(saved.CanReplayReceipt(archived.ContentRevision));
+                var retainedReplay = CharacterCreationFinalizationTransaction.Lookup(saved, command);
+                Assert.IsNotNull(retainedReplay);
+                Assert.AreEqual(CharacterCreationFinalizationOutcomes.Unavailable, retainedReplay!.Outcome,
+                    string.Join(",", retainedReplay.Blockers));
+                Assert.IsNull(retainedReplay.Value);
+                Assert.AreEqual(CharacterCreationFinalizationBlockers.IdempotencyConflict,
+                    retainedReplay.Blockers.Single());
+                return saved;
+            });
+            AssertFinalizedGroupUnchanged(finalized, reopened);
+            var exported = reopenedStore.ExportCurrentRuleEnvironmentClosure(owners, owners.Capture(), finalized.Id,
+                WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, resolver, Chummer5aLegacyImportCompatibility.ProfileV2);
+            CollectionAssert.AreEqual(closure.ExportPrivateBytes(), exported.ExportPrivateBytes());
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+            Assert.AreEqual(writeTime, File.GetLastWriteTimeUtc(path));
+        }
+        finally { Directory.Move(offline, sources); }
+    }
+
+    private static void AssertFinalizedGroupUnchanged(WorkspaceStoredDocument expected, WorkspaceStoredDocument actual)
+    {
+        Assert.AreEqual(expected.ContentRevision, actual.ContentRevision);
+        Assert.AreEqual(expected.SavedRevision, actual.SavedRevision);
+        Assert.AreEqual(expected.Document.Content, actual.Document.Content);
+        Assert.IsNotNull(actual.Document.AuxiliaryState.CharacterCreationFinalizationArchive);
+        Assert.IsNotNull(actual.Document.AuxiliaryState.CharacterCreationFinalizationReceipts);
+        Assert.AreEqual(JsonSerializer.Serialize(expected.Document.AuxiliaryState),
+            JsonSerializer.Serialize(actual.Document.AuxiliaryState));
     }
 
     [TestMethod]

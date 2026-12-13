@@ -56,6 +56,8 @@ public static class CharacterCreationFinalizationTransaction
         if (!IsConfirmed(request) || request.Binding.WorkspaceId != saved.Id
             || saved.Document.AuxiliaryState.CharacterCreationLoadoutDraft is null
                 && saved.Document.AuxiliaryState.CharacterCreationAugmentationDraft is null
+                && !CharacterCreationSkillsService.NeedsGroupProjection(
+                    saved.Document.AuxiliaryState.CharacterCreationSkillsDraft)
             || Lookup(saved, request) is not null) return false;
         try
         {
@@ -74,12 +76,14 @@ public static class CharacterCreationFinalizationTransaction
                 new CharacterCreationQualitiesService(view, live, prerequisites, attributes),
                 new CharacterCreationMagicResonanceService(view, live),
                 new CharacterCreationResourcesService(view, live), new CharacterCreationGearService(view, live), live);
-            var prepared = service.PrepareCommit(request, out var candidate);
+            // The review belongs to this observation and is recomputed at the post-flush fence.
+            var prepared = service.PrepareCommit(request, out var candidate, out var reviewedSkills);
             if (prepared.Outcome != CharacterCreationFinalizationOutcomes.Available || candidate is null
                 || prepared.Value is not { } result
                 || !WorkspaceAuxiliaryStateIntegrity.IsValidShape(saved.Id, result.ContentRevision, candidate.AuxiliaryState)
                 || !CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidTransition(saved.Id,
-                    saved.ContentRevision, saved.SavedRevision, result.ContentRevision, saved.Document, candidate)) return false;
+                    saved.ContentRevision, saved.SavedRevision, result.ContentRevision, saved.Document, candidate,
+                    reviewedSkills)) return false;
             replacement = candidate; receipt = result;
             return true;
         }

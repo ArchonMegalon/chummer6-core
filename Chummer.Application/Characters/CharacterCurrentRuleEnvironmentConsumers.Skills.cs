@@ -882,12 +882,15 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 // explicitly saved name must agree, and Knowledge keeps its name.
                 // Ordinary V7 Priority/Sum-to-Ten uses that same producer without
                 // the V10 effects graph. Its saved category must also match the
-                // retained row; no name or historical selection is invented.
+                // retained row. A recognized imported Priority career can carry
+                // the same source-only active entries after export and reopen.
+                // Its category must match even when no name was serialized.
                 if (matches is not [var row] || row.Option.IsExotic
                     || SkillScalar1949(node, "name") != row.Option.Name
                         && !((UsesNativePriorityCareer9569(current)
-                                || current.SemanticsProfile == CurrentCharacterRuleSourceSemantics.ProfileV7
-                                    && UsesPriorityCurrent3027(current)
+                                || (UsesImportedPriorityCareer5667(current)
+                                        || current.SemanticsProfile == CurrentCharacterRuleSourceSemantics.ProfileV7
+                                            && UsesPriorityCurrent3027(current))
                                     && SkillScalar1949(node, "skillcategory") == row.Option.Category)
                             && kind == CharacterCreationSkillKinds.Active && node.Element("name") is null)
                     || native && !row.Option.CanBeNativeLanguage
