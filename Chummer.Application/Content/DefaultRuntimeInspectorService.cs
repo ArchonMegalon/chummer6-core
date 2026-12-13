@@ -31,6 +31,34 @@ public sealed class DefaultRuntimeInspectorService : IRuntimeInspectorService
             return null;
         }
 
+        return BuildProfileProjection(owner, profile);
+    }
+
+    internal int GetActiveProfileWarningCount(
+        OwnerScope owner,
+        IRuleProfileRegistryService sourceRegistry,
+        IReadOnlyList<RuleProfileRegistryEntry> listedProfiles,
+        RuleProfileRegistryEntry selectedProfile,
+        string? rulesetId)
+    {
+        // Only this read-only status call can reuse its owner-scoped list. An explicit,
+        // matching ruleset and a unique ID preserve the built-in Get selection.
+        bool canReuseProfile = sourceRegistry is DefaultRuleProfileRegistryService
+            && ReferenceEquals(sourceRegistry, _ruleProfileRegistryService)
+            && !string.IsNullOrWhiteSpace(selectedProfile.Manifest.ProfileId)
+            && !string.IsNullOrWhiteSpace(selectedProfile.Manifest.RulesetId)
+            && string.Equals(selectedProfile.Manifest.RulesetId, RulesetDefaults.NormalizeOptional(rulesetId), StringComparison.Ordinal)
+            && listedProfiles.Count(entry => string.Equals(entry.Manifest.ProfileId, selectedProfile.Manifest.ProfileId, StringComparison.Ordinal)) == 1
+            && listedProfiles.Any(entry => ReferenceEquals(entry, selectedProfile));
+
+        RuntimeInspectorProjection? projection = canReuseProfile
+            ? BuildProfileProjection(owner, selectedProfile)
+            : GetProfileProjection(owner, selectedProfile.Manifest.ProfileId, selectedProfile.Manifest.RulesetId);
+        return projection?.Warnings.Count ?? 0;
+    }
+
+    private RuntimeInspectorProjection BuildProfileProjection(OwnerScope owner, RuleProfileRegistryEntry profile)
+    {
         IReadOnlyDictionary<string, RulePackRegistryEntry> registryEntries = _rulePackRegistryService.List(owner, profile.Manifest.RulesetId)
             .ToDictionary(entry => entry.Manifest.PackId, StringComparer.Ordinal);
         string[] knownPackIds = registryEntries.Keys
