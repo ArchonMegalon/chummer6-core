@@ -270,7 +270,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         if (derived.PhysicalInitiative is null || !wounds)
             diagnostics.Add(new("initiative-authority-unavailable", "initiative", "Physical initiative needs an exact source projection and supported wound authority."));
         diagnostics.Add(new("effects-annotation-only", "effects", "Effect labels are private annotations; they do not authorize mechanical dice or tracker changes."));
-        diagnostics.Add(new("consumption-authority-unavailable", "consumables", "Gear quantity and purchase semantics do not authorize consumption effects. An exact Standard/Tank dose requires explicit campaign confirmation through WorkspaceDrugDoseInspect. Only its admitted active Con/Negotiation pools, including source-supported tolerance against current wounds, and their Social limit are calculated in Play; other drug effects and aftermath remain unsupported."));
+        diagnostics.Add(SessionPlayAuthorityDiagnostics.Consumption);
         diagnostics.Add(new("external-sync-unavailable", "external-sync", "Local replica reconciliation has no remote transport or server receipt."));
         ammunition = SessionAmmunitionSettlementRules5712.RetainFeed(ammunition, document.AuxiliaryState.SessionPlaySettlement5712);
         diagnostics.AddRange(ammunitionDiagnostics5701);
@@ -307,6 +307,13 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             authority = authority with { Derived = authority.Derived with {
                 MeleeWeaponTests = derived.MeleeWeaponTests.Select(t => t with {
                     UnpenalizedDicePool = null, DicePool = null,
+                    UnavailableReason = "The current saved condition and sustaining authority is required." }).ToArray() } };
+        if (derived.RangedWeaponTests is { Count: > 0 }
+            && (workspace.SavedRevision != workspace.ContentRevision || !wounds
+                || sustaining is null && derived.SustainedSpellPreparation?.DicePoolPenalty is < 0))
+            authority = authority with { Derived = authority.Derived with {
+                RangedWeaponTests = derived.RangedWeaponTests.Select(t => t with {
+                    UnpenalizedDicePool = null,
                     UnavailableReason = "The current saved condition and sustaining authority is required." }).ToArray() } };
         if (workspace.SavedRevision != workspace.ContentRevision && derived.SpiritFocusTests is { Count: > 0 })
             authority = authority with { Derived = SessionPlaySpiritFocus11098.Capture(authority.Derived, null) };

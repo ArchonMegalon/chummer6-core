@@ -1,0 +1,21 @@
+using Chummer.Tests;
+
+var tests = new CharacterSr5RangedTableTests();
+tests.Real_colt_source_and_two_owned_instances_require_explicit_selection();
+tests.Real_wounds_specialization_and_source_range_modifiers_are_applied_once();
+tests.Current_source_changes_rebind_skill_attribute_and_ranges_or_refuse_missing_sources();
+tests.Real_zero_pool_and_live_recovery_keep_signed_basis_and_sustaining_once();
+tests.Unsupported_choices_equipment_and_edition_fail_closed_without_losing_perception();
+tests.Real_source_owned_sustained_spell_and_wounds_reduce_the_attack_once();
+tests.Selected_range_and_modifier_amendments_are_consumed_and_unsupported_shapes_are_unavailable();
+Console.WriteLine("SR5 ranged source tests: 7 passed.");
+var projection = new CharacterSr5TableDiceProjectionTests();
+projection.Current_pools_and_why_facts_are_preserved_without_reapplying_modifiers();
+projection.Missing_ambiguous_conditional_and_zero_perception_are_distinct();
+projection.Weapon_selection_requires_current_supported_equipped_instance_evidence();
+projection.Edition_and_source_failures_do_not_authorize_rolls();
+projection.Live_melee_replay_recovers_from_zero_using_the_original_signed_pool();
+var dice = new Sr5DiceProviderTests();
+dice.Strict_majority_boundaries_preserve_hits_and_critical_glitches();
+dice.Missing_or_invalid_faces_are_rejected();
+Console.WriteLine("Existing SR5 table/scorer regressions: 7 passed (14 methods total).");

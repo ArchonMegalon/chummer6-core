@@ -6,7 +6,7 @@ using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Rulesets.Sr6;
 
-public sealed class Sr6CreationFoundationService(IWorkspaceStore store, IOwnerContextAccessor ownerContext)
+public sealed partial class Sr6CreationFoundationService(IWorkspaceStore store, IOwnerContextAccessor ownerContext)
     : ISr6CreationFoundationService
 {
     public CharacterCreationFoundationResult<Sr6CreationFoundationState> Load(OwnerContextStamp owner, CharacterWorkspaceId id)

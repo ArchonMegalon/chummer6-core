@@ -291,7 +291,7 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
                 Conflict(!File.Exists(target), "journal-record-already-exists");
             if (!ScopeExists(scope))
             {
-                Require(Directory.EnumerateDirectories(root).Count() < SessionPlayLimits.MaxCharacters, "character-storage-capacity-reached");
+                EnsureCharacterCapacity(root);
                 CreatePrivateDirectory(scope);
                 EnsureNoLinks(scope);
             }
@@ -300,6 +300,39 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
             { stream.Write(bytes); stream.Flush(flushToDisk: true); }
             File.Move(temp, target, overwrite: replaceOrigin);
         }
+    }
+    private static void EnsureCharacterCapacity(string root)
+    {
+        var directories = Directory.EnumerateDirectories(root).Take(SessionPlayLimits.MaxCharacters + 1).ToArray();
+        if (directories.Length < SessionPlayLimits.MaxCharacters) return;
+        // Execute still holds writer.lock. Older clients allocated the SHA-256 scope on
+        // lookup, but every durable publication first creates a .pending-*.tmp file
+        // inside it. No entry at all therefore means no saved or interrupted operation.
+        // Recover only the exactly-full legacy state, and only the one slot needed.
+        if (directories.Length == SessionPlayLimits.MaxCharacters)
+        {
+            foreach (string directory in directories)
+            {
+                string name = Path.GetFileName(directory);
+                if (name.Length != 64 || !name.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                    continue;
+                try
+                {
+                    EnsureNoLinks(directory);
+                    // Unknown attributes, any entry (including hidden/temporary bytes),
+                    // or inability to inspect are never evidence of an abandoned scope.
+                    if (File.GetAttributes(directory) != FileAttributes.Directory
+                        || Directory.EnumerateFileSystemEntries(directory).Any()) continue;
+                    // Never recurse: even an entry added outside the writer protocol
+                    // between inspection and deletion must prevent removal of its data.
+                    Directory.Delete(directory, recursive: false);
+                    return;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        Require(false, "character-storage-capacity-reached");
     }
     private static bool ScopeExists(string scope)
     {

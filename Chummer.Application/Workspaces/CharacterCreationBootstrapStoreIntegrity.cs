@@ -16,6 +16,9 @@ public static class CharacterCreationBootstrapStoreIntegrity
         WorkspaceDocumentAuxiliaryState auxiliary = document.AuxiliaryState;
         CharacterCreationBootstrapBinding? binding = auxiliary.CharacterCreationBootstrapBinding;
         if (binding is null
+            || auxiliary.Sr6LifePathReceipts is not null
+            || auxiliary.Sr6LifePathPlayerStoryReceipts is not null
+            || auxiliary.Sr6LifePathProfileReceipts is not null
             || auxiliary.Sr6CreationFoundationDecisions is not null
             || auxiliary.CharacterCreationKarmaMetatypeDecisions is not null
             || auxiliary.CharacterCreationFoundationDraft is not null

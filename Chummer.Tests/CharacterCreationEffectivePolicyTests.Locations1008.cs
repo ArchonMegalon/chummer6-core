@@ -272,7 +272,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     [TestMethod]
-    public void Locations1008_identical_boroughs_under_different_selected_parents_do_not_share_selection()
+    [DataRow("00000001-0000-0000-0000-000000000001")]
+    [DataRow("f0000000-0000-0000-0000-000000000001")]
+    public void Locations1008_identical_boroughs_under_different_selected_parents_do_not_share_selection(string otherLifestyleId)
     {
         using var context = Ready1008.Create(includeGearReview: true, wrapResolver: V4Sources905,
             prepareSource: root => AmendLifestyle1000(root, source =>
@@ -286,7 +288,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var prepared = PrepareProfileSourcebooks935(context, v4: true, books: true);
         var home = LifestyleHome1000(prepared.Inputs.Lifestyles.Authority) with
             { City = "Twin city 1008", District = "North twin", Borough = "Shared label" };
-        var other = home with { LifestyleId = Guid.NewGuid(), District = "South twin", Borough = "" };
+        // Exercise both ID orders: full pricing freezes these choices, while the
+        // request and selected replay retain [home, other]. Both need real reports.
+        var other = home with { LifestyleId = Guid.Parse(otherLifestyleId), District = "South twin", Borough = "" };
         var request = LifestyleRequest1000(prepared.Inputs, home);
         request = request with { Selections = request.Selections with { Lifestyles = [home, other] } };
         var scopes = LifestyleScopes1000(context, prepared, request);

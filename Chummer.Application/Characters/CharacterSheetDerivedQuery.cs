@@ -568,6 +568,7 @@ public static partial class CharacterSheetDerivedQuery
                 RuleModifiers = authority.RuleModifiers(), DefenseUnavailableReason = authority.DefenseUnavailableReason,
                 SpiritFocusTests = authority.SpiritFocusTests10937(),
                 MeleeWeaponTests = authority.MeleeWeaponTests(skills, initiative.WoundModifier),
+                RangedWeaponTests = authority.RangedWeaponTests(skills, initiative.WoundModifier),
                 Movement = movement,
                 Vehicles = authority.Vehicles3474.Count == 0 ? null : authority.Vehicles3474,
                 ComplexForms = authority.ComplexForms3474.Count == 0 ? null : authority.ComplexForms3474,
@@ -830,6 +831,8 @@ public static partial class CharacterSheetDerivedQuery
                 authority.RecordSpiritFocusSkill10937(name, rawPool, canRoll && !conditional && rating > 0 && attributeName == "MAG");
                 authority.RecordMeleeSkill(name, checked((rating > 0 ? rating : -1) + attribute + bonus),
                     canRoll && !conditional && attributeName == "AGI");
+                authority.RecordRangedSkill(id, checked((rating > 0 ? rating : -1) + attribute + bonus),
+                    !knowledge && canRoll && !conditional && rating > 0, sourceId, sourceXmlText);
                 result.Add(new(id, name, attributeName, conditional ? null : rating, movementKnown && !conditional && !defaultBlocked ? pool : null,
                     conditional ? "A source-owned conditional skill modifier requires action context."
                         : defaultBlocked ? "The source-owned quality blocks defaulting in this skill category."

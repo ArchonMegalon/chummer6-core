@@ -167,6 +167,9 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
     // Adopted capabilities are separately checked against their original event.
     private static bool MatchesOrigin5082(SessionPlayAuthority origin, SessionPlayAuthority current)
     {
+        if (!SessionPlayAuthorityDiagnostics.HasValidDigest(origin) || !SessionPlayAuthorityDiagnostics.HasValidDigest(current))
+            return false;
+        current = SessionPlayAuthorityDiagnostics.AtBoundary(origin, current);
         current = SessionPlayMagicUpgrade5311.OriginalCapabilities(origin, current);
         if (origin.Binding == current.Binding) return true;
         if (origin.Derived.InitiativeModes is not null || current.Derived.InitiativeModes is null) return false;
@@ -428,6 +431,10 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
     }
     private static SessionDashboardProjection Dashboard(SessionPlayOrigin origin, SessionOverlaySnapshot snapshot, SessionPlayBinding? sourceBinding = null)
     {
+        // The dashboard may refresh explanatory copy; stored and recovered snapshots
+        // retain their exact diagnostics and digests for original-result validation.
+        if (snapshot.Play is { } play)
+            snapshot = snapshot with { Play = play with { Diagnostics = SessionPlayAuthorityDiagnostics.ForDisplay(play.Diagnostics) } };
         var binding = (sourceBinding ?? origin.Authority.Binding) with { Version = snapshot.BaseCharacterVersion };
         var bundle = new SessionRuntimeBundle("local-projection:" + binding.AuthorityDigest, binding.Version,
             "local-projection-only/v1", default, string.Empty, [], origin.Authority.Trackers, new Dictionary<string, string>()) { ProjectionOnly = true };

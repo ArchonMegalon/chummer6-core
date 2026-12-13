@@ -395,8 +395,14 @@ internal static class CoreEngineTests
         SR5DiceRollResult roll = new SR5DiceProvider().Evaluate([1, 1, 1, 5, 6]);
         AssertEx.Equal(5, roll.DicePool, "SR5 dice provider should preserve the dice pool.");
         AssertEx.Equal(2, roll.Hits, "SR5 dice provider should count 5s and 6s as hits.");
-        AssertEx.True(roll.Glitch, "SR5 dice provider should identify half-or-more ones as a glitch.");
+        AssertEx.True(roll.Glitch, "SR5 dice provider should identify strictly more than half ones as a glitch.");
         AssertEx.True(!roll.CriticalGlitch, "SR5 dice provider should require zero hits for a critical glitch.");
+        foreach (int[] dice in new int[][] { [], [1, 2], [1, 5], [1, 1, 2, 2], [1, 1, 5, 6] })
+        {
+            SR5DiceRollResult boundary = new SR5DiceProvider().Evaluate(dice);
+            AssertEx.True(!boundary.Glitch && !boundary.CriticalGlitch,
+                "SR5 empty pools and even ties must never glitch, with or without hits.");
+        }
 
         SR5TestProvider tests = new();
         AssertEx.Equal(3, tests.BuyHits(13), "SR5 buy-hits should floor dice pool divided by four.");

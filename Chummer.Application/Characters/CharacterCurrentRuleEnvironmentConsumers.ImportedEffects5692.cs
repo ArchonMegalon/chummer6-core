@@ -34,9 +34,14 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             foreach (string counter in new[] { "burnededge", "specialattburn" })
                 if (!ReadSkillInt1949(root, counter, 0, out int value) || value != 0)
                     return Fail(counter + "-history-unresolved");
-            foreach (string container in new[] { "arts", "stackedfoci" })
-                if (root.Elements(container).Any(row => row.HasElements || row.HasAttributes || DirectSkillText1949(row)))
-                    return Fail("selected-" + container + "-unsupported");
+            // ReadImportedGrades5719 authenticates selected Arts against retained
+            // sources and reconciles their saved instances before this graph is used.
+            var artContainers = root.Elements("arts").ToArray();
+            if (artContainers.Length > 1 || artContainers.Any(row => row.HasAttributes || DirectSkillText1949(row)
+                || row.Elements().Any(child => child.Name != "art")))
+                return Fail("selected-arts-unsupported");
+            if (root.Elements("stackedfoci").Any(row => row.HasElements || row.HasAttributes || DirectSkillText1949(row)))
+                return Fail("selected-stackedfoci-unsupported");
             if (!source.TryResolveCareerSettingsProfile(out string settings, out string settingsState)
                 || string.IsNullOrWhiteSpace(settingsState)
                 || !CharacterSheetDerivedQuery.TryMetatype(root, source, out string metatypeXml,

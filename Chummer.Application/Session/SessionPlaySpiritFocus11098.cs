@@ -43,6 +43,7 @@ internal static class SessionPlaySpiritFocus11098
     internal static SessionPlayAuthority AtBoundary(SessionPlayAuthority boundary, SessionPlayAuthority value)
     {
         value = SessionPlayMelee.AtBoundary(boundary, value);
+        value = SessionPlayRanged.AtBoundary(boundary, value);
         var before = boundary.Derived.SpiritFocusTests;
         if (before is null)
         {
