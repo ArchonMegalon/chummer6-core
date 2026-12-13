@@ -927,7 +927,8 @@ public sealed partial class FileWorkspaceStore
     // even when its public document came through a generic CAS/checkpoint API.
     private PersistedWorkspaceRecord PreserveRetainedRuleSources(string path, PersistedWorkspaceRecord record,
         WorkspaceWriteDisposition disposition, PrivateClosureRestoreAdmission? closureAdmission = null,
-        FreeSpriteConversionWriteAdmission5732? freeSpriteConversionAdmission = null, StarterDraftWriteAdmission? starterDraft = null)
+        FreeSpriteConversionWriteAdmission5732? freeSpriteConversionAdmission = null, StarterDraftWriteAdmission? starterDraft = null,
+        InitiationWriteAdmission5722? initiationAdmission = null)
     {
         var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         RequirePreservedSr6CareerAttributeHistory(previous, record);
@@ -1141,9 +1142,10 @@ public sealed partial class FileWorkspaceStore
                             retained.RestoreReceipts)) throw RetainedRuleSourceRejected();
                     return record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion };
                 }
-                if (InitiationAdmissionFor5722(path) is { Current: not null } initiation)
+                if (initiationAdmission?.Current is not null)
                 {
-                    initiation.ValidateFinalFence(record);
+                    // The writer claimed this exact record and path above. Preserve custody here.
+                    // Both environments are freshly checked after staging, immediately before replacement.
                     if (!CharacterCareerInitiationRules.Same(record.RetainedRuleSources!.ActivatedClosureBinding,
                             retained.ActivatedClosureBinding)
                         || !CharacterCareerInitiationRules.Same(record.RetainedRuleSources.RestoreReceipts,

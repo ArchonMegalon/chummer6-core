@@ -126,10 +126,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerInitiationCurre
         { return true; }
     }
 
-    [ThreadStatic] private static InitiationWriteAdmission5722? _initiationAdmission5722;
-    private sealed class InitiationWriteAdmission5722 : IDisposable
+    // Passed only to this purchase's atomic writer. A nested save on the same
+    // thread cannot inherit an initiation admission from the outer operation.
+    private sealed class InitiationWriteAdmission5722
     {
-        private readonly InitiationWriteAdmission5722? previous;
+        private bool claimed;
         internal FileWorkspaceStore Store { get; }
         internal string Path { get; }
         internal GearCurrentEnvironment? Current { get; }
@@ -142,21 +143,33 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerInitiationCurre
             Store = store; Path = System.IO.Path.GetFullPath(path); Current = current;
             this.after = after; this.readmission = readmission;
             recordDigest = CharacterCreationFinalizationDigest.Compute(record);
-            previous = _initiationAdmission5722; _initiationAdmission5722 = this;
         }
-        internal void ValidateFinalFence(PersistedWorkspaceRecord record)
+
+        internal void Claim(FileWorkspaceStore store, string path, PersistedWorkspaceRecord record,
+            WorkspaceWriteDisposition disposition, bool hasAuthorityFence)
+        {
+            if (claimed || !hasAuthorityFence || disposition != WorkspaceWriteDisposition.ReplaceExisting
+                || !ReferenceEquals(Store, store) || !PathComparer.Equals(Path, path))
+                throw new IOException("initiation_write_admission_not_owned");
+            ValidateRecord(record);
+            claimed = true;
+        }
+
+        private void ValidateRecord(PersistedWorkspaceRecord record)
         {
             if (CharacterCreationFinalizationDigest.Compute(record) != recordDigest)
                 throw new IOException("initiation_exact_record_changed");
+        }
+
+        internal void ValidateFinalFence(PersistedWorkspaceRecord record)
+        {
+            if (!claimed) throw new IOException("initiation_write_admission_not_owned");
+            ValidateRecord(record);
             if (Current is null) return;
             Current.ValidateFinalFence();
             if (readmission?.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution
                 || !execution.Revalidate(after, capture, Store._retainedCharacterQueries!))
                 throw new IOException("initiation_proposed_environment_changed");
         }
-        public void Dispose() => _initiationAdmission5722 = previous;
     }
-    private InitiationWriteAdmission5722? InitiationAdmissionFor5722(string path)
-        => _initiationAdmission5722 is { } admission && ReferenceEquals(admission.Store, this)
-            && PathComparer.Equals(admission.Path, System.IO.Path.GetFullPath(path)) ? admission : null;
 }
