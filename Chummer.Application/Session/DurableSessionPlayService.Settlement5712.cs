@@ -168,7 +168,9 @@ public static class SessionCalendarContinuationRules
 {
     public const int Maximum = 1024;
     public static bool MatchesOriginalAuthority(SessionPlayAuthority before, SessionPlayAuthority observed)
-        => Digest(before) == Digest(SessionPlayMagicUpgrade5311.Rebind(SessionPlaySpiritFocus11098.AtBoundary(before, observed)));
+        => SessionPlayAuthorityDiagnostics.HasValidDigest(before) && SessionPlayAuthorityDiagnostics.HasValidDigest(observed)
+            && Digest(before) == Digest(SessionPlayMagicUpgrade5311.Rebind(SessionPlaySpiritFocus11098.AtBoundary(before,
+                SessionPlayAuthorityDiagnostics.AtBoundary(before, observed))));
     public static void Validate(SessionCalendarContinuation value)
     {
         Conflict(value is { Receipt: not null, Before: { Authority: { Binding: { Version: not null } } },

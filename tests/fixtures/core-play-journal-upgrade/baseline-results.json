@@ -1,0 +1,105 @@
+{
+  "candidateRevision": "3c52d74d7b0dd1ebcc2dad01d5fab5db0fe1af4d",
+  "candidateMode": "WORKTREE (production unchanged)",
+  "fixtureArchiveSha256": "edf01bbf9ae1b64025a44a8d83cd09b4b59ec1406b0a21dc60d486bbebb95303",
+  "runs": [
+    {
+      "case": "61694002-note-same-version",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "61694002-note-successor-0",
+      "passed": false,
+      "failures": [
+        "fresh projection 0: canonical-base-or-runtime-changed",
+        "fresh projection 1: canonical-base-or-runtime-changed"
+      ]
+    },
+    {
+      "case": "61694002-note-successor-1",
+      "passed": false,
+      "failures": [
+        "fresh projection 0: canonical-base-or-runtime-changed",
+        "fresh projection 1: canonical-base-or-runtime-changed"
+      ]
+    },
+    {
+      "case": "61694002-edge-same-version",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "61694002-edge-successor-0",
+      "passed": false,
+      "failures": [
+        "fresh projection 0: canonical-base-or-runtime-changed",
+        "fresh projection 1: canonical-base-or-runtime-changed"
+      ]
+    },
+    {
+      "case": "61694002-edge-successor-1",
+      "passed": false,
+      "failures": [
+        "fresh projection 0: canonical-base-or-runtime-changed",
+        "fresh projection 1: canonical-base-or-runtime-changed"
+      ]
+    },
+    {
+      "case": "3c52d74-note-same-version",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "3c52d74-note-successor-0",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "3c52d74-note-successor-1",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "3c52d74-edge-same-version",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "3c52d74-edge-successor-0",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "3c52d74-edge-successor-1",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "fresh-note-create",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "fresh-note-verify",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "fresh-edge-create",
+      "passed": true,
+      "failures": []
+    },
+    {
+      "case": "fresh-edge-verify",
+      "passed": true,
+      "failures": []
+    }
+  ],
+  "notRun": [
+    "production repair integration",
+    "hosted checks",
+    "native Windows tests",
+    "full test suite"
+  ]
+}
