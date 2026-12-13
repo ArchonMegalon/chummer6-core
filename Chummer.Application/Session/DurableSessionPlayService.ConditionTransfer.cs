@@ -141,7 +141,7 @@ public sealed partial class DurableSessionPlayService
         {
             var direct = operation?.Resolve() ?? authority.Resolve(owner, characterId);
             if (reader.ReadOperations().Count == 0 || direct.Binding.Version == reader.ReadOrigin()!.Authority.Binding.Version)
-                return direct;
+                return SessionPlayAuthorityDiagnostics.AtBoundary(reader.ReadOrigin()!.Authority, direct);
         }
         // An adopted/continued authority cannot donate evidence to this operation.
         operation?.Dispose();
@@ -252,7 +252,8 @@ public sealed partial class DurableSessionPlayService
         // Only this exact source/version/environment is authorized. No arbitrary rebase or wildcard revision.
         // Preserve the final historical edge when today's resolver can additionally capture
         // spirit-focus raw pools. Every source, version and pre-existing capability still binds.
-        var compatible = SessionPlayMagicUpgrade5311.Rebind(SessionPlaySpiritFocus11098.AtBoundary(expected, current));
+        var compatible = SessionPlayMagicUpgrade5311.Rebind(SessionPlaySpiritFocus11098.AtBoundary(expected,
+            SessionPlayAuthorityDiagnostics.AtBoundary(expected, current)));
         Conflict(Digest(expected) == Digest(compatible), "canonical-base-or-runtime-changed");
         // A focus chain retains the source-admitted capabilities at its first preimage.
         // The immutable origin may predate explicit magic adoption. Returning it here

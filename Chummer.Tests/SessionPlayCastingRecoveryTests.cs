@@ -15,7 +15,7 @@ using static Chummer.Application.Session.SessionPlayEncoding;
 namespace Chummer.Tests;
 
 [TestClass]
-public sealed class SessionPlayCastingRecoveryTests
+public sealed partial class SessionPlayCastingRecoveryTests
 {
     [TestMethod]
     public void Ordinary_direct_cast_preview_commit_reconcile_and_reopen_keep_one_cast()
@@ -257,19 +257,25 @@ public sealed class SessionPlayCastingRecoveryTests
             "casting-test", OwnerScope.LocalSingleUser.NormalizedValue, frame.Play!.History.Count + 1L, type, payload,
             DateTimeOffset.UnixEpoch, ParentEventId: frame.Play.History.LastOrDefault()?.EventId)]) { OperationId = id };
 
-    // An admitted SR5 direct-combat capability and source pools, with real Core reduction and durable files.
+    // Admitted SR5 direct/indirect capability fixtures and source pools, with real Core reduction and durable files.
     // Character creation/provider admission is deliberately outside this journal regression.
     private sealed class Fixture : IDisposable
     {
         public const string Id = "mage";
         public string DirectoryPath { get; } = Path.Combine(Path.GetTempPath(), "casting-recovery-" + Guid.NewGuid().ToString("N"));
+        public OwnerScope Owner { get; }
         private readonly SessionPlayAuthority authority;
-        public Fixture()
+        public Fixture(string castingKind = "direct", OwnerScope? owner = null)
         {
+            Owner = owner ?? OwnerScope.LocalSingleUser;
             var casting = new SessionPlayCastingAuthority("", [new("manabolt-capability",
                 Guid.Parse("879c032b-46c9-4428-904f-e9279ff36a24"), Guid.Parse("9d6fe492-cdc8-4165-9d2d-ff24c0fd959a"),
                 "Manabolt", "SR5", "284", "spell-source", "WIL", "P", "F-3", -3, 6, 12, 10)], []);
-            var value = new SessionPlayAuthority(new(OwnerScope.LocalSingleUser.NormalizedValue,
+            if (castingKind is "indirect-single" or "indirect-area")
+                casting = casting with { Choices = [], Indirect = new([
+                    casting.Choices.Single() with { CapabilityId = castingKind, DisplayName = castingKind,
+                        DefenseAttribute = "REA+INT", IndirectKind = castingKind }], []) };
+            var value = new SessionPlayAuthority(new(Owner.NormalizedValue,
                 new(Id, "1", "sr5", "runtime"), "source", ""),
                 [new("physical", TrackerCategories.Condition, "Physical", 0, 0, 10, []),
                  new("stun", TrackerCategories.Condition, "Stun", 0, 0, 10, [])],
@@ -278,15 +284,17 @@ public sealed class SessionPlayCastingRecoveryTests
             authority = value with { Binding = value.Binding with { AuthorityDigest = Digest(value) } };
         }
         public FaultAuthority Source(bool scoped = false) => new(authority, scoped);
+        public SessionOverlaySnapshot InitialFrame() => SessionPlayReducer.Replay(
+            new(OverlayId(authority.Binding), authority, DateTimeOffset.UnixEpoch), [], "");
         public FileSessionLedgerStore Store() => new(DirectoryPath);
         public DurableSessionPlayService Play(FaultAuthority? source = null, ISessionPlayStore? store = null) => new(store ?? Store(), source ?? Source());
         public SessionOverlaySnapshot Frame()
         {
-            var result = Play().GetCharacterProjection(OwnerScope.LocalSingleUser, Id);
+            var result = Play().GetCharacterProjection(Owner, Id);
             Assert.IsNull(result.Failure, result.Failure?.Code);
             return result.Payload!.Overlay;
         }
-        public IReadOnlyList<SessionPlayStoredOperation> Stored() => Store().Inspect(OwnerScope.LocalSingleUser, Id, r => r!.ReadOperations());
+        public IReadOnlyList<SessionPlayStoredOperation> Stored() => Store().Inspect(Owner, Id, r => r?.ReadOperations() ?? []);
         public string JournalBytes() => string.Join("|", Directory.EnumerateFiles(DirectoryPath, "*", SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
         public void RemovePublicationObstacle()
@@ -301,11 +309,15 @@ public sealed class SessionPlayCastingRecoveryTests
         public int Reads;
         public int FailRead;
         public string Fault = "io";
+        public SessionPlayFailure? TypedFailure;
+        public int ActiveObservations;
         private int begins;
         public ISessionPlayOperationAuthority1139? BeginOperation1139(OwnerScope owner, string id)
         {
             if (++begins == 2 && Fault == "begin") throw new IOException("opening observation");
-            return scoped ? new Observation(() => Resolve(owner, id)) : null;
+            if (!scoped) return null;
+            ActiveObservations++;
+            return new Observation(() => Resolve(owner, id), () => ActiveObservations--);
         }
         public SessionPlayAuthority Resolve(OwnerScope owner, string id)
         {
@@ -318,8 +330,15 @@ public sealed class SessionPlayCastingRecoveryTests
                 return changed with { Binding = changed.Binding with { AuthorityDigest = Digest(changed) } };
             }
             throw Fault switch {
+                "typed" => new SessionPlayException(TypedFailure!),
                 "unavailable" => new SessionPlayException(SessionPlayFailures.Unavailable("source-unavailable")),
+                "pending" => new SessionPlayException(SessionPlayFailures.Unavailable("natural-recovery-requires-original-recovery")
+                    with { OperationId = "pending-recovery" }),
                 "access" => new UnauthorizedAccessException("source access lost"),
+                "json" => new System.Text.Json.JsonException("source read failed"),
+                "xml" => new System.Xml.XmlException("source read failed"),
+                "argument" => new ArgumentException("source read failed"),
+                "invalid-operation" => new InvalidOperationException("source read failed"),
                 _ => new IOException("source read interrupted") };
         }
         public SessionConditionTransferBinding ResolveRecoveryCurrent(OwnerScope owner, string id)
@@ -330,20 +349,23 @@ public sealed class SessionPlayCastingRecoveryTests
         }
         public SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string id)
             => ResolveRecoveryCurrent(owner, id);
-        private sealed class Observation(Func<SessionPlayAuthority> resolve) : ISessionPlayOperationAuthority1139
+        private sealed class Observation(Func<SessionPlayAuthority> resolve, Action dispose) : ISessionPlayOperationAuthority1139
         {
+            private bool disposed;
             public SessionPlayAuthority Resolve() => resolve();
-            public void Dispose() { }
+            public void Dispose() { if (!disposed) { disposed = true; dispose(); } }
         }
     }
-    private sealed class FaultStore(ISessionPlayStore inner, string fault, string directory) : ISessionPlayStore
+    private sealed class FaultStore(ISessionPlayStore inner, string fault, string directory, Action? onComplete = null) : ISessionPlayStore
     {
         public T Execute<T>(OwnerScope owner, string id, Func<ISessionPlayTransaction, T> action)
-            => inner.Execute(owner, id, tx => action(new Transaction(tx, fault, directory)));
+            => inner.Execute(owner, id, tx => action(new Transaction(tx, fault, directory, onComplete)));
         public T Inspect<T>(OwnerScope owner, string id, Func<ISessionPlayReader?, T> action) => inner.Inspect(owner, id, action);
-        private sealed class Transaction(ISessionPlayTransaction inner, string fault, string directory) : ISessionPlayTransaction
+        private sealed class Transaction(ISessionPlayTransaction inner, string fault, string directory, Action? onComplete) : ISessionPlayTransaction
         {
             private bool prepared;
+            public bool CanReconcilePreparedLocal(SessionPlayStoredOperation operation)
+                => fault == "observe-complete" && inner.CanReconcilePreparedLocal(operation);
             public SessionPlayOrigin? ReadOrigin()
             {
                 if (prepared && fault == "read-after-prepare") throw new IOException("journal read interrupted");
@@ -364,6 +386,7 @@ public sealed class SessionPlayCastingRecoveryTests
             }
             public void Complete(SessionPlayStoredOperation operation, SessionPlayOperationResult result)
             {
+                onComplete?.Invoke();
                 if (fault == "before-complete") throw new IOException("publication interrupted");
                 if (fault == "during-complete")
                 {
