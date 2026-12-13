@@ -26,7 +26,9 @@ public sealed class SR5DiceProvider
             }
         }
 
-        bool glitch = ones >= Math.Ceiling(dice.Count / 2.0);
+        // SR5 Core pp. 44-45: strictly more than half the dice must be ones.
+        // Empty evaluations contain no ones and cannot glitch.
+        bool glitch = ones > dice.Count / 2;
         return new SR5DiceRollResult(
             DicePool: dice.Count,
             Hits: hits,
