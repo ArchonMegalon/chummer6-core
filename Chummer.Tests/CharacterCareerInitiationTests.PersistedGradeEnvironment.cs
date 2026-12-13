@@ -27,6 +27,71 @@ public sealed partial class CharacterCareerInitiationTests
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
     }
 
+    [TestMethod]
+    public void Retained_grade_two_source_change_after_staging_never_charges_or_records_a_purchase()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-persisted-grade-fence-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            PreparePersistedGradeEnvironment(directory);
+            var fixture = LoadGradeFixture(directory);
+            Assert.IsFalse(Directory.Exists(fixture.RemovedSources));
+            string path = Path.Combine(directory, "store");
+            string record = GradeRecordPath(path, fixture.Workspace);
+            string archive = Path.Combine(path, fixture.Archives.Single().Key);
+            byte[] originalSource = File.ReadAllBytes(archive);
+            byte[] changedSource = originalSource.ToArray();
+            changedSource[^1] ^= 1;
+            bool staged = false, sourceChanged = false, replaced = false;
+            var fault = new GradeEnvironmentFault((stage, target, temporary) =>
+            {
+                // Retained archive publications also invoke this hook. Wait for the workspace record.
+                if (target != record) return;
+                if (stage == FileWorkspaceStoreFaultStage.AfterTargetReplaced) replaced = true;
+                if (stage != FileWorkspaceStoreFaultStage.AfterTempFileFlushed) return;
+                Assert.IsFalse(staged, "The purchase must only stage once.");
+                Assert.IsTrue(File.Exists(temporary));
+                staged = true;
+                File.WriteAllBytes(archive, changedSource);
+                sourceChanged = GradeFileHash(archive) != fixture.Archives.Single().Value;
+            });
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            var ambient = new NoAmbientGradeSources();
+            var store = FileWorkspaceStore.CreateWithRetainedRuleSources(path,
+                new XmlCharacterFileQueries(new CharacterFileService()), fault);
+            var service = new OwnerBoundCharacterCareerInitiationService(store, owners, new CharacterCareerInitiationAuthorityResolver(ambient));
+            var before = store.WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (current, _) => current);
+            var quote = service.Read(owners.Capture(), fixture.Workspace, BenefitSelection(Masking));
+            Assert.IsNotNull(quote);
+            Assert.IsTrue(quote.CanApply, string.Join(";", quote.Blockers));
+            Assert.AreEqual(1, quote.CurrentGrade);
+            Assert.AreEqual(2, quote.NextGrade);
+            Assert.AreEqual(16, quote.KarmaCost);
+            var plan = new CharacterCareerInitiationPlan(Guid.NewGuid(), quote, Date);
+            byte[] originalRecord = File.ReadAllBytes(record);
+            CharacterCareerInitiationResult result;
+            try { result = service.Commit(owners.Capture(), plan); }
+            finally { if (staged) File.WriteAllBytes(archive, originalSource); }
+
+            Assert.IsTrue(staged, "The authority change must occur after the workspace record is flushed.");
+            Assert.IsTrue(sourceChanged, "The retained authority must actually change during the fault hook.");
+            Assert.IsFalse(replaced, "Changed retained authority must prevent target replacement.");
+            Assert.AreEqual(CharacterCareerInitiationOutcome.Unavailable, result.Outcome, result.Error);
+            Assert.IsNull(result.Entry);
+            CollectionAssert.AreEqual(originalRecord, File.ReadAllBytes(record), "The refused purchase must preserve the entire saved record.");
+            var after = OpenGradeStore(path).WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (current, _) => current);
+            Assert.AreEqual(before.Document.Content, after.Document.Content, "Karma, expenses, grade and character data must remain unchanged.");
+            Assert.AreEqual(before.Document.AuxiliaryStateDigest, after.Document.AuxiliaryStateDigest);
+            Assert.AreEqual(before.ContentRevision, after.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, after.SavedRevision);
+            Assert.IsFalse(after.Document.AuxiliaryState.CharacterCareerInitiationTransactions!
+                .Any(entry => entry.Plan.TransactionId == plan.TransactionId), "The refused purchase must not leave a receipt.");
+            foreach (var retained in fixture.Archives) Assert.AreEqual(retained.Value, GradeFileHash(Path.Combine(path, retained.Key)));
+            Assert.AreEqual(0, ambient.Reads);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
     // Also called by the retained small executable in three independent processes.
     internal static void PreparePersistedGradeEnvironment(string directory)
     {
@@ -332,5 +397,10 @@ public sealed partial class CharacterCareerInitiationTests
         public int Reads { get; private set; }
         public ICharacterSourceDataContext? TryCreateContext(string characterXml)
         { Reads++; throw new InvalidOperationException("Ambient source lookup is forbidden in this fixture."); }
+    }
+    private sealed class GradeEnvironmentFault(Action<FileWorkspaceStoreFaultStage, string, string> action) : IFileWorkspaceStoreFaultInjector
+    {
+        public void OnStage(FileWorkspaceStoreFaultStage stage, string targetPath, string tempPath)
+            => action(stage, targetPath, tempPath);
     }
 }
