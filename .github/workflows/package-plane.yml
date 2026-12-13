@@ -537,7 +537,9 @@ jobs:
       runtime-artifact-id: ${{ steps.upload-runtime-package-bundle.outputs.artifact-id }}
       runtime-artifact-digest: ${{ steps.upload-runtime-package-bundle.outputs.artifact-digest }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # The isolated 1,292-case run took 44 minutes before the owner probes
+    # and bundle verification on PR 208. Keep those checks in this job.
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       DEFER_REGRESSIONS: ${{ github.event_name == 'pull_request' && github.event.pull_request.number == 185 }}
