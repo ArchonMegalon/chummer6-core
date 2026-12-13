@@ -66,6 +66,8 @@ public sealed partial class CharacterCareerInitiationTests
             root.Add(new XElement("customdatadirectorynames", new XElement("directoryname", custom)));
             root.SetElementValue("buildmethod", "Priority");
             root.SetElementValue("gameedition", "SR5");
+            root.SetElementValue("createdversion", "5.225.0");
+            root.SetElementValue("appversion", "5.225.0");
             root.SetElementValue("name", "Portable Grade Runner");
             root.SetElementValue("alias", "GradeEffects");
             root.SetElementValue("notes", "Synthetic portable runner <&> — preserve this metadata.");
@@ -114,6 +116,9 @@ public sealed partial class CharacterCareerInitiationTests
         Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, firstResult.Outcome, firstResult.Error);
 
         var queries = new XmlCharacterFileQueries(new CharacterFileService());
+        // The receiving client validates the full document before opening the retained overview.
+        var validation = queries.Validate(new(f.Saved().Document.Content));
+        Assert.IsTrue(validation.IsValid, string.Join("; ", validation.Issues.Select(issue => issue.Code + " " + issue.Path)));
         var sources = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(f.Root, f.Root, null));
         var producer = FileWorkspaceStore.CreateWithRetainedRuleSources(f.StorePath, queries);
         var bridge = new WorkspaceRoamingRuleEnvironmentBridge(producer, f.Owners, sources, queries);
