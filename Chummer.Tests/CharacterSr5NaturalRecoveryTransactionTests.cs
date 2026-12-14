@@ -1,8 +1,12 @@
 using System.Text.Json;
+using Chummer.Application.Characters;
+using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Workspaces;
+using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Rules = Chummer.Contracts.Characters.CharacterSr5DowntimeHealingRules;
 using Tx = Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction;
@@ -16,6 +20,98 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
     private static readonly OwnerScope Owner = new("natural-recovery-owner");
     private static readonly CharacterWorkspaceId WorkspaceId = new("natural-recovery-runner");
     private static readonly DateTimeOffset Start = new(2078, 3, 21, 0, 0, 0, TimeSpan.Zero);
+
+    [TestMethod]
+    [DataRow("immutable")]
+    [DataRow("wrapped-queries")]
+    [DataRow("wrapped-parser")]
+    public void First_retained_recovery_review_reuses_only_the_immutable_read_observation(string queryKind)
+    {
+        using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true);
+        var state = fixture.Finalizer.Load(new(fixture.WorkspaceId)).Value!;
+        var cash = state.StartingCashSource is { } source
+            ? new CharacterCreationStartingCashChoice(source.AuthorityDigest, source.Dice) : null;
+        var review = fixture.Finalizer.Review(new(state.Binding) { StartingCash = cash }).Value!;
+        Assert.IsTrue(review.CanConfirm);
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied,
+            fixture.Finalizer.Confirm(new(state.Binding, review.PreviewDigest, review.Plan!.PlanDigest,
+                "natural-recovery-first-review", true) { StartingCash = cash }).Outcome);
+
+        ICharacterFileQueries queries = queryKind switch
+        {
+            "wrapped-queries" => new RecoveryQueries(fixture.Queries),
+            "wrapped-parser" => new XmlCharacterFileQueries(new RecoveryParser()),
+            _ => fixture.Queries
+        };
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, queries);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            owners.Captures = 0;
+            // The screen read already has the same narrow immutable-source exemption.
+            // Observe its opening fences before its mandatory final observation.
+            var observed = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, _, _, _) => (Saved: saved, Captures: owners.Captures));
+            // Entry, recovery read, gear admission and its storage observation;
+            // an injected query/parser also requires the source-read observation.
+            Assert.AreEqual(queryKind == "immutable" ? 4 : 5, observed.Captures);
+            Assert.IsTrue(owners.Captures > observed.Captures, "The screen read must still close with a fresh observation.");
+            var request = new Sr5RecoveryRequest(fixture.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
+                Sr5RecoveryAction.Start, CharacterSr5HealingTrack.Physical, Start, Start);
+            var command = new Sr5RecoveryCommand(request, owners.Current.NormalizedValue,
+                observed.Saved.ContentRevision, observed.Saved.Document.AuxiliaryStateDigest,
+                Tx.LedgerDigest(null), Tx.Hash("absent activity quote"), Tx.Digest<Sr5RecoveryActivity?>(null), true)
+            {
+                LocalIncarnationId = observed.Saved.LocalHistory!.IncarnationId
+            };
+            command = command with { ReviewDigest = Tx.ReviewDigest(command) };
+            Assert.IsTrue(Tx.ValidCommand(command));
+
+            owners.Captures = 0;
+            // A valid envelope with an absent activity reaches the first Review and
+            // stops there, before publication or any unrelated quote/source reads.
+            var result = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+            Assert.AreEqual(Sr5RecoveryOutcome.Unknown, result.Outcome);
+            Assert.AreEqual(observed.Captures, owners.Captures,
+                "Only the duplicate immutable first-review observation may be omitted; injected queries must still observe it.");
+            Assert.IsNull(result.Operation);
+            var after = store.Get(fixture.WorkspaceId).Value!;
+            Assert.AreEqual(JsonSerializer.Serialize(observed.Saved), JsonSerializer.Serialize(after));
+        }
+    }
+
+    private sealed class RecoveryQueries(ICharacterFileQueries inner) : ICharacterFileQueries
+    {
+        public CharacterFileSummary ParseSummary(CharacterDocument document) => inner.ParseSummary(document);
+        public CharacterValidationResult Validate(CharacterDocument document) => inner.Validate(document);
+    }
+
+    private sealed class RecoveryParser : ICharacterFileService
+    {
+        private readonly CharacterFileService inner = new();
+        public CharacterFileSummary ParseSummaryFromXml(string xml) => inner.ParseSummaryFromXml(xml);
+        public CharacterValidationResult ValidateXml(string xml) => inner.ValidateXml(xml);
+        public string ApplyMetadataUpdate(string xml, CharacterMetadataUpdate update) => inner.ApplyMetadataUpdate(xml, update);
+    }
+
+    private sealed class RecoveryOwners : IOwnerContextLeaseAccessor
+    {
+        internal int Captures;
+        public OwnerScope Current => OwnerScope.LocalSingleUser;
+        public OwnerContextStamp Capture() { ++Captures; return new(Current, "natural-recovery-observation-test", 0); }
+        public bool TryAcquire(OwnerContextStamp expected,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
+        {
+            lease = expected == Capture() ? new RecoveryLease(expected) : null;
+            return lease is not null;
+        }
+        private sealed class RecoveryLease(OwnerContextStamp stamp) : IOwnerContextLease
+        {
+            public OwnerContextStamp Stamp => stamp;
+            public void Dispose() { }
+        }
+    }
 
     [TestMethod]
     public void Local_reservation_at_import_boundary_recovers_original_operation_without_reapplying()

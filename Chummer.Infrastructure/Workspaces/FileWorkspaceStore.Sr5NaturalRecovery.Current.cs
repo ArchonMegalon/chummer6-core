@@ -178,13 +178,18 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
                 if (HasPendingGearEquipment(saved)) return new(Sr5RecoveryOutcome.Unavailable);
                 token.ThrowIfCancellationRequested();
-                Sr5RecoveryReview Review()
+                Sr5RecoveryReview Review(bool readObservationValidated = false)
                 {
                     using var scope = current is null ? (sources as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope() : null;
-                    return Tx.Review(stamp.Owner, saved, command.Request, RecoverySources(current, scope ?? sources),
+                    return Tx.Review(stamp.Owner, saved, command.Request, RecoverySources(current, scope ?? sources, readObservationValidated),
                         RecoveryRuntime(current), RecoveryBinding(path, stamp, saved, current), LearningContext5703(current, saved));
                 }
-                var review = Review();
+                // The leased read just validated this exact retained observation.
+                // Only immutable queries may reuse it for the first review; the
+                // sourcebook fallback and every publication review stay fresh.
+                var review = Review(readObservationValidated:
+                    _retainedCharacterQueries is Chummer.Infrastructure.Xml.XmlCharacterFileQueries
+                        { HasImmutableEvaluationQueries2764: true });
                 if (continuation is not null && (project is null
                     || SessionPlayEncoding.Digest(RecoverySessionBinding(path, saved, current, stamp, project))
                         != SessionPlayEncoding.Digest(continuation.Intent.Review.Canonical)))
