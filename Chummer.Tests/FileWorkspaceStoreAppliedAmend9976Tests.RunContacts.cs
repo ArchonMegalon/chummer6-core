@@ -112,20 +112,43 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         CollectionAssert.AreEqual(new[] { RunContactA, RunContactB }, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
 
         // A+B -> B removes A explicitly; a canceled clear leaves B selected.
-        Assert.AreEqual(WorkspaceWizardOutcome.Applied,
-            CommitRunContacts(f, PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactB))).Outcome);
+        var remove = PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactB));
+        var removed = CommitRunContacts(f, remove);
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied, removed.Outcome, removed.Error);
+        Assert.IsNotNull(removed.Receipt);
         var clear = PreviewRunContacts(f, RunContactsRequest(f, reward));
         f.Reopen();
         CollectionAssert.AreEqual(new[] { RunContactB }, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
         Assert.AreEqual(WorkspaceWizardOutcome.Applied, CommitRunContacts(f, clear).Outcome);
         f.Reopen();
-        Assert.AreEqual(0, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
-        Assert.AreEqual(reward, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.RewardId);
-        Assert.AreEqual(original.Document.Content, f.ReadCurrent().Document.Content);
-        var clearedRevision = f.ReadCurrent().ContentRevision;
-        Assert.AreEqual(WorkspaceWizardOutcome.Replayed, CommitRunContacts(f, command).Outcome);
-        Assert.AreEqual(clearedRevision, f.ReadCurrent().ContentRevision);
-        Assert.AreEqual(0, f.ReadCurrent().Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
+        var cleared = f.ReadCurrent();
+        Assert.AreEqual(0, cleared.Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
+        Assert.AreEqual(reward, cleared.Document.AuxiliaryState.RunContactPlan!.RewardId);
+        Assert.AreEqual(original.Document.Content, cleared.Document.Content);
+
+        // The amendment restored a new private closure. The original A+B operation
+        // remains in its imported history, so it cannot acknowledge a local write.
+        Assert.IsNotNull(cleared.LocalHistory);
+        Assert.IsTrue(cleared.LocalHistory.IsValid(cleared.ContentRevision));
+        Assert.IsTrue(cleared.LocalHistory.IsImportedRevision(committed.Receipt.CommittedRevision));
+        Assert.AreEqual(committed.Receipt, cleared.Document.AuxiliaryState.WorkspaceWizardReceipts!
+            .Single(row => row.OperationId == request.OperationId));
+        var priorHistory = CommitRunContacts(f, command);
+        Assert.AreEqual(WorkspaceWizardOutcome.Rejected, priorHistory.Outcome, priorHistory.Error);
+        Assert.IsNull(priorHistory.Receipt);
+
+        // The removal was committed locally after the amendment. Recover its exact
+        // receipt across the later clear and reopen without reinstating B.
+        Assert.IsTrue(cleared.CanReplayReceipt(removed.Receipt.CommittedRevision));
+        var localReplay = CommitRunContacts(f, remove);
+        Assert.AreEqual(WorkspaceWizardOutcome.Replayed, localReplay.Outcome, localReplay.Error);
+        Assert.AreEqual(removed.Receipt, localReplay.Receipt);
+        f.Reopen();
+        var after = f.ReadCurrent();
+        Assert.AreEqual(cleared.ContentRevision, after.ContentRevision);
+        Assert.AreEqual(cleared.SavedRevision, after.SavedRevision);
+        Assert.AreEqual(cleared.Document.AuxiliaryStateDigest, after.Document.AuxiliaryStateDigest);
+        Assert.AreEqual(0, after.Document.AuxiliaryState.RunContactPlan!.ContactIds.Count);
     }
 
     [TestMethod]
