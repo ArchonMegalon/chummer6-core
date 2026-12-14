@@ -37,6 +37,11 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             fixture.Finalizer.Confirm(new(state.Binding, review.PreviewDigest, review.Plan!.PlanDigest,
                 "natural-recovery-first-review", true) { StartingCash = cash }).Outcome);
 
+        // The ordinary finalizer writes a local runner without a frozen rule
+        // environment. Opening that record in a retained-capable store alone
+        // would take the legacy path for every query implementation.
+        CaptureRecoveryEnvironment(fixture);
+
         ICharacterFileQueries queries = queryKind switch
         {
             "wrapped-queries" => new RecoveryQueries(fixture.Queries),
@@ -56,7 +61,8 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             // Entry, recovery read, gear admission and its storage observation;
             // an injected query/parser also requires the source-read observation.
             Assert.AreEqual(queryKind == "immutable" ? 4 : 5, observed.Captures);
-            Assert.IsTrue(owners.Captures > observed.Captures, "The screen read must still close with a fresh observation.");
+            Assert.AreEqual(observed.Captures + 2, owners.Captures,
+                "The screen must still revalidate the retained environment and its owner after projection.");
             var request = new Sr5RecoveryRequest(fixture.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
                 Sr5RecoveryAction.Start, CharacterSr5HealingTrack.Physical, Start, Start);
             var command = new Sr5RecoveryCommand(request, owners.Current.NormalizedValue,
@@ -76,9 +82,25 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             Assert.AreEqual(observed.Captures, owners.Captures,
                 "Only the duplicate immutable first-review observation may be omitted; injected queries must still observe it.");
             Assert.IsNull(result.Operation);
-            var after = store.Get(fixture.WorkspaceId).Value!;
+            // The generic Get deliberately refuses a runner with an active environment.
+            var after = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, _, _, _) => saved);
             Assert.AreEqual(JsonSerializer.Serialize(observed.Saved), JsonSerializer.Serialize(after));
         }
+    }
+
+    private static void CaptureRecoveryEnvironment(CharacterCreationFinalizationServiceTests.ReadyContext fixture)
+    {
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+        var bridge = new WorkspaceRoamingRuleEnvironmentBridge(store, owners, fixture.Resolver, fixture.Queries);
+        using var exported = bridge.Export(owners.Capture(), fixture.WorkspaceId);
+        using var review = bridge.ReviewLocalCapture(owners.Capture(), exported);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome,
+            string.Join(",", review.Result.Blockers ?? []));
+        var captured = bridge.ConfirmLocalCapture(review);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, captured.Outcome,
+            string.Join(",", captured.Blockers ?? []));
     }
 
     private sealed class RecoveryQueries(ICharacterFileQueries inner) : ICharacterFileQueries
