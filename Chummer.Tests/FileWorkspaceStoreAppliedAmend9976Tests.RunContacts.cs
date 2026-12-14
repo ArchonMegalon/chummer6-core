@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
@@ -131,8 +132,12 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.IsNotNull(cleared.LocalHistory);
         Assert.IsTrue(cleared.LocalHistory.IsValid(cleared.ContentRevision));
         Assert.IsTrue(cleared.LocalHistory.IsImportedRevision(committed.Receipt.CommittedRevision));
-        Assert.AreEqual(committed.Receipt, cleared.Document.AuxiliaryState.WorkspaceWizardReceipts!
-            .Single(row => row.OperationId == request.OperationId));
+        // Deserialization may materialize ContactIds as a list instead of the
+        // original array. Compare the complete serialized receipt, including order.
+        var retained = cleared.Document.AuxiliaryState.WorkspaceWizardReceipts!
+            .Single(row => row.OperationId == request.OperationId);
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(committed.Receipt),
+            JsonSerializer.SerializeToUtf8Bytes(retained));
         var priorHistory = CommitRunContacts(f, command);
         Assert.AreEqual(WorkspaceWizardOutcome.Rejected, priorHistory.Outcome, priorHistory.Error);
         Assert.IsNull(priorHistory.Receipt);
@@ -142,7 +147,9 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.IsTrue(cleared.CanReplayReceipt(removed.Receipt.CommittedRevision));
         var localReplay = CommitRunContacts(f, remove);
         Assert.AreEqual(WorkspaceWizardOutcome.Replayed, localReplay.Outcome, localReplay.Error);
-        Assert.AreEqual(removed.Receipt, localReplay.Receipt);
+        Assert.IsNotNull(localReplay.Receipt);
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(removed.Receipt),
+            JsonSerializer.SerializeToUtf8Bytes(localReplay.Receipt));
         f.Reopen();
         var after = f.ReadCurrent();
         Assert.AreEqual(cleared.ContentRevision, after.ContentRevision);
