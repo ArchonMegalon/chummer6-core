@@ -123,7 +123,9 @@ public static class WorkspaceWizardTransaction
         if (!ValidLedger(saved.Id, saved.ContentRevision, rows)) throw new InvalidDataException("Wizard receipt history is invalid.");
         var prior = rows?.SingleOrDefault(r => r.OperationId == request.OperationId);
         if (prior is null) return new(WorkspaceWizardOutcome.NotFound);
-        return prior.OwnerId == owner && prior.CommandDigest == RequestDigest(request)
+        return saved.CanReplayReceipt(prior.CommittedRevision) && prior.WorkspaceId == request.WorkspaceId
+            && prior.PreviousRevision == request.ExpectedContentRevision
+            && prior.OwnerId == owner && prior.CommandDigest == RequestDigest(request)
             ? new(WorkspaceWizardOutcome.Replayed, Receipt: prior)
             : new(WorkspaceWizardOutcome.Rejected, Error: "The wizard operation identity was already used for another request.");
     }

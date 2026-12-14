@@ -1126,6 +1126,326 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.IsFalse(WorkspaceWizardTransaction.Valid(alias with { Action = new WorkspaceAliasEdit("\ud800") }));
     }
 
+    [TestMethod]
+    public void AppliedAmend9976_Condition_change_reopens_once_with_original_rules_and_receipt()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: sources =>
+        {
+            var xml = XElement.Parse(CreatePriorityImport10101(sources));
+            xml.SetElementValue("physicalcmfilled", 0);
+            xml.SetElementValue("stuncmfilled", 1);
+            return xml.ToString(SaveOptions.DisableFormatting);
+        });
+        var stamp = f.Owners.Capture();
+        var before = f.ReadCurrent();
+        CharacterConditionMonitorSection ReadMonitor()
+        {
+            var files = new CharacterFileService();
+            var codecs = new Chummer.Rulesets.Hosting.RulesetWorkspaceCodecResolver(
+                [new Chummer.Rulesets.Sr5.Sr5WorkspaceCodec(new XmlCharacterFileQueries(files),
+                    new XmlCharacterSectionQueries(new CharacterSectionService()), new XmlCharacterMetadataCommands(files))]);
+            Assert.IsTrue(f.Owners.TryAcquire(stamp, out var display));
+            using (display)
+            {
+                var result = f.Store.GetCurrentDisplayConditionMonitor(f.Owners, stamp, display!, f.Id, codecs);
+                Assert.IsTrue(result.Success, result.Error);
+                return result.Value!;
+            }
+        }
+        var monitor = ReadMonitor();
+        Assert.IsTrue(monitor.SourceDerivedEditAvailable);
+        Assert.AreEqual(0, monitor.PhysicalFilled);
+        Assert.AreEqual(1, monitor.StunFilled);
+        var edit = new WorkspaceConditionCorrection(true, monitor.PhysicalFilled,
+            monitor.PhysicalTrack + monitor.PhysicalOverflow, 3, monitor.SourceAuthorityDigest!, Confirmed: true);
+        var request = new WorkspaceWizardRequest(f.Id, before.ContentRevision,
+            WorkspaceWizardTransaction.OperationIdentity(f.Id, before.ContentRevision, edit), edit);
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var preview = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+            Assert.IsNotNull(preview.Command);
+            var path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+            byte[] unchanged = File.ReadAllBytes(path);
+            Assert.ThrowsExactly<OperationCanceledException>(() =>
+                f.Store.CommitWizardMutation(f.Owners, stamp, lease!, preview.Command!, new CancellationToken(true)));
+            var wrongStamp = stamp with { TransitionRevision = stamp.TransitionRevision + 1 };
+            Assert.AreEqual(WorkspaceWizardOutcome.Rejected,
+                f.Store.CommitWizardMutation(f.Owners, wrongStamp, lease!, preview.Command!).Outcome);
+            var wrongSource = edit with { SourceAuthorityDigest = new string('0', 64) };
+            var altered = request with
+            {
+                Action = wrongSource,
+                OperationId = WorkspaceWizardTransaction.OperationIdentity(f.Id, before.ContentRevision, wrongSource)
+            };
+            Assert.AreEqual(WorkspaceWizardOutcome.Rejected,
+                f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, altered).Outcome);
+            Assert.AreEqual(WorkspaceWizardOutcome.Rejected,
+                f.Store.CommitWizardMutation(f.Owners, stamp, lease!,
+                    preview.Command! with { BindingDigest = new string('0', 64) }).Outcome);
+            CollectionAssert.AreEqual(unchanged, File.ReadAllBytes(path));
+            var committed = f.Store.CommitWizardMutation(f.Owners, stamp, lease!, preview.Command!);
+            Assert.AreEqual(WorkspaceWizardOutcome.Applied, committed.Outcome, committed.Error);
+            Assert.IsNotNull(committed.Receipt);
+        }
+
+        f.Reopen();
+        var after = f.ReadCurrent();
+        Assert.AreEqual(before.ContentRevision + 1, after.ContentRevision);
+        Assert.AreEqual(after.ContentRevision, after.SavedRevision);
+        var current = ReadMonitor();
+        Assert.AreEqual(3, current.PhysicalFilled);
+        Assert.AreEqual(1, current.StunFilled);
+        Assert.AreEqual(monitor.PhysicalTrack, current.PhysicalTrack);
+        Assert.AreEqual(monitor.PhysicalOverflow, current.PhysicalOverflow);
+        var receipt = after.Document.AuxiliaryState.WorkspaceWizardReceipts!.Single(r => r.OperationId == request.OperationId);
+        Assert.AreEqual(WorkspaceWizardTransaction.RequestDigest(request), receipt.CommandDigest);
+        Assert.AreEqual(WorkspaceWizardTransaction.Hash(after.Document.Content), receipt.PayloadDigest);
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lookup));
+        using (lookup)
+        {
+            var result = f.Store.LookupWizardMutation(f.Owners, stamp, lookup!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Replayed, result.Outcome, result.Error);
+            Assert.AreEqual(receipt, result.Receipt);
+        }
+        Assert.AreEqual(after.ContentRevision, f.ReadCurrent().ContentRevision);
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_Active_skill_receipt_lookup_after_alias_save_is_read_only()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: sources =>
+        {
+            var character = XElement.Parse(CreatePriorityImport10101(sources,
+                fundAthletics: true, includeExplicitMember: true));
+            character.SetElementValue("karma", 100);
+            return character.ToString(SaveOptions.DisableFormatting);
+        });
+        var before = f.ReadCurrent();
+        Assert.IsNotNull(before.LocalHistory);
+        Assert.IsTrue(before.LocalHistory!.IsValid(before.ContentRevision));
+        Assert.AreEqual(0, XElement.Parse(before.Document.Content).Element("expenses")!.Elements("expense").Count());
+        var stamp = f.Owners.Capture();
+        var expenseId = Guid.NewGuid();
+        CharacterCareerActiveSkillAdvanceQuote skill;
+        WorkspaceWizardRequest request;
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var purchaseLease));
+        using (purchaseLease)
+        {
+            var catalog = f.Store.ReadWizardAdvancement(f.Owners, stamp, purchaseLease!,
+                f.Id, before.ContentRevision, attributes: false);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, catalog.Outcome, catalog.Error);
+            skill = catalog.ActiveSkills.Single(row => row.Name == "Pistols");
+            Assert.IsTrue(skill.CanAdvance);
+            Assert.IsTrue(skill.KarmaCost > 0);
+            var purchase = new WorkspaceActiveSkillAdvance(skill, skill.RuleDigest, true, expenseId,
+                new DateTime(2026, 12, 14, 12, 0, 0, DateTimeKind.Unspecified));
+            request = new WorkspaceWizardRequest(f.Id, before.ContentRevision,
+                WorkspaceWizardTransaction.OperationIdentity(f.Id, before.ContentRevision, purchase), purchase);
+            var preview = f.Store.PreviewWizardMutation(f.Owners, stamp, purchaseLease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+            Assert.IsNotNull(preview.Command);
+            // The caller loses the successful purchase response and retains only its exact request.
+            _ = f.Store.CommitWizardMutation(f.Owners, stamp, purchaseLease!, preview.Command!);
+        }
+        var committed = f.ReadCurrent();
+        var receipt = committed.Document.AuxiliaryState.WorkspaceWizardReceipts!
+            .Single(row => row.OperationId == request.OperationId);
+        Assert.AreEqual(before.ContentRevision + 1, committed.ContentRevision);
+        Assert.AreEqual(committed.ContentRevision, committed.SavedRevision);
+        Assert.AreEqual(before.ContentRevision, receipt.PreviousRevision);
+        Assert.AreEqual(committed.ContentRevision, receipt.CommittedRevision);
+        Assert.AreEqual(stamp.Owner.NormalizedValue, receipt.OwnerId);
+        Assert.AreEqual(WorkspaceWizardTransaction.RequestDigest(request), receipt.CommandDigest);
+        Assert.AreEqual(WorkspaceWizardTransaction.Hash(committed.Document.Content), receipt.PayloadDigest);
+
+        const string alias = "unrelated alias after skill purchase";
+        _ = EditAlias10141(f.Store, f.Owners, f.Id, committed.ContentRevision, alias);
+        f.Reopen();
+        var current = f.ReadCurrent();
+        Assert.AreEqual(before.ContentRevision + 2, current.ContentRevision);
+        Assert.AreEqual(current.ContentRevision, current.SavedRevision);
+        Assert.IsNotNull(current.LocalHistory);
+        Assert.IsTrue(current.LocalHistory!.IsValid(current.ContentRevision));
+        Assert.IsTrue(current.CanReplayReceipt(receipt.CommittedRevision));
+        Assert.AreEqual(alias, XElement.Parse(current.Document.Content).Element("alias")!.Value);
+        string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] published = File.ReadAllBytes(path);
+        byte[] snapshot = JsonSerializer.SerializeToUtf8Bytes(current);
+        var lookupStamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(lookupStamp, out var lookupLease));
+        using (lookupLease)
+        {
+            var recovered = f.Store.LookupWizardMutation(f.Owners, lookupStamp, lookupLease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Replayed, recovered.Outcome, recovered.Error);
+            Assert.AreEqual(receipt, recovered.Receipt);
+            Assert.AreEqual(before.ContentRevision + 1, recovered.Receipt!.CommittedRevision);
+            CollectionAssert.AreEqual(published, File.ReadAllBytes(path));
+
+            var action = (WorkspaceActiveSkillAdvance)request.Action;
+            var collision = f.Store.LookupWizardMutation(f.Owners, lookupStamp, lookupLease!,
+                request with { Action = action with { ExpenseId = Guid.NewGuid() } });
+            Assert.AreEqual(WorkspaceWizardOutcome.Rejected, collision.Outcome, collision.Error);
+            Assert.IsNull(collision.Receipt);
+            CollectionAssert.AreEqual(published, File.ReadAllBytes(path));
+        }
+        var after = f.ReadCurrent();
+        CollectionAssert.AreEqual(snapshot, JsonSerializer.SerializeToUtf8Bytes(after));
+        CollectionAssert.AreEqual(published, File.ReadAllBytes(path));
+        Assert.AreEqual(2, after.Document.AuxiliaryState.WorkspaceWizardReceipts!.Count);
+        Assert.AreEqual(receipt, after.Document.AuxiliaryState.WorkspaceWizardReceipts
+            .Single(row => row.OperationId == request.OperationId));
+        var characterAfter = XElement.Parse(after.Document.Content);
+        Assert.AreEqual(skill.AvailableKarma - skill.KarmaCost, (int)characterAfter.Element("karma")!);
+        var expenses = characterAfter.Element("expenses")!.Elements("expense").ToArray();
+        Assert.AreEqual(1, expenses.Length);
+        Assert.AreEqual(expenseId, Guid.Parse(expenses[0].Element("guid")!.Value));
+        Assert.AreEqual("Karma", expenses[0].Element("type")!.Value);
+        Assert.AreEqual(-(decimal)skill.KarmaCost, (decimal)expenses[0].Element("amount")!);
+        var savedSkill = characterAfter.Element("newskills")!.Element("skills")!.Elements("skill")
+            .Single(row => Guid.Parse(row.Element("guid")!.Value) == skill.Identity.SkillId);
+        Assert.AreEqual(skill.Identity.SourceSkillId, Guid.Parse(savedSkill.Element("suid")!.Value));
+        Assert.AreEqual(skill.BasePoints, (int)savedSkill.Element("base")!);
+        Assert.AreEqual(skill.KarmaPoints + 1, (int)savedSkill.Element("karma")!);
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_Wizard_receipt_lookup_distinguishes_local_and_imported_history()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true);
+        var before = f.ReadCurrent();
+        const string alias = "receipt before import";
+        var receipt = EditAlias10141(f.Store, f.Owners, f.Id, before.ContentRevision, alias);
+        var committed = f.ReadCurrent();
+        var request = new WorkspaceWizardRequest(f.Id, receipt.PreviousRevision, receipt.OperationId, new WorkspaceAliasEdit(alias));
+        AssertWizardLookup10141(committed, receipt.OwnerId, request, WorkspaceWizardOutcome.Replayed, receipt);
+        _ = EditAlias10141(f.Store, f.Owners, f.Id, committed.ContentRevision, "later local revision");
+        var later = f.ReadCurrent();
+        Assert.IsNotNull(later.LocalHistory);
+        Assert.IsTrue(later.LocalHistory!.IsValid(later.ContentRevision));
+        Assert.IsTrue(later.ContentRevision > receipt.CommittedRevision);
+        Assert.IsTrue(later.CanReplayReceipt(receipt.CommittedRevision));
+        AssertWizardLookup10141(later, receipt.OwnerId, request, WorkspaceWizardOutcome.Replayed, receipt);
+
+        var closure = f.Export();
+        var importedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(Path.Combine(f.State, "wizard-imported"),
+            f.Queries, new FileWorkspaceStore.OriginTrustDomain(f.Trust));
+        var service = new WorkspacePrivateRuleSourceClosureRestoreService(importedStore, f.Owners, f.Queries);
+        using var review = service.Review(f.Owners.Capture(), closure.ExportPrivateBytes(), closure.Binding);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome,
+            string.Join(",", review.Result.Blockers ?? []));
+        var restored = service.Confirm(review, true);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, restored.Outcome,
+            string.Join(",", restored.Blockers ?? []));
+        var imported = importedStore.WithCurrentRuleEnvironment(f.Owners, f.Owners.Capture(), f.Id, (saved, _) => saved);
+        Assert.IsNotNull(imported.LocalHistory);
+        Assert.IsTrue(imported.LocalHistory!.IsValid(imported.ContentRevision));
+        Assert.IsTrue(imported.LocalHistory.IsImportedRevision(receipt.CommittedRevision));
+        Assert.AreEqual(receipt, imported.Document.AuxiliaryState.WorkspaceWizardReceipts!
+            .Single(row => row.OperationId == receipt.OperationId));
+        AssertWizardLookup10141(imported, receipt.OwnerId, request, WorkspaceWizardOutcome.Rejected);
+        AssertWizardLookup10141(imported, receipt.OwnerId, request with { OperationId = Guid.NewGuid() }, WorkspaceWizardOutcome.NotFound);
+
+        _ = EditAlias10141(importedStore, f.Owners, f.Id, imported.ContentRevision, "local revision after import");
+        var afterImport = importedStore.WithCurrentRuleEnvironment(f.Owners, f.Owners.Capture(), f.Id, (saved, _) => saved);
+        Assert.IsTrue(afterImport.ContentRevision > imported.ContentRevision);
+        AssertWizardLookup10141(afterImport, receipt.OwnerId, request, WorkspaceWizardOutcome.Rejected);
+
+        // A later import boundary cannot validate an earlier observation. Keep
+        // the original receipt ledger intact; do not edit the history itself.
+        var invalidHistory = committed with { LocalHistory = imported.LocalHistory };
+        Assert.IsFalse(invalidHistory.LocalHistory!.IsValid(invalidHistory.ContentRevision));
+        AssertWizardLookup10141(invalidHistory, receipt.OwnerId, request, WorkspaceWizardOutcome.Rejected);
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_Wizard_receipt_lookup_preserves_legacy_replay_on_a_later_revision()
+    {
+        var (saved, request, receipt) = WizardReceiptFixture10141();
+        Assert.IsNull(saved.LocalHistory);
+        Assert.IsTrue(saved.ContentRevision > receipt.CommittedRevision);
+        AssertWizardLookup10141(saved, receipt.OwnerId, request, WorkspaceWizardOutcome.Replayed, receipt);
+    }
+
+    [DataTestMethod]
+    [DataRow("owner")]
+    [DataRow("request")]
+    [DataRow("revision")]
+    [DataRow("missing")]
+    public void AppliedAmend9976_Wizard_receipt_lookup_preserves_collision_and_missing_behavior(string mismatch)
+    {
+        var (saved, request, receipt) = WizardReceiptFixture10141();
+        string owner = receipt.OwnerId;
+        switch (mismatch)
+        {
+            case "owner": owner = "another-owner"; break;
+            case "request": request = request with { Action = new WorkspaceAliasEdit("another alias") }; break;
+            case "revision": request = request with { ExpectedContentRevision = saved.ContentRevision }; break;
+            case "missing": request = request with { OperationId = Guid.NewGuid() }; break;
+        }
+        AssertWizardLookup10141(saved, owner, request,
+            mismatch == "missing" ? WorkspaceWizardOutcome.NotFound : WorkspaceWizardOutcome.Rejected);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AppliedAmend9976_Wizard_receipt_lookup_checks_workspace_and_original_revision(bool wrongWorkspace)
+    {
+        var (saved, request, receipt) = WizardReceiptFixture10141();
+        // Keep the command digest exact and the ledger self-consistent so these
+        // bindings cannot pass merely because its public hashes are valid.
+        receipt = wrongWorkspace
+            ? receipt with { WorkspaceId = new CharacterWorkspaceId("another-workspace") }
+            : receipt with { PreviousRevision = receipt.PreviousRevision - 1, CommittedRevision = receipt.CommittedRevision - 1 };
+        receipt = receipt with { ReceiptDigest = WorkspaceWizardTransaction.Hash(receipt with { ReceiptDigest = "" }) };
+        saved = saved with
+        {
+            Id = receipt.WorkspaceId,
+            Document = saved.Document with
+            {
+                State = saved.Document.State with
+                {
+                    AuxiliaryState = saved.Document.AuxiliaryState with { WorkspaceWizardReceipts = [receipt] }
+                }
+            }
+        };
+        Assert.AreEqual(WorkspaceWizardTransaction.RequestDigest(request), receipt.CommandDigest);
+        AssertWizardLookup10141(saved, receipt.OwnerId, request, WorkspaceWizardOutcome.Rejected);
+    }
+
+    private static (WorkspaceStoredDocument Saved, WorkspaceWizardRequest Request, WorkspaceWizardReceipt Receipt)
+        WizardReceiptFixture10141()
+    {
+        var request = new WorkspaceWizardRequest(new CharacterWorkspaceId("wizard-replay10141"), 7,
+            Guid.Parse("11111111-2222-3333-4444-555555555555"), new WorkspaceAliasEdit("saved alias"));
+        var document = new WorkspaceDocument("<character><alias>saved alias</alias></character>", "sr5");
+        var receipt = new WorkspaceWizardReceipt(request.WorkspaceId, "fixture-owner", request.OperationId,
+            WorkspaceWizardTransaction.RequestDigest(request), 7, 8, WorkspaceWizardTransaction.Hash(document.Content), null, "", null);
+        receipt = receipt with { ReceiptDigest = WorkspaceWizardTransaction.Hash(receipt) };
+        document = document with
+        {
+            State = document.State with
+            {
+                AuxiliaryState = document.AuxiliaryState with { WorkspaceWizardReceipts = [receipt] }
+            }
+        };
+        return (new WorkspaceStoredDocument(request.WorkspaceId, document, 9, 9, DateTimeOffset.UnixEpoch), request, receipt);
+    }
+
+    private static void AssertWizardLookup10141(WorkspaceStoredDocument saved, string owner, WorkspaceWizardRequest request,
+        WorkspaceWizardOutcome outcome, WorkspaceWizardReceipt? receipt = null)
+    {
+        Assert.IsTrue(WorkspaceWizardTransaction.ValidLedger(saved.Id, saved.ContentRevision,
+            saved.Document.AuxiliaryState.WorkspaceWizardReceipts));
+        byte[] before = JsonSerializer.SerializeToUtf8Bytes(saved);
+        var result = WorkspaceWizardTransaction.Lookup(saved, owner, request);
+        Assert.AreEqual(outcome, result.Outcome, result.Error);
+        Assert.AreEqual(receipt, result.Receipt);
+        CollectionAssert.AreEqual(before, JsonSerializer.SerializeToUtf8Bytes(saved));
+    }
+
     internal static WorkspaceWizardReceipt EditAlias10141(FileWorkspaceStore store, IOwnerContextLeaseAccessor owners,
         CharacterWorkspaceId id, long revision, string alias)
     {
