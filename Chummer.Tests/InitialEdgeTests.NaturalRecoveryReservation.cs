@@ -442,7 +442,7 @@ public sealed partial class InitialEdgeTests
         internal string RunnerPath => Directory.EnumerateFiles(Context.Directory, Id + ".json", SearchOption.AllDirectories).Single();
         internal string IntentPath => Directory.EnumerateFiles(Context.Directory, "000001.recovery-intent.json", SearchOption.AllDirectories).Single();
         internal string ArchivePath => RunnerPath + ".recovery-continuations.v1.json";
-        internal ReservationResolutionFixture() => Finalize(Context);
+        internal ReservationResolutionFixture() => InitialEdgeTests.Finalize(Context);
         internal FileSessionLedgerStore Journal() => new(Context.Directory);
         internal IReadOnlyList<SessionNaturalRecoveryStored> Stored() => Journal().Inspect(OwnerScope.LocalSingleUser, Id, r => r!.ReadNaturalRecoveries());
         internal Sr5RecoveryRequest Request() => new(Context.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
