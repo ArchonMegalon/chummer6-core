@@ -194,7 +194,7 @@ public static class CharacterCareerActiveSkillAdvanceRules
         try
         {
             int savedSkillKarma = checked(current.KarmaPoints + 1);
-            int savedCharacterKarma = checked(current.AvailableKarma - current.KarmaCost);
+            int savedCharacterKarma = BalanceAfterAdvance(current);
             int targetRating = checked(current.TotalBaseRating + 1);
             plan = new CharacterCareerActiveSkillAdvancePlan(
                 current.Identity,
@@ -216,6 +216,50 @@ public static class CharacterCareerActiveSkillAdvanceRules
         {
             return false;
         }
+    }
+
+    private static int BalanceAfterAdvance(CharacterCareerActiveSkillAdvanceQuote reviewed)
+        => checked(reviewed.AvailableKarma - reviewed.KarmaCost);
+
+    /// <summary>
+    /// Projects the quote at the time of a purchase after an unrelated balance change.
+    /// The caller must separately verify the original operation and its expense.
+    /// </summary>
+    public static bool TryProjectSavedQuote(
+        CharacterCareerActiveSkillAdvanceQuote? reviewed,
+        CharacterCareerActiveSkillAdvanceQuote? current,
+        out CharacterCareerActiveSkillAdvanceQuote saved)
+    {
+        saved = UnavailableQuote();
+        if (reviewed is null || current is null
+            || !IsCoherent(reviewed) || !reviewed.CanAdvance || !IsCoherent(current)
+            || current.Identity != reviewed.Identity
+            || current.SourceRevision != reviewed.SourceRevision
+            || current.RuleDigest != reviewed.RuleDigest
+            || current.Name != reviewed.Name || current.SkillCategory != reviewed.SkillCategory
+            || current.BasePoints != reviewed.BasePoints || current.RatingMaximum != reviewed.RatingMaximum
+            || current.KarmaPoints != reviewed.KarmaPoints + 1
+            || current.TotalBaseRating != reviewed.TotalBaseRating + 1)
+        {
+            return false;
+        }
+
+        // At the same rating and rule digest, the next price is independent of
+        // the balance. Eligibility and the logical revision depend on it.
+        var original = current with { AvailableKarma = BalanceAfterAdvance(reviewed) };
+        var blocker = ExpectedBlocker(original);
+        bool canAdvance = blocker == CharacterCareerActiveSkillAdvanceBlocker.None;
+        saved = original with
+        {
+            Blocker = blocker,
+            CanAdvance = canAdvance,
+            LogicalRevision = CalculateLogicalRevision(
+                original.Identity, original.Name, original.SkillCategory,
+                original.BasePoints, original.KarmaPoints, original.TotalBaseRating,
+                original.RatingMaximum, original.AvailableKarma, original.KarmaCost,
+                canAdvance, blocker, original.SourceRevision, original.RuleDigest)
+        };
+        return true;
     }
 
     public static bool IsCoherent(CharacterCareerActiveSkillAdvanceQuote? quote)

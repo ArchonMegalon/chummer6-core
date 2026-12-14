@@ -42,6 +42,49 @@ public sealed class CharacterCareerActiveSkillAdvanceRulesTests
     }
 
     [TestMethod]
+    public void Saved_quote_preserves_original_balance_and_eligibility_after_unrelated_spending_or_rewards()
+    {
+        foreach (var (before, now) in new[] { (20, 1), (10, 30) })
+        {
+            Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(
+                Input(3, 1, before), out var reviewed));
+            Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(
+                Input(4, 2, before - 8), out var original));
+            Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(
+                Input(4, 2, now), out var current));
+            Assert.AreNotEqual(original.CanAdvance, current.CanAdvance);
+            Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryProjectSavedQuote(
+                reviewed, current, out var saved));
+            Assert.AreEqual(original, saved);
+            Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.IsCoherent(saved));
+            Assert.AreEqual(now, current.AvailableKarma);
+        }
+    }
+
+    [TestMethod]
+    public void Saved_quote_requires_the_same_source_rules_and_exact_successor()
+    {
+        Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(Input(3, 1, 20), out var reviewed));
+        Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(Input(3, 1, 2), out var blocked));
+        Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(Input(4, 2, 30), out var current));
+        Assert.IsFalse(CharacterCareerActiveSkillAdvanceRules.TryProjectSavedQuote(blocked, current, out _));
+        Assert.IsFalse(CharacterCareerActiveSkillAdvanceRules.TryProjectSavedQuote(
+            reviewed, current with { AvailableKarma = 29 }, out _));
+        foreach (var different in new[]
+        {
+            Input(3, 1, 30),
+            Input(5, 3, 30),
+            Input(4, 1, 30),
+            Input(4, 2, 30) with { RawRuleState = "<settings>changed</settings>" },
+            Input(4, 2, 30) with { RawSourceState = "<skill>changed</skill>" }
+        })
+        {
+            Assert.IsTrue(CharacterCareerActiveSkillAdvanceRules.TryCreateQuote(different, out var quote));
+            Assert.IsFalse(CharacterCareerActiveSkillAdvanceRules.TryProjectSavedQuote(reviewed, quote, out _));
+        }
+    }
+
+    [TestMethod]
     public void New_skill_uses_new_cost_and_add_skill_undo_type()
     {
         CharacterCareerActiveSkillAdvanceInput input = Input(rating: 0, karma: 0, availableKarma: 20) with
