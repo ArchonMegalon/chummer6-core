@@ -26,26 +26,32 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
 
     private SessionApiResult<SessionDashboardProjection> GetCharacterProjection(OwnerScope owner, string characterId,
         Action<SessionConditionTransferBinding>? observe)
-        => Guard(() => store.Execute(owner, characterId, tx => {
-            var origin = Origin(tx, owner, characterId, out var current, refreshUnused: true, observe: observe);
-            var operations = tx.ReadOperations();
-            var pending = operations.LastOrDefault(o => o.Result is null);
-            if (pending is not null) throw new SessionPlayException(SessionPlayFailures.Unavailable("pending-operation-requires-recovery")
-                with { OperationId = pending.Intent.OperationId });
-            var history = History(operations);
-            var snapshot = Replay(tx, origin, history, operations.LastOrDefault(o => o.Result?.Snapshot is not null)?.Intent.OperationId ?? "", out var elemental);
-            CheckReplay(tx, operations, snapshot);
-            var capabilityHistory = CapabilityHistory7494(tx);
-            SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history, capabilityHistory);
-            snapshot = snapshot with { BaseCharacterVersion = CurrentPlayVersion5712(tx, current) };
-            return Dashboard(origin, snapshot, CurrentPlayBinding5712(tx, origin.Authority)) with {
-                ElementalEffects = elemental.Effects.Count == 0 ? null : elemental,
-                InitiativeUpgrade = SessionPlayInitiativeUpgrade5110.Offer(origin,
-                    SessionPlayMagicUpgrade5311.CurrentCapabilities(origin, current, history, capabilityHistory), snapshot),
-                MagicUpgrade = SessionPlayMagicUpgrade5311.Offer(origin, current, snapshot, capabilityHistory),
-                AmmunitionUpgrade11207 = SessionPlayAmmunitionUpgrade11207.Offer(origin, current, snapshot, capabilityHistory),
-                IndirectUpgrade = SessionPlayIndirectUpgrade5338.Offer(origin, current, snapshot, capabilityHistory) };
-        }));
+        => Guard(() => store.Execute(owner, characterId, tx =>
+            ProjectCharacter(tx, owner, characterId, observe, refreshUnused: true, out _)));
+
+    private SessionDashboardProjection ProjectCharacter(ISessionPlayTransaction tx, OwnerScope owner,
+        string characterId, Action<SessionConditionTransferBinding>? observe, bool refreshUnused,
+        out SessionPlayOrigin origin)
+    {
+        origin = Origin(tx, owner, characterId, out var current, refreshUnused, observe);
+        var operations = tx.ReadOperations();
+        var pending = operations.LastOrDefault(o => o.Result is null);
+        if (pending is not null) throw new SessionPlayException(SessionPlayFailures.Unavailable("pending-operation-requires-recovery")
+            with { OperationId = pending.Intent.OperationId });
+        var history = History(operations);
+        var snapshot = Replay(tx, origin, history, operations.LastOrDefault(o => o.Result?.Snapshot is not null)?.Intent.OperationId ?? "", out var elemental);
+        CheckReplay(tx, operations, snapshot);
+        var capabilityHistory = CapabilityHistory7494(tx);
+        SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history, capabilityHistory);
+        snapshot = snapshot with { BaseCharacterVersion = CurrentPlayVersion5712(tx, current) };
+        return Dashboard(origin, snapshot, CurrentPlayBinding5712(tx, origin.Authority)) with {
+            ElementalEffects = elemental.Effects.Count == 0 ? null : elemental,
+            InitiativeUpgrade = SessionPlayInitiativeUpgrade5110.Offer(origin,
+                SessionPlayMagicUpgrade5311.CurrentCapabilities(origin, current, history, capabilityHistory), snapshot),
+            MagicUpgrade = SessionPlayMagicUpgrade5311.Offer(origin, current, snapshot, capabilityHistory),
+            AmmunitionUpgrade11207 = SessionPlayAmmunitionUpgrade11207.Offer(origin, current, snapshot, capabilityHistory),
+            IndirectUpgrade = SessionPlayIndirectUpgrade5338.Offer(origin, current, snapshot, capabilityHistory) };
+    }
 
     public SessionApiResult<SessionOverlaySnapshot> ApplyCharacterPatches(OwnerScope owner, string characterId, SessionPatchRequest? request)
         => Guard(() => {

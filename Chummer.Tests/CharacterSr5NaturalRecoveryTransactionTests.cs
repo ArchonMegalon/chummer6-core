@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Xml.Linq;
 using System.Text.Json;
 using Chummer.Application.Characters;
 using Chummer.Application.Owners;
@@ -123,6 +125,192 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             string.Join(",", captured.Blockers ?? []));
     }
 
+    [TestMethod]
+    [DataRow("immutable")]
+    [DataRow("wrapped-queries")]
+    [DataRow("wrapped-parser")]
+    public void Native_recovery_store_read_reuses_only_its_private_immutable_sheet(string queryKind)
+    {
+        using var fixture = ReadyRecovery();
+        ICharacterFileQueries queries = queryKind switch
+        {
+            "wrapped-queries" => new RecoveryQueries(fixture.Queries),
+            "wrapped-parser" => new XmlCharacterFileQueries(new RecoveryParser()),
+            _ => fixture.Queries
+        };
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, queries);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            Assert.AreEqual(queryKind == "immutable", store.CanReuseRecoveryObservation);
+            if (queryKind != "immutable")
+            {
+                AssertRecoveryAdmissionRefused(store, owners, lease!, fixture);
+                return;
+            }
+            var observed = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, resolver, runtime, _, current) =>
+                {
+                    Assert.IsNull(current, "Native history must not be passed as imported Priority evidence.");
+                    string before = JsonSerializer.Serialize(saved);
+                    var first = Tx.ReadAuthority(saved, resolver, current);
+                    var second = Tx.ReadAuthority(saved, resolver, current);
+                    Assert.AreSame(first.Condition, second.Condition,
+                        "Only the concrete immutable store observation may share the complete sheet.");
+                    Assert.AreEqual(first.Condition, second.Condition);
+                    Assert.AreEqual(first.Source, second.Source);
+                    Assert.AreEqual(JsonSerializer.Serialize(first.Calendar), JsonSerializer.Serialize(second.Calendar));
+                    Assert.AreEqual(3, first.Physical);
+                    Assert.AreEqual(2, first.Stun);
+                    var (tracks, windows) = Tx.ReadTracks(saved, resolver, runtime, current);
+                    Assert.AreEqual(2, tracks.Count);
+                    Assert.IsTrue(windows.Count > 0);
+                    foreach (var track in tracks)
+                    {
+                        Assert.AreEqual(track.Track == CharacterSr5HealingTrack.Stun ? first.Stun : first.Physical,
+                            track.Quote.DamageBoxesBefore);
+                        Assert.AreEqual(track.Track == CharacterSr5HealingTrack.Stun
+                            ? first.Condition.StunRecoveryPool : first.Condition.PhysicalRecoveryPool, track.Quote.DicePool);
+                    }
+                    Assert.AreEqual(before, JsonSerializer.Serialize(saved));
+                    return (Saved: saved, Resolver: resolver, first.Condition);
+                });
+            Assert.ThrowsExactly<InvalidDataException>(() => Tx.ReadAuthority(observed.Saved, observed.Resolver),
+                "An escaped carrier must retire before the final store observation.");
+            var next = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, resolver, _, _) => Tx.ReadAuthority(saved, resolver));
+            Assert.AreEqual(observed.Condition, next.Condition);
+            Assert.AreNotSame(observed.Condition, next.Condition, "No sheet may cross store observations.");
+        }
+    }
+
+    [TestMethod]
+    [DataRow("mutable-resolver")]
+    [DataRow("mutable-book")]
+    [DataRow("revision")]
+    [DataRow("edition")]
+    [DataRow("content")]
+    [DataRow("owner")]
+    public void Native_recovery_observation_keeps_public_rereads_and_saved_owner_fences(string change)
+    {
+        using var fixture = ReadyRecovery();
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            void Read() => store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, resolver, _, _) =>
+                {
+                    var first = Tx.ReadAuthority(saved, resolver);
+                    if (change == "owner") { owners.Generation++; return first; }
+                    if (change is "mutable-resolver" or "mutable-book")
+                    {
+                        // A public adapter around the real immutable source cannot
+                        // inherit its private projection capability. Fail on the last
+                        // context read observed in a successful full authority read.
+                        var mutable = new RecoveryResolver(resolver) { WrapBooks = change == "mutable-book" };
+                        var fresh = Tx.ReadAuthority(saved, mutable);
+                        Assert.AreEqual(first.Condition, fresh.Condition);
+                        Assert.AreEqual(first.Source, fresh.Source);
+                        Assert.AreNotSame(first.Condition, fresh.Condition);
+                        int observedReads = mutable.WrapBooks ? mutable.BookReads : mutable.Reads;
+                        Assert.IsTrue(observedReads > 1);
+                        if (mutable.WrapBooks) mutable.FailBookAt = observedReads;
+                        else mutable.FailAt = observedReads;
+                        mutable.Reads = mutable.BookReads = 0;
+                        Assert.ThrowsExactly<InvalidDataException>(() => Tx.ReadAuthority(saved, mutable));
+                        Assert.AreEqual(observedReads, mutable.WrapBooks ? mutable.BookReads : mutable.Reads);
+                    }
+                    else
+                    {
+                        var changed = change switch
+                        {
+                            "revision" => saved with { ContentRevision = saved.ContentRevision + 1,
+                                SavedRevision = saved.SavedRevision + 1 },
+                            "edition" => saved with { Document = saved.Document with
+                                { State = saved.Document.State with { RulesetId = "sr6" } } },
+                            _ => saved with { Document = saved.Document with
+                                { State = saved.Document.State with { Payload = saved.Document.Content.Replace(
+                                    "<physicalcmfilled>3</physicalcmfilled>", "<physicalcmfilled>4</physicalcmfilled>",
+                                    StringComparison.Ordinal) } } }
+                        };
+                        if (change == "content") Assert.AreNotEqual(saved.Document.Content, changed.Document.Content);
+                        return Tx.ReadAuthority(changed, resolver);
+                    }
+                    return first;
+                });
+            if (change == "owner") Assert.ThrowsExactly<IOException>(Read);
+            else if (change is "mutable-resolver" or "mutable-book") Read();
+            else Assert.ThrowsExactly<InvalidDataException>(Read);
+        }
+    }
+
+    private static CharacterCreationFinalizationServiceTests.ReadyContext ReadyRecovery()
+    {
+        var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
+            beforeDrafts: xml =>
+            {
+                // Bind the ordinary native lifestyle semantics before finalization.
+                xml.SetElementValue(CharacterCreationLifestyleMechanicsRules.CapabilityElement,
+                    CharacterCreationLifestyleMechanicsRules.Capability);
+                xml.SetElementValue("physicalcmfilled", "3");
+                xml.SetElementValue("stuncmfilled", "2");
+                xml.Add(new XElement("calendar", new XElement("week",
+                    new XElement("guid", "346890ce-c71a-4b74-a27f-50a749faf396"),
+                    new XElement("year", 2081), new XElement("week", 12),
+                    new XElement("notes", ""), new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
+            });
+        var state = fixture.Finalizer.Load(new(fixture.WorkspaceId)).Value!;
+        var cash = state.StartingCashSource is { } source
+            ? new CharacterCreationStartingCashChoice(source.AuthorityDigest, source.Dice) : null;
+        var review = fixture.Finalizer.Review(new(state.Binding) { StartingCash = cash }).Value!;
+        Assert.IsTrue(review.CanConfirm);
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied,
+            fixture.Finalizer.Confirm(new(state.Binding, review.PreviewDigest, review.Plan!.PlanDigest,
+                "natural-recovery-native-observation", true) { StartingCash = cash }).Outcome);
+        CaptureRecoveryEnvironment(fixture);
+        return fixture;
+    }
+
+    private sealed class RecoveryResolver(ICharacterSourceDataResolver inner) : ICharacterSourceDataResolver
+    {
+        internal int Reads;
+        internal int FailAt;
+        internal bool WrapBooks;
+        internal int BookReads;
+        internal int FailBookAt;
+        public ICharacterSourceDataContext? TryCreateContext(string xml)
+        {
+            var context = ++Reads == FailAt ? null : inner.TryCreateContext(xml);
+            // ReadAuthority's opening context owns both book checks. Sheet
+            // contexts retain all of the concrete source's owner interfaces.
+            if (!WrapBooks || Reads != 1 || context is null) return context;
+            var proxy = DispatchProxy.Create<ICharacterSourceDataContext, RecoveryBookContext>();
+            var reader = (RecoveryBookContext)(object)proxy;
+            reader.Inner = context;
+            reader.DisableBook = () => ++BookReads == FailBookAt;
+            return proxy;
+        }
+    }
+
+    public class RecoveryBookContext : DispatchProxy
+    {
+        internal ICharacterSourceDataContext Inner = null!;
+        internal Func<bool> DisableBook = null!;
+        protected override object? Invoke(MethodInfo? method, object?[]? arguments)
+        {
+            if (method!.Name == nameof(ICharacterSourceDataContext.TryIsBookEnabled)
+                && arguments![0] is "SR5" && DisableBook())
+            {
+                arguments[1] = false;
+                return true;
+            }
+            return method.Invoke(Inner, arguments);
+        }
+    }
+
     private sealed class RecoveryQueries(ICharacterFileQueries inner) : ICharacterFileQueries
     {
         public CharacterFileSummary ParseSummary(CharacterDocument document) => inner.ParseSummary(document);
@@ -140,8 +328,9 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
     private sealed class RecoveryOwners : IOwnerContextLeaseAccessor
     {
         internal int Captures;
+        internal long Generation;
         public OwnerScope Current => OwnerScope.LocalSingleUser;
-        public OwnerContextStamp Capture() { ++Captures; return new(Current, "natural-recovery-observation-test", 0); }
+        public OwnerContextStamp Capture() { ++Captures; return new(Current, "natural-recovery-observation-test", Generation); }
         public bool TryAcquire(OwnerContextStamp expected,
             [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
         {

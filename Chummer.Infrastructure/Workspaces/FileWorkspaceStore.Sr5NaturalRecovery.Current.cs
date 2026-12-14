@@ -61,13 +61,18 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     private static ICharacterSourceDataResolver RecoverySources(GearCurrentEnvironment? current,
         ICharacterSourceDataResolver sources, bool readObservationValidated = false)
     {
-        if (current is null) return sources;
+        return current is null ? sources : RecoveryResolution(current, readObservationValidated).Resolver;
+    }
+
+    private static CharacterCreationRuleSourceResolution RecoveryResolution(GearCurrentEnvironment current,
+        bool readObservationValidated)
+    {
         if (!readObservationValidated || current.Capture.SourcebookSelection is not null)
             current.ValidateReadObservation();
         if (!current.Capture.MatchesOriginalCharacter(current.Stored.Document.Content))
             throw new IOException("recovery_current_capture_mismatch");
         return current.Capture.CreateCurrentEnvironmentResolution(current.Execution.ExecutionProfile,
-            current.Execution.ExecutionProfileFingerprint)?.Resolver
+            current.Execution.ExecutionProfileFingerprint)
             ?? throw new IOException("recovery_current_resolution_unavailable");
     }
 
@@ -103,9 +108,24 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         // The synchronous complete read just validated this exact environment.
         // With immutable queries, no intervening work changes its evaluation;
         // keep the final live observation below and all write/session observations.
-        var result = project(saved, RecoverySources(current, scope ?? sources,
-                readObservationValidated: CanReuseRecoveryObservation), RecoveryRuntime(current), binding,
-            LearningContext5703(current, saved));
+        bool immutable = CanReuseRecoveryObservation;
+        var resolution = current is null ? null : RecoveryResolution(current, immutable);
+        ICharacterSourceDataResolver resolver = resolution?.Resolver ?? scope ?? sources;
+        var imported = LearningContext5703(current, saved);
+        // Native recovery still uses the native sheet/history reader. Its separate
+        // retained context proves only this observation's immutable inputs; it is
+        // never passed as imported Priority evidence or carried into a write.
+        var native = immutable && imported is null && current is not null && current.Capture.SourcebookSelection is null
+            && CurrentCharacterRuleSourceSemantics.IsNativeExecutionProfile(current.Execution.ExecutionProfile,
+                current.Execution.ExecutionProfileFingerprint)
+            ? CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(saved,
+                current.Capture, _retainedCharacterQueries!) : null;
+        TResult result;
+        using (var observation = native is not null && current is not null
+            && native.SemanticsProfile == current.Execution.ExecutionProfile
+            && native.SemanticsFingerprint == current.Execution.ExecutionProfileFingerprint
+            ? Tx.NativeReadObservation.TryCreate(native, resolution!) : null)
+            result = project(saved, observation ?? resolver, RecoveryRuntime(current), binding, imported);
         current?.ValidateReadObservation(); RecoveryOwner(owners, lease, stamp);
         if (RecoveryBinding(path, stamp, saved, current) != binding) throw new IOException("recovery_observation_changed");
         return result;

@@ -11,19 +11,54 @@ public sealed record SessionNaturalRecoveryAbsence(Guid OperationId, string Comm
 public sealed partial class DurableSessionPlayService
 {
     public SessionApiResult<SessionNaturalRecoveryReview> ReviewNaturalRecovery(OwnerScope owner, string characterId,
-        Sr5RecoveryRequest request, ISessionNaturalRecoveryStore canonicalStore) => Guard(() => store.Execute(owner, characterId, tx =>
+        Sr5RecoveryRequest request, ISessionNaturalRecoveryStore canonicalStore)
+        => ReviewNaturalRecovery(owner, characterId, request, canonicalStore, null);
+
+    // An open Play screen must never silently become a new session. Project
+    // the current journal and review the request under the same transaction.
+    // The canonical quote and subsequent commit still make independent reads.
+    public SessionApiResult<SessionNaturalRecoveryReview> ReviewExistingNaturalRecovery(OwnerScope owner,
+        string characterId, Sr5RecoveryRequest request, ISessionNaturalRecoveryStore canonicalStore, long savedRevision)
+        => ReviewNaturalRecovery(owner, characterId, request, canonicalStore, savedRevision);
+
+    private SessionApiResult<SessionNaturalRecoveryReview> ReviewNaturalRecovery(OwnerScope owner, string characterId,
+        Sr5RecoveryRequest request, ISessionNaturalRecoveryStore canonicalStore, long? savedRevision)
+        => Guard(() => store.Execute(owner, characterId, tx =>
     {
         Require(request.WorkspaceId.Value == characterId && CharacterSr5NaturalRecoveryTransaction.ValidRequest(request), "recovery-request-invalid");
         // Inspect the original before resolving current source or creating any journal origin.
         Conflict(tx.ReadNaturalRecoveries().All(x => x.Intent.Command.Request.OperationId != request.OperationId), "recovery-original-needs-inspection");
-        var origin = Origin(tx, owner, characterId, out _);
+        SessionPlayOrigin origin;
+        SessionConditionTransferBinding? observed = null;
+        SessionOverlaySnapshot? projected = null;
+        if (savedRevision is { } expected)
+        {
+            Conflict(expected > 0 && tx.ReadOrigin() is not null, "recovery-original-session-required");
+            projected = ProjectCharacter(tx, owner, characterId, value => observed = value,
+                refreshUnused: false, out origin).Overlay;
+            Conflict(observed is not null && observed.SavedRevision == expected && observed.ContentRevision == expected,
+                "recovery-live-review-stale");
+            Require(projected.Play?.Condition5412 is not null && projected.Play.AiCondition10904 is null,
+                "recovery-condition-authority-required");
+            if (request.Action != Sr5RecoveryAction.Cancel)
+            {
+                Conflict(projected.Play!.Condition5412!.Current == SessionNaturalRecoveryRules.CanonicalCondition(observed!.Authority)
+                    && !SessionAmmunitionSettlementRules5712.RequiresSettlement(tx, observed.PlayCheckpoint5712),
+                    "recovery-requires-condition-transfer");
+            }
+        }
+        else origin = Origin(tx, owner, characterId, out _);
         var operations = tx.ReadOperations();
         Conflict(operations.All(x => x.Result is not null && x.Intent.OperationId != request.OperationId.ToString("D"))
             && tx.ReadConditionTransfers().All(x => x.Intent.Review.OperationId != request.OperationId.ToString("D")), "original-operation-needs-inspection");
         var current = canonicalStore.Review(owner, characterId, request);
+        // Only the display observation includes the live settlement checkpoint.
+        if (observed is not null)
+            Conflict(Digest(observed with { PlayCheckpoint5712 = null }) == Digest(current.Canonical),
+                "recovery-live-review-stale");
         Conflict(MatchesOrigin5082(origin.Authority, ValidateContinuation(tx, current.Canonical.Authority, current.Canonical)), "canonical-base-or-runtime-changed");
-        var snapshot = Replay(tx, origin, History(operations), operations.LastOrDefault(x => x.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
-        CheckReplay(tx, operations, snapshot);
+        var snapshot = projected ?? Replay(tx, origin, History(operations), operations.LastOrDefault(x => x.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
+        if (projected is null) CheckReplay(tx, operations, snapshot);
         Require(snapshot.Play?.Condition5412 is not null, "recovery-condition-authority-required");
         var review = new SessionNaturalRecoveryReview(current.Recovery, owner.NormalizedValue, characterId,
             origin.OverlayId, Digest(origin), snapshot.Play!.ReplicaCursor, operations.LastOrDefault()?.Ordinal ?? 0,

@@ -21,6 +21,28 @@ namespace Chummer.Tests;
 public sealed partial class InitialEdgeTests
 {
     [TestMethod]
+    public void Live_recovery_review_requires_an_existing_session_and_the_displayed_revision()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        using var live = fixture.Open();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request();
+        var play = live.Play;
+        var missing = play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical, 1);
+        Assert.AreEqual("recovery-original-session-required", missing.Failure?.Code);
+        Assert.IsNull(fixture.Journal().Inspect(owner, fixture.Id, r => r?.ReadOrigin()));
+        var expected = live.Review(request);
+        long revision = expected.Canonical.SavedRevision;
+        var stale = play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical, revision + 1);
+        Assert.AreEqual("recovery-live-review-stale", stale.Failure?.Code);
+        var actual = play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical, revision);
+        Assert.IsNull(actual.Failure, actual.Failure?.Code);
+        Assert.AreEqual(expected.Digest, actual.Payload!.Digest);
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
     public void Recovery_cannot_start_without_a_reservation_and_does_not_record_an_intent()
     {
         using var fixture = new ReservationResolutionFixture();
