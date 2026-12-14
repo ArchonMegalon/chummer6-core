@@ -66,8 +66,8 @@ class RuntimePackageLockTests(unittest.TestCase):
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
     def test_next_wave_candidate_is_bound_to_locally_validated_semantic_commit(self) -> None:
-        self.assertEqual("a74eb84068e88719967e12b53f69263c10be3611", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261213.219.sha74eb84068e88", runtime.PACKAGE_VERSION)
+        self.assertEqual("907cab44ab3a05d690dfe1c2fd8aba516800f482", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261213.222.sh907cab44ab3a0", runtime.PACKAGE_VERSION)
 
     def test_career_magic_intake_is_in_runtime_and_required_consumer_tests(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
@@ -1801,7 +1801,7 @@ class RuntimePackageWorkflowTests(unittest.TestCase):
     def test_source_and_consumer_have_independent_bounded_job_budgets(self) -> None:
         source, consumer, publisher = self.workflow_jobs()
         self.assertIn("    timeout-minutes: 355\n", source)
-        self.assertIn("    timeout-minutes: 45\n", consumer)
+        self.assertIn("    timeout-minutes: 75\n", consumer)
         for job in (source, consumer):
             with self.subTest(job=job[:80]):
                 self.assertNotIn("continue-on-error", job)

@@ -124,7 +124,7 @@ public sealed partial class FileWorkspaceStore
                 };
             }
             cancellationToken.ThrowIfCancellationRequested();
-            using var writeAdmission = new InitiationWriteAdmission5722(this, path, record, current, proposed, readmission);
+            var writeAdmission = new InitiationWriteAdmission5722(this, path, record, current, proposed, readmission);
             WriteRecordAtomically(path, record, WorkspaceWriteDisposition.ReplaceExisting,
                 beforeTargetReplace: () =>
                 {
@@ -133,9 +133,8 @@ public sealed partial class FileWorkspaceStore
                         || slot != ReadContinuationSlotUnderLease(path)
                         || beforeDigest != CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path))
                         || !admission.IsCurrent()) throw new IOException("initiation_authority_changed_before_replace");
-                    writeAdmission.ValidateFinalFence(record);
                     cancellationToken.ThrowIfCancellationRequested();
-                });
+                }, cancellation: cancellationToken, initiationAdmission: writeAdmission);
             wrote = true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException

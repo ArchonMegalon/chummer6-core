@@ -924,7 +924,8 @@ public sealed partial class FileWorkspaceStore :
         RewardWriteAdmission? rewardAdmission = null,
         CharacterCreationAugmentationReceipt? admittedCreationAugmentationReceipt = null,
         WorkspaceContinuationRestoreAdmission? continuationAdmission = null,
-        StarterDraftWriteAdmission? starterDraft = null)
+        StarterDraftWriteAdmission? starterDraft = null,
+        InitiationWriteAdmission5722? initiationAdmission = null)
     {
         cancellation.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
@@ -933,10 +934,12 @@ public sealed partial class FileWorkspaceStore :
         wizardAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
         freeSpriteConversionAdmission?.Claim(this, normalizedPath, record, disposition, admittedFreeSpriteConversionReceipt);
         rewardAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
+        initiationAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
         using var windowsPublicationLease = OperatingSystem.IsWindows() && closureAdmission?.UpdateOriginal is not null
             ? PinWindowsRuleUpdateDirectory(RuleUpdateDirectory(closureAdmission.Owner.Owner,
                 closureAdmission.Target.WorkspaceId, create: false)) : null;
-        record = PreserveRetainedRuleSources(normalizedPath, record, disposition, closureAdmission, freeSpriteConversionAdmission, starterDraft);
+        record = PreserveRetainedRuleSources(normalizedPath, record, disposition, closureAdmission,
+            freeSpriteConversionAdmission, starterDraft, initiationAdmission);
         ValidateConditionTransferWrite(normalizedPath, record, disposition);
         ValidateAugmentationWrite(normalizedPath, record, disposition, admittedAugmentationReceipt);
         ValidateCreationAugmentationWrite(normalizedPath, record, disposition, admittedCreationAugmentationReceipt,
@@ -1083,6 +1086,11 @@ public sealed partial class FileWorkspaceStore :
                 if (closureAdmission?.UpdateOriginal is not null)
                     FenceRuleUpdatePublication(normalizedPath, tempPath, closureAdmission, record);
                 freeSpriteConversionAdmission?.ValidateFinalFence(this, normalizedPath, record, recovery);
+                if (initiationAdmission is not null)
+                {
+                    initiationAdmission.ValidateFinalFence(record);
+                    cancellation.ThrowIfCancellationRequested();
+                }
                 File.Replace(tempPath, normalizedPath, destinationBackupFileName: null);
             }
             else

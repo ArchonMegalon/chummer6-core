@@ -534,6 +534,59 @@ public sealed partial class CharacterCreationSkillsService : ICharacterCreationS
         return new(CharacterCreationFoundationOutcomes.Success, state, normalized);
     }
 
+    // A sparse funded group needs catalog data to reproduce its member rows.
+    // Use the source-aware transaction for both preparation and the final storage check.
+    internal static bool NeedsGroupProjection(CharacterCreationSkillsDraft? draft)
+        => draft?.SkillGroups is { Count: > 0 } groups
+            && groups.Any(group => group.Rating > group.GrantedRating
+                && group.MemberSkillSourceIds.Any(id => !draft.Skills.Any(skill =>
+                    skill.Kind == CharacterCreationSkillKinds.Active && skill.SourceSkillId == id)));
+
+    // Finalization expands purchased groups from a validated native draft. Keep saved
+    // choices and grant-only projection semantics; imported omissions need their own proof.
+    internal static bool TryProjectFinalizationSkills(WorkspaceStoredDocument workspace,
+        CharacterCreationSkillsState? state, out IReadOnlyList<CharacterCreationSkillProjection> skills)
+    {
+        CharacterCreationSkillsDraft? draft = workspace.Document.AuxiliaryState.CharacterCreationSkillsDraft;
+        skills = draft?.Skills ?? [];
+        if (draft is null) return false;
+        var savedKeys = draft.Skills.Select(skill => (skill.Kind, skill.SourceSkillId)).ToHashSet();
+        var fundedMembers = draft.SkillGroups.Where(group => group.Rating > group.GrantedRating)
+            .SelectMany(group => group.MemberSkillSourceIds).ToHashSet(StringComparer.Ordinal);
+        if (fundedMembers.All(id => savedKeys.Contains((CharacterCreationSkillKinds.Active, id))))
+            return true;
+        if (state is null || state.Blockers.Count != 0
+            || !CharacterCreationSkillsDraftIntegrity.IsValidStateProjection(state)
+            || state.Binding.WorkspaceId != workspace.Id
+            || state.Binding.ContentRevision != workspace.ContentRevision
+            || state.Binding.SavedRevision != workspace.SavedRevision
+            || state.Binding.AuxiliaryStateDigest != workspace.Document.AuxiliaryStateDigest
+            || state.Binding.RawCharacterXmlDigest != CharacterCreationFinalizationProjector.ComputeRawCharacterXmlDigest(workspace.Document.Content)
+            || state.PendingDraft?.DraftDigest != draft.DraftDigest)
+            return false;
+
+        var blockers = new List<string>();
+        var projected = EvaluateAllocations(state.Authority, state.PrerequisiteDraft,
+            state.SelectedActiveSkillPoints, state.SelectedSkillGroupPoints,
+            state.AttributesDraft!.Attributes, state.MovementCapability,
+            draft.Allocations, draft.GroupAllocations, blockers, projectGroupMembers: true);
+        if (blockers.Count != 0
+            || projected.ActiveBudget.Total != draft.ActivePointTotal
+            || projected.ActiveBudget.Used != draft.ActivePointUsed
+            || projected.GroupBudget.Total != draft.SkillGroupPointTotal
+            || projected.GroupBudget.Used != draft.SkillGroupPointUsed
+            || projected.KnowledgeBudget.Total != draft.KnowledgePointTotal
+            || projected.KnowledgeBudget.Used != draft.KnowledgePointUsed
+            || projected.KnowledgeOverflow != draft.KnowledgePointOverflowToActive
+            || CharacterCreationSkillsDigest.Compute(projected.Groups) != CharacterCreationSkillsDigest.Compute(draft.SkillGroups)
+            || CharacterCreationSkillsDigest.Compute(projected.Skills.Where(skill => savedKeys.Contains((skill.Kind, skill.SourceSkillId))).ToArray())
+                != CharacterCreationSkillsDigest.Compute(draft.Skills))
+            return false;
+        skills = projected.Skills.Where(skill => savedKeys.Contains((skill.Kind, skill.SourceSkillId))
+            || skill.Kind == CharacterCreationSkillKinds.Active && fundedMembers.Contains(skill.SourceSkillId)).ToArray();
+        return true;
+    }
+
     // Pure current-environment bridge. Inputs are actual persisted choices and current
     // source authority; this path creates no completion request, draft, or receipt.
     internal static (IReadOnlyList<CharacterCreationSkillProjection> Skills,

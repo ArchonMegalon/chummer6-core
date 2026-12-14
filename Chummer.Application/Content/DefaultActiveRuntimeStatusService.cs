@@ -32,10 +32,9 @@ public sealed class DefaultActiveRuntimeStatusService : IActiveRuntimeStatusServ
             .ThenByDescending(entry => entry.Install.InstalledAtUtc ?? DateTimeOffset.MinValue)
             .ThenBy(entry => entry.Manifest.ProfileId, StringComparer.Ordinal)
             .First();
-        RuntimeInspectorProjection? runtimeProjection = _runtimeInspectorService.GetProfileProjection(
-            owner,
-            selected.Manifest.ProfileId,
-            selected.Manifest.RulesetId);
+        int warningCount = _runtimeInspectorService is DefaultRuntimeInspectorService defaultInspector
+            ? defaultInspector.GetActiveProfileWarningCount(owner, _ruleProfileRegistryService, entries, selected, rulesetId)
+            : _runtimeInspectorService.GetProfileProjection(owner, selected.Manifest.ProfileId, selected.Manifest.RulesetId)?.Warnings.Count ?? 0;
 
         return new ActiveRuntimeStatusProjection(
             ProfileId: selected.Manifest.ProfileId,
@@ -47,7 +46,7 @@ public sealed class DefaultActiveRuntimeStatusService : IActiveRuntimeStatusServ
             InstalledTargetId: selected.Install.InstalledTargetId,
             RulePackCount: selected.Manifest.RuntimeLock.RulePacks.Count,
             ProviderBindingCount: selected.Manifest.RuntimeLock.ProviderBindings.Count,
-            WarningCount: runtimeProjection?.Warnings.Count ?? 0);
+            WarningCount: warningCount);
     }
 
     private static int GetPriority(RuleProfileRegistryEntry entry, string? rulesetId)

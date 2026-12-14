@@ -77,9 +77,14 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
 
     public CharacterCreationFinalizationResult<CharacterCreationFinalizationReview> Review(
         CharacterCreationFinalizationReviewRequest request)
+        => Review(request, out _);
+
+    private CharacterCreationFinalizationResult<CharacterCreationFinalizationReview> Review(
+        CharacterCreationFinalizationReviewRequest request, out CharacterCreationSkillsState? skillsState)
     {
         ArgumentNullException.ThrowIfNull(request);
         Evaluation evaluation = Evaluate(request.Binding.WorkspaceId);
+        skillsState = evaluation.SkillsState;
         if (evaluation.State is not { } state || evaluation.Workspace is not { } workspace)
             return Blocked<CharacterCreationFinalizationReview>(evaluation.Outcome, evaluation.Blockers);
         if (!BindingEquals(state.Binding, request.Binding))
@@ -100,7 +105,7 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
             out decimal startingNuyen,
             out decimal nuyenRemaining,
             out string[] projectionBlockers,
-            evaluation.CarryoverPolicy, cashAuthority);
+            evaluation.CarryoverPolicy, cashAuthority, evaluation.SkillsState);
         string[] blockers = Normalize(evaluation.Blockers.Concat(projectionBlockers)
             .Concat(cashPrepared ? [] : new[] { request.StartingCash is null
                 ? CharacterCreationFinalizationBlockers.StartingCashChoiceRequired
@@ -180,7 +185,9 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
                 initialRead.Success && initialRead.Value!.CanReplayReceipt(existing.Receipt.ContentRevision));
 
         if (initialRead.Value?.Document.AuxiliaryState.CharacterCreationLoadoutDraft is not null
-            || initialRead.Value?.Document.AuxiliaryState.CharacterCreationAugmentationDraft is not null)
+            || initialRead.Value?.Document.AuxiliaryState.CharacterCreationAugmentationDraft is not null
+            || CharacterCreationSkillsService.NeedsGroupProjection(
+                initialRead.Value?.Document.AuxiliaryState.CharacterCreationSkillsDraft))
             return _store is ICharacterCreationFinalizationAtomicCommitCapability typed
                 ? typed.CommitFinalization(Chummer.Contracts.Owners.OwnerScope.LocalSingleUser,
                     request, _sourceData, _characterFileQueries)
@@ -252,12 +259,18 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
     // Only a storage-owned typed transaction may turn this preparation into a write.
     internal CharacterCreationFinalizationResult<CharacterCreationFinalizationReceipt> PrepareCommit(
         CharacterCreationFinalizationConfirmRequest request, out WorkspaceDocument? replacement)
+        => PrepareCommit(request, out replacement, out _);
+
+    internal CharacterCreationFinalizationResult<CharacterCreationFinalizationReceipt> PrepareCommit(
+        CharacterCreationFinalizationConfirmRequest request, out WorkspaceDocument? replacement,
+        out CharacterCreationSkillsState? reviewedSkills)
     {
         replacement = null;
         string idempotencyDigest = CharacterCreationFinalizationDigest.ComputeIdempotencyKeyDigest(request.IdempotencyKey);
         string commandDigest = ComputeCommandDigest(request);
         CharacterCreationFinalizationResult<CharacterCreationFinalizationReview> reviewed = Review(
-            new CharacterCreationFinalizationReviewRequest(request.Binding) { StartingCash = request.StartingCash });
+            new CharacterCreationFinalizationReviewRequest(request.Binding) { StartingCash = request.StartingCash },
+            out reviewedSkills);
         if (reviewed.Value is not { Plan: { } plan } review
             || !review.CanConfirm
             || review.Blockers.Count != 0)
@@ -314,11 +327,16 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
         if (!TryValidateCurrentLoadout(workspace, out var loadoutBlockers))
             return Blocked<CharacterCreationFinalizationReceipt>(
                 CharacterCreationFinalizationOutcomes.Conflict, loadoutBlockers);
+        if (reviewedSkills is null && CharacterCreationSkillsService.NeedsGroupProjection(
+                workspace.Document.AuxiliaryState.CharacterCreationSkillsDraft))
+            return Blocked<CharacterCreationFinalizationReceipt>(
+                CharacterCreationFinalizationOutcomes.Blocked,
+                CharacterCreationFinalizationBlockers.DraftAuthorityInvalid);
         if (!CharacterCreationFinalizationProjector.TryProject(
                 workspace,
                 out string resultXml,
                 out _, out _, out _, out _, out _, out string[] projectionBlockers,
-                currentCarryover, currentCash))
+                currentCarryover, currentCash, reviewedSkills))
             return Blocked<CharacterCreationFinalizationReceipt>(
                 CharacterCreationFinalizationOutcomes.Blocked,
                 projectionBlockers);
@@ -630,7 +648,7 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
         _ = CharacterCreationFinalizationProjector.TryProject(
             workspace,
             out _, out _, out _, out _, out _, out _, out string[] projectionBlockers,
-            carryoverPolicy);
+            carryoverPolicy, startingCash: null, skillsState: skills.Value);
         if (!TryLoadCarryoverPolicy(workspace, out var observedCarryover)
             || !SameCarryover(carryoverPolicy, observedCarryover))
             blockers.Add(CharacterCreationFinalizationBlockers.CarryoverPolicyUnavailable);
@@ -699,6 +717,7 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
             StartingCashSource = startingCashSource,
             StartingCashSources = startingCashSources,
             Lifestyles = lifestyles,
+            SkillsState = skills.Value,
             QualitiesRead = auxiliary.CharacterCreationQualitiesDraft is null ? null : qualities,
             MagicRead = auxiliary.CharacterCreationMagicResonanceDraft is null ? null : magic
         };
@@ -986,6 +1005,7 @@ public sealed class CharacterCreationFinalizationService : ICharacterCreationFin
         public CharacterCreationStartingNuyenSource? StartingCashSource { get; init; }
         public CharacterCreationStartingNuyenSource[] StartingCashSources { get; init; } = [];
         public CharacterCreationLifestylesAuthority? Lifestyles { get; init; }
+        public CharacterCreationSkillsState? SkillsState { get; init; }
         public CharacterCreationFoundationResult<CharacterCreationQualitiesState>? QualitiesRead { get; init; }
         public CharacterCreationFoundationResult<CharacterCreationMagicResonanceState>? MagicRead { get; init; }
     }
