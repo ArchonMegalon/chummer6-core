@@ -104,8 +104,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         // With immutable queries, no intervening work changes its evaluation;
         // keep the final live observation below and all write/session observations.
         var result = project(saved, RecoverySources(current, scope ?? sources,
-                readObservationValidated: _retainedCharacterQueries is Chummer.Infrastructure.Xml.XmlCharacterFileQueries
-                    { HasImmutableEvaluationQueries2764: true }), RecoveryRuntime(current), binding,
+                readObservationValidated: CanReuseRecoveryObservation), RecoveryRuntime(current), binding,
             LearningContext5703(current, saved));
         current?.ValidateReadObservation(); RecoveryOwner(owners, lease, stamp);
         if (RecoveryBinding(path, stamp, saved, current) != binding) throw new IOException("recovery_observation_changed");
@@ -188,9 +187,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 // The leased read just validated this exact retained observation.
                 // Only immutable queries may reuse it for the first review; the
                 // sourcebook fallback and every publication review stay fresh.
-                var review = Review(readObservationValidated:
-                    _retainedCharacterQueries is Chummer.Infrastructure.Xml.XmlCharacterFileQueries
-                        { HasImmutableEvaluationQueries2764: true });
+                var review = Review(readObservationValidated: CanReuseRecoveryObservation);
                 if (continuation is not null && (project is null
                     || SessionPlayEncoding.Digest(RecoverySessionBinding(path, saved, current, stamp, project))
                         != SessionPlayEncoding.Digest(continuation.Intent.Review.Canonical)))
@@ -331,6 +328,9 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     private NaturalRecoveryWriteAdmission? NaturalRecoveryAdmissionFor(string path)
         => _naturalRecoveryAdmission is { } admission && ReferenceEquals(admission.Store, this)
             && PathComparer.Equals(admission.Path, System.IO.Path.GetFullPath(path)) ? admission : null;
-    private static bool RecoveryExpected(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidOperationException
+    internal bool CanReuseRecoveryObservation => _retainedCharacterQueries is
+        Chummer.Infrastructure.Xml.XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true };
+
+    private static bool RecoveryExpected(Exception ex) => ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException
         or ArgumentException or FormatException or OverflowException or System.Xml.XmlException or OperationCanceledException;
 }

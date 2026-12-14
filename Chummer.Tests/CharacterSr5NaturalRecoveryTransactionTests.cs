@@ -53,14 +53,22 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
         Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
         using (lease)
         {
+            Assert.AreEqual(queryKind == "immutable", store.CanReuseRecoveryObservation);
+            // These adapters cannot admit this retained ruleset. Build the same valid
+            // command through the trusted reader so the write path is exercised too.
+            var reader = store;
+            if (queryKind != "immutable")
+            {
+                AssertRecoveryAdmissionRefused(store, owners, lease!, fixture);
+                reader = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            }
             owners.Captures = 0;
             // The screen read already has the same narrow immutable-source exemption.
             // Observe its opening fences before its mandatory final observation.
-            var observed = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+            var observed = reader.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
                 (saved, _, _, _) => (Saved: saved, Captures: owners.Captures));
-            // Entry, recovery read, gear admission and its storage observation;
-            // an injected query/parser also requires the source-read observation.
-            Assert.AreEqual(queryKind == "immutable" ? 4 : 5, observed.Captures);
+            // Entry, recovery read, gear admission and its storage observation.
+            Assert.AreEqual(4, observed.Captures);
             Assert.AreEqual(observed.Captures + 2, owners.Captures,
                 "The screen must still revalidate the retained environment and its owner after projection.");
             var request = new Sr5RecoveryRequest(fixture.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
@@ -79,14 +87,26 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             // stops there, before publication or any unrelated quote/source reads.
             var result = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
             Assert.AreEqual(Sr5RecoveryOutcome.Unknown, result.Outcome);
-            Assert.AreEqual(observed.Captures, owners.Captures,
-                "Only the duplicate immutable first-review observation may be omitted; injected queries must still observe it.");
+            if (queryKind == "immutable")
+                Assert.AreEqual(observed.Captures, owners.Captures,
+                    "Only the duplicate immutable first-review observation may be omitted.");
             Assert.IsNull(result.Operation);
             // The generic Get deliberately refuses a runner with an active environment.
-            var after = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+            var after = reader.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
                 (saved, _, _, _) => saved);
             Assert.AreEqual(JsonSerializer.Serialize(observed.Saved), JsonSerializer.Serialize(after));
         }
+    }
+
+    private static void AssertRecoveryAdmissionRefused(FileWorkspaceStore store, RecoveryOwners owners,
+        IOwnerContextLease lease, CharacterCreationFinalizationServiceTests.ReadyContext fixture)
+    {
+        bool projected = false;
+        var refusal = Assert.ThrowsExactly<WorkspaceCurrentRuleEnvironmentUnavailableException>(() =>
+            store.ReadNaturalRecovery(owners, lease, fixture.WorkspaceId, fixture.Resolver,
+                (_, _, _, _) => projected = true));
+        Assert.IsFalse(projected);
+        Assert.IsTrue(refusal.Blockers.Contains("current-rule-environment-canonical-consumption-unavailable"));
     }
 
     private static void CaptureRecoveryEnvironment(CharacterCreationFinalizationServiceTests.ReadyContext fixture)

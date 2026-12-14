@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Xml.Linq;
 using Chummer.Application.Owners;
 using Chummer.Application.Session;
 using Chummer.Contracts.Characters;
@@ -19,6 +20,19 @@ namespace Chummer.Tests;
 
 public sealed partial class InitialEdgeTests
 {
+    [TestMethod]
+    public void Recovery_cannot_start_without_a_reservation_and_does_not_record_an_intent()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        using var live = fixture.Open();
+        var request = fixture.Request() with { Action = Sr5RecoveryAction.Start };
+        var result = live.Play.ReviewNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, request, live.Canonical);
+        Assert.AreEqual("invalid-or-unavailable-session-source", result.Failure?.Code);
+        Assert.IsNull(result.Payload);
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
     [TestMethod]
     public void No_effect_resolution_requires_the_exact_displayed_review_even_for_the_same_operation()
     {
@@ -433,7 +447,17 @@ public sealed partial class InitialEdgeTests
     {
         internal readonly CharacterCreationFinalizationServiceTests.ReadyContext Context =
             CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
-                beforeDrafts: xml => xml.SetElementValue("physicalcmfilled", "3"));
+                beforeDrafts: xml =>
+                {
+                    xml.SetElementValue("physicalcmfilled", "3");
+                    xml.SetElementValue("stuncmfilled", "0");
+                    // March 21, 2078 is Monday of week 12. The reservation must
+                    // fall within a saved week before an interrupted write is possible.
+                    xml.Add(new XElement("calendar", new XElement("week",
+                        new XElement("guid", "fea3c680-d3c0-4696-9aa4-68fedbdfad83"),
+                        new XElement("year", 2078), new XElement("week", 12),
+                        new XElement("notes", ""), new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
+                });
         internal readonly ReservationPublicationFault Fault = new();
         private byte[] plannedRunner = [];
         internal int Dice;

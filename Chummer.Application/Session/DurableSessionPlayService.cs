@@ -451,7 +451,7 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
         catch (SessionPlayException e) { return SessionApiResult<T>.Failed(e.Failure); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         { return SessionApiResult<T>.Failed(SessionPlayFailures.Unavailable("journal-io-recover-original-operation")); }
-        catch (Exception e) when (e is JsonException or XmlException or OverflowException or ArgumentException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or XmlException or InvalidDataException or OverflowException or ArgumentException or InvalidOperationException)
         { return SessionApiResult<T>.Failed(SessionPlayFailures.Invalid("invalid-or-unavailable-session-source")); }
     }
 }
