@@ -176,6 +176,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 using var current = environment;
                 var prior = Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command));
                 if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
+                if (HasRecoveryContinuationPlan5472(path, command.Request.OperationId)) return new(Sr5RecoveryOutcome.Conflict);
                 if (HasPendingGearEquipment(saved)) return new(Sr5RecoveryOutcome.Unavailable);
                 token.ThrowIfCancellationRequested();
                 Sr5RecoveryReview Review(bool readObservationValidated = false)
@@ -238,6 +239,8 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         if (!IsValidAuxiliaryState(saved.Id, operation.RecordedRevision, document.AuxiliaryState, current?.Recovery))
             throw new IOException("recovery_auxiliary_invalid");
         string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
+        string? reservationPreimage = continuation is not null && operation.Command.Request.Action == Sr5RecoveryAction.Reserve
+            ? RecoveryReservationPreimageDigest(path) : null;
         string? slot = ReadContinuationSlotUnderLease(path);
         var record = BuildPersistedRecord(document, operation.RecordedRevision, operation.RecordedRevision,
             saved.LocalHistory!, ledger, saved.DelegatedGmHistorySegmentStarts);
@@ -278,7 +281,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         validateSource(); admission.ValidateFinalFence(record);
         using var publication = continuation is null ? null : new RecoveryPublication5472(this, path, record, publishedRecord =>
         {
-            PreserveRecoveryContinuationPlan5472(path, continuation, operation, publishedRecord, proposed, readmission, project!);
+            PreserveRecoveryContinuationPlan5472(path, continuation, operation, publishedRecord, reservationPreimage, proposed, readmission, project!);
             continuation.PublishIntent();
         });
         WriteRecordAtomically(path, record, WorkspaceWriteDisposition.ReplaceExisting, logicalLastUpdatedUtc: committedAtUtc, beforeTargetReplace: () =>

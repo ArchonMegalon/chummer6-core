@@ -3126,7 +3126,7 @@ public sealed partial class FileWorkspaceStore :
     }
 
     private WorkspaceOperationLease AcquireWorkspaceOperation(OwnerScope owner, string path, bool recoverStaleTempFiles = true,
-        CancellationToken cancellationToken = default, bool sharedRead = false)
+        CancellationToken cancellationToken = default, bool sharedRead = false, bool recoverWindowsPublication = true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
@@ -3153,7 +3153,7 @@ public sealed partial class FileWorkspaceStore :
                 {
                     if (sharedRead)
                         RefuseSharedWindowsRuleUpdateRecovery(normalizedPath);
-                    else
+                    else if (recoverWindowsPublication)
                         RecoverWindowsRuleUpdatePublicationUnderLease(owner, normalizedPath);
                 }
                 if (!sharedRead && recoverStaleTempFiles)

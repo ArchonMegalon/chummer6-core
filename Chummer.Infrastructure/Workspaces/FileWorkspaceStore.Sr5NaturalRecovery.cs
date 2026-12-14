@@ -40,6 +40,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoverySto
             if (!read.Success || read.Value is not { } saved) return new(Sr5RecoveryOutcome.Unavailable);
             var prior = Tx.Lookup(owner, saved, command.Request.OperationId, Tx.Digest(command));
             if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
+            if (HasRecoveryContinuationPlan5472(path, command.Request.OperationId)) return new(Sr5RecoveryOutcome.Conflict);
             token.ThrowIfCancellationRequested();
             // Use a fresh source scope for each readback. A cached operation scope
             // must not hide a source change between the review and target replace.

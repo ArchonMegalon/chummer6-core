@@ -46,7 +46,7 @@ public sealed partial class FileSessionLedgerStore
                 && value.Receipt.WorkspaceId.Value == character
                 && ReadOperations().All(x => x.Result is not null && x.Intent.OperationId != value.Receipt.OperationId.ToString("D"))
                 && ReadConditionTransfers().All(x => x.Receipt is not null)
-                && ReadNaturalRecoveries().All(x => x.Receipt is not null)
+                && ReadNaturalRecoveries().All(x => x.IsTerminal)
                 && ReadFocusContinuations7490().All(x => x.Receipt is not null), "calendar-continuation-pending-or-scope-divergence");
             Write(CalendarFile(rows.Count + 1), value, 0, false);
         }
@@ -91,7 +91,7 @@ public sealed partial class FileSessionLedgerStore
             Conflict(rows.All(x => x.Receipt is not null && x.Intent.ExpectedReceipt.Command.Request.OperationId.ToString("D") != id)
                 && ReadOperations().All(x => x.Result is not null && x.Intent.OperationId != id)
                 && ReadConditionTransfers().All(x => x.Receipt is not null && x.Intent.Review.OperationId != id)
-                && ReadNaturalRecoveries().All(x => x.Receipt is not null && x.Intent.Command.Request.OperationId.ToString("D") != id)
+                && ReadNaturalRecoveries().All(x => x.IsTerminal && x.Intent.Command.Request.OperationId.ToString("D") != id)
                 && Digest(ReadOrigin()) == intent.OriginDigest, "focus-continuation-pending-or-duplicate");
             Require(JsonSerializer.SerializeToUtf8Bytes(intent, Json).Length * 3L + 8192 < SessionPlayLimits.MaxRecordBytes,
                 "focus-continuation-result-capacity");

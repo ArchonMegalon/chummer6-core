@@ -195,7 +195,7 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
                 "focus-continuation-requires-original-recovery");
             Conflict(ReadConditionTransfers().All(t => t.Receipt is not null && t.Intent.Review.OperationId != intent.OperationId),
                 "condition-transfer-requires-original-recovery");
-            Conflict(ReadNaturalRecoveries().All(x => x.Receipt is not null && x.Intent.Command.Request.OperationId.ToString("D") != intent.OperationId),
+            Conflict(ReadNaturalRecoveries().All(x => x.IsTerminal && x.Intent.Command.Request.OperationId.ToString("D") != intent.OperationId),
                 "natural-recovery-requires-original-recovery");
             var operations = ReadOperations();
             Require(operations.Count < SessionPlayLimits.MaxOperations, "operation-capacity-reached");
@@ -271,7 +271,8 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
             int focusReleased = focusRetire ? 1 : focusAck
                 ? (File.Exists(Path.Combine(scope, file.Replace(".focus-ack.json", ".focus-retire.json", StringComparison.Ordinal))) ? 1 : 2) : 0;
             pending += recoveryPending + focusPending; ownPending += ownRecoveryPending + ownFocusPending;
-            bool recoveryAck = file.EndsWith(".recovery-fence.json", StringComparison.Ordinal) || file.EndsWith(".recovery-ack.json", StringComparison.Ordinal);
+            bool recoveryAck = file.EndsWith(".recovery-fence.json", StringComparison.Ordinal) || file.EndsWith(".recovery-ack.json", StringComparison.Ordinal)
+                || file.EndsWith(".recovery-no-effect.json", StringComparison.Ordinal);
             bool transferAck = file.EndsWith(".transfer-ack.json", StringComparison.Ordinal);
             if (all.Length + pending + transferPending + 1 + (reserve > 0 ? (int)(reserve / SessionPlayLimits.MaxRecordBytes) : 0) - (completesPending || transferAck || recoveryAck ? 1 : 0) - focusReleased > 16384)
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-file-capacity-reached"));

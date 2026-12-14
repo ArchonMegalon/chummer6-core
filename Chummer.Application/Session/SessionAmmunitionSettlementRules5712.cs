@@ -44,7 +44,7 @@ public static class SessionAmmunitionSettlementRules5712
         bool hasAmmunition = operations.Any(x => x.Intent.Events.Any(IsAmmunition)
             && (x.Result is null || x.Result is { Failure: null, Snapshot: not null }));
         if (identity is null) return hasAmmunition;
-        return operations.Any(x => x.Result is null) || transfers.Any(x => x.Receipt is null) || recoveries.Any(x => x.Receipt is null)
+        return operations.Any(x => x.Result is null) || transfers.Any(x => x.Receipt is null) || recoveries.Any(x => !x.IsTerminal)
             || identity.OriginDigest != Digest(origin) || identity.OperationsDigest != Digest(operations)
             || identity.RecoveriesDigest != Digest(recoveries) || transfers.Count == 0
             || identity.CalendarsDigest != (reader.ReadCalendarContinuations().Count == 0 ? null : Digest(reader.ReadCalendarContinuations()))

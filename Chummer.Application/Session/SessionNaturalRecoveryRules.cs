@@ -9,6 +9,23 @@ namespace Chummer.Application.Session;
 public static class SessionNaturalRecoveryRules
 {
     public const int MaximumOperations = 256;
+    public static void ValidateNoEffect(SessionNaturalRecoveryNoEffect result, SessionNaturalRecoveryIntent intent)
+    {
+        Conflict(intent.Command.Request.Action == Sr5RecoveryAction.Reserve
+            && intent.Command == intent.Review.Recovery.Command with { ExplicitlyConfirmed = true }
+            && CharacterSr5NaturalRecoveryTransaction.ValidCommand(intent.Command)
+            && !string.IsNullOrWhiteSpace(intent.Command.LocalIncarnationId)
+            && intent.Command.LocalIncarnationId == intent.Review.Canonical.IncarnationId
+            && intent.Review.Canonical.Authority.Binding.OwnerId == intent.Review.OwnerId
+            && intent.Review.Canonical.Authority.Binding.Version.CharacterId == intent.Review.CharacterId
+            && result.OperationId == intent.Command.Request.OperationId && result.IntentDigest == Digest(intent)
+            && RecordDigest(result.OriginalRecordDigest) && RecordDigest(result.PlannedRecordDigest)
+            && result.OriginalRecordDigest != result.PlannedRecordDigest
+            && result.Digest == Digest(result with { Digest = "" }), "recovery-no-effect-invalid");
+    }
+    private static bool RecordDigest(string value) => value is { Length: 71 }
+        && value.StartsWith("sha256:", StringComparison.Ordinal)
+        && value[7..].All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     public static void ValidateReview(SessionNaturalRecoveryReview r, OwnerScope owner, string characterId)
     {
         Conflict(r is not null && r.OwnerId == owner.NormalizedValue && r.CharacterId == characterId

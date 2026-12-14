@@ -90,6 +90,57 @@ public sealed partial class DurableSessionPlayService
             : ReconcileNaturalRecovery(tx, owner, characterId, original, canonicalStore);
     }));
 
+    // Explicit no-effect resolution, never an inspection side effect or a Reserve retry.
+    public SessionApiResult<SessionNaturalRecoveryNoEffect> ResolveInterruptedNaturalRecoveryReservation(
+        OwnerScope owner, string characterId, Guid originalOperationId, SessionNaturalRecoveryReview expectedReview,
+        ISessionNaturalRecoveryStore canonicalStore)
+        => Guard(() => store.Execute(owner, characterId, tx =>
+    {
+        SessionNaturalRecoveryRules.ValidateReview(expectedReview, owner, characterId);
+        Conflict(expectedReview.Recovery.Command.Request.OperationId == originalOperationId, "recovery-original-review-mismatch");
+        var originals = tx.ReadNaturalRecoveries();
+        var original = originals.SingleOrDefault(x => x.Intent.Command.Request.OperationId == originalOperationId)
+            ?? throw RecoveryPending(originalOperationId);
+        var intent = original.Intent; var review = intent.Review;
+        SessionNaturalRecoveryRules.ValidateReview(review, owner, characterId);
+        // The player approved the pending review on this device. An operation ID
+        // alone cannot authorize retiring a different retained reservation.
+        Conflict(Digest(review) == Digest(expectedReview), "recovery-original-review-mismatch");
+        Require(intent.Command.Request.Action == Sr5RecoveryAction.Reserve, "recovery-reservation-required");
+        Conflict(original.Receipt is null && original.Unresolved is null, "recovery-committed-original-requires-recovery");
+        Conflict(canonicalStore is ISessionNaturalRecoveryNoEffectStore, "recovery-no-effect-proof-unavailable");
+        // A retained journal temporary is unresolved publication, even in a fresh process.
+        Conflict(tx.CanProveNoWriteAttempted, "recovery-journal-publication-unresolved");
+        if (original.NoEffect is null)
+        {
+            Conflict(originals.All(x => x.Ordinal == original.Ordinal || x.IsTerminal), "recovery-original-needs-inspection");
+            var operations = tx.ReadOperations();
+            string id = originalOperationId.ToString("D");
+            Conflict(operations.All(x => x.Result is not null && x.Intent.OperationId != id)
+                && tx.ReadConditionTransfers().All(x => x.Receipt is not null && x.Intent.Review.OperationId != id)
+                && tx.ReadFocusContinuations7490().All(x => x.Receipt is not null
+                    && x.Intent.ExpectedReceipt.Command.Request.OperationId != originalOperationId), "original-operation-needs-inspection");
+            var origin = tx.ReadOrigin();
+            Conflict(origin is not null && Digest(origin) == review.OriginDigest && origin.OverlayId == review.OverlayId,
+                "recovery-origin-divergence");
+            var events = History(operations);
+            var snapshot = Replay(tx, origin!, events, operations.LastOrDefault(x => x.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
+            CheckReplay(tx, operations, snapshot);
+            Conflict((operations.LastOrDefault()?.Ordinal ?? 0) == review.PlayOrdinal && events.Length == review.EventCount
+                && snapshot.Play?.ReplicaCursor == review.Cursor && snapshot.Play?.Condition5412 == review.Condition,
+                "recovery-live-review-stale");
+        }
+        ((ISessionNaturalRecoveryNoEffectStore)canonicalStore).ResolveUncommittedReservation(owner, characterId,
+            new(original, result => tx.ResolveNaturalRecoveryNoEffect(original, result)));
+        return tx.ReadNaturalRecoveries().Single(x => x.Ordinal == original.Ordinal).NoEffect
+            ?? throw RecoveryPending(originalOperationId);
+    }));
+
+    public SessionApiResult<SessionNaturalRecoveryNoEffect> InspectNaturalRecoveryReservationResolution(
+        OwnerScope owner, string characterId, Guid originalOperationId) => Guard(() => store.Inspect(owner, characterId, reader =>
+        reader?.ReadNaturalRecoveries().SingleOrDefault(x => x.Intent.Command.Request.OperationId == originalOperationId)?.NoEffect
+            ?? throw RecoveryPending(originalOperationId)));
+
     // Read-only proof for an explicitly dismissed reservation. A missing live intent alone
     // is insufficient: canonical lookup and the unchanged reviewed source must agree.
     public SessionApiResult<SessionNaturalRecoveryAbsence> InspectUncommittedNaturalRecoveryReservation(
@@ -101,7 +152,7 @@ public sealed partial class DurableSessionPlayService
         var request = command.Request;
         Require(request.Action == Sr5RecoveryAction.Reserve, "recovery-reservation-required");
         Conflict(reader is not null && reader.ReadOrigin() is not null, "recovery-origin-required");
-        Conflict(reader!.ReadNaturalRecoveries().All(x => x.Receipt is not null
+        Conflict(reader!.ReadNaturalRecoveries().All(x => x.IsTerminal
             && x.Intent.Command.Request.OperationId != request.OperationId), "recovery-original-needs-inspection");
         var operations = reader.ReadOperations();
         Conflict(operations.All(x => x.Result is not null && x.Intent.OperationId != request.OperationId.ToString("D"))
@@ -135,6 +186,8 @@ public sealed partial class DurableSessionPlayService
         string characterId, SessionNaturalRecoveryStored original, ISessionNaturalRecoveryStore canonicalStore)
     {
         var id = original.Intent.Command.Request.OperationId;
+        if (original.NoEffect is not null)
+            throw new SessionPlayException(SessionPlayFailures.Conflict("recovery-reservation-not-applied") with { OperationId = id.ToString("D") });
         var result = canonicalStore.Lookup(owner, characterId, id, CharacterSr5NaturalRecoveryTransaction.Digest(original.Intent.Command));
         if (result.Operation is not { } operation || result.Outcome is not (Sr5RecoveryOutcome.Recovered or Sr5RecoveryOutcome.Unknown))
             throw RecoveryPending(id);

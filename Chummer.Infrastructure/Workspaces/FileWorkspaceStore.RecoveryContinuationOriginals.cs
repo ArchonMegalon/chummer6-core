@@ -45,6 +45,11 @@ public sealed partial class FileWorkspaceStore
         // Omitted when false to preserve the digest of pre-5485 archives.
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
         public bool JournalAcknowledged { get; init; }
+        // Exact pre-publication bytes and logical timestamp. Legacy plans have no such binding.
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? OriginalRecordDigest { get; init; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public SessionNaturalRecoveryNoEffect? NoEffect { get; init; }
     }
     private sealed record RecoveryContinuationArchive5472(int Schema, IReadOnlyList<RecoveryContinuationOriginal5472> Entries, string Digest);
     private const string RecoveryContinuationSuffix5472 = ".recovery-continuations.v1.json";
@@ -64,6 +69,12 @@ public sealed partial class FileWorkspaceStore
         foreach (var item in archive.Entries)
         {
             SessionNaturalRecoveryRules.ValidateReceipt(item.Receipt, item.Receipt.Intent);
+            if (item.NoEffect is { } noEffect)
+            {
+                SessionNaturalRecoveryRules.ValidateNoEffect(noEffect, item.Receipt.Intent);
+                if (item.JournalAcknowledged || noEffect.OriginalRecordDigest != item.OriginalRecordDigest
+                    || noEffect.PlannedRecordDigest != item.RecordDigest) throw new IOException("recovery_no_effect_divergence");
+            }
             string key = item.Receipt.Operation.Command.Request.OperationId + ":" + item.Receipt.Operation.Activity.Phase;
             // This is a canonical-record digest, whose producer includes the sha256: prefix.
             if (!keys.Add(key) || item.RecordDigest is not { Length: 71 }
@@ -79,7 +90,7 @@ public sealed partial class FileWorkspaceStore
         return value with { Digest = SessionPlayEncoding.Digest(value) };
     }
     private void PreserveRecoveryContinuationPlan5472(string path, SessionNaturalRecoveryCommit continuation,
-        Sr5RecoveryOperation operation, PersistedWorkspaceRecord record, WorkspaceStoredDocument proposed,
+        Sr5RecoveryOperation operation, PersistedWorkspaceRecord record, string? originalRecordDigest, WorkspaceStoredDocument proposed,
         CharacterCurrentRuleEnvironmentReadmissionResult? readmission,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
     {
@@ -107,7 +118,10 @@ public sealed partial class FileWorkspaceStore
             SessionNaturalRecoveryRules.CanonicalCondition(authority), "");
         receipt = receipt with { Digest = SessionPlayEncoding.Digest(receipt) };
         SessionNaturalRecoveryRules.ValidateReceipt(receipt, continuation.Intent);
-        var item = new RecoveryContinuationOriginal5472(receipt, CharacterCreationFinalizationDigest.Compute(record));
+        var item = new RecoveryContinuationOriginal5472(receipt, CharacterCreationFinalizationDigest.Compute(record))
+        {
+            OriginalRecordDigest = operation.Command.Request.Action == Sr5RecoveryAction.Reserve ? originalRecordDigest : null
+        };
         var archive = ReadRecoveryContinuationArchive5472(path);
         var prior = archive.Entries.SingleOrDefault(x => x.Receipt.Operation.Command.Request.OperationId == operation.Command.Request.OperationId
             && x.Receipt.Operation.Activity.Phase == operation.Activity.Phase);
@@ -126,7 +140,7 @@ public sealed partial class FileWorkspaceStore
     {
         var plan = ReadRecoveryContinuationArchive5472(path).Entries.SingleOrDefault(x => x.Receipt.Operation.Command.Request.OperationId == original.Command.Request.OperationId
             && x.Receipt.Operation.Activity.Phase == original.Activity.Phase);
-        if (plan is null || SessionPlayEncoding.Digest(plan.Receipt.Intent) != SessionPlayEncoding.Digest(intent)
+        if (plan is null || plan.NoEffect is not null || SessionPlayEncoding.Digest(plan.Receipt.Intent) != SessionPlayEncoding.Digest(intent)
             || plan.Receipt.Operation.Digest != original.Digest
             || plan.RecordDigest != CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)))
             throw new IOException("recovery_exact_postimage_unavailable");
@@ -173,6 +187,11 @@ public sealed partial class FileWorkspaceStore
         foreach (var entry in ReadRecoveryContinuationArchive5472(path).Entries.Where(x => x.Receipt.Intent.Review.Canonical.IncarnationId == saved.LocalHistory?.IncarnationId))
         {
             var live = ledger.SingleOrDefault(x => x.Command.Request.OperationId == entry.Receipt.Operation.Command.Request.OperationId);
+            if (entry.NoEffect is not null)
+            {
+                if (live is not null) throw new IOException("recovery_no_effect_divergence");
+                continue;
+            }
             if (live is null || (entry.Receipt.Operation.Activity.Phase != Sr5RecoveryPhase.RollUnresolved && live.Digest != entry.Receipt.Operation.Digest))
                 throw new IOException("recovery_original_requires_reconciliation");
             if (entry.Receipt.Operation.Activity.Phase is (Sr5RecoveryPhase.Completed or Sr5RecoveryPhase.Cancelled)
@@ -180,13 +199,50 @@ public sealed partial class FileWorkspaceStore
                 throw new IOException("recovery_terminal_acknowledgement_required");
         }
     }
+    private bool HasRecoveryContinuationPlan5472(string path, Guid operationId)
+        => ReadRecoveryContinuationArchive5472(path).Entries.Any(x => x.Receipt.Operation.Command.Request.OperationId == operationId);
     // Same private, bounded, flushed atomic archive pattern as Gear/Specialization originals.
+    // Every pending plan must still fit after its terminal publication, even if a
+    // different plan is appended first. The journal and archive share no transaction.
+    // These are UTF-8 property sizes in the compact archive. The leading comma
+    // replaces the opening brace, and the enclosing entry already has a closing brace.
+    private static readonly int RecoveryAckBytes5472 =
+        JsonSerializer.SerializeToUtf8Bytes(new { JournalAcknowledged = true }, SessionPlayEncoding.Json).Length - 1;
+    private static readonly int RecoveryNoEffectBytes5472 = MeasureReservationMarker5472();
+
+    private static int MeasureReservationMarker5472()
+    {
+        // Only fixed-width GUIDs and digests are serialized. Measure once without
+        // allocating or hashing a second copy of the runner or the archive.
+        string digest = SessionPlayEncoding.Hash(string.Empty);
+        string record = "sha256:" + digest;
+        var shape = new SessionNaturalRecoveryNoEffect(Guid.Empty, digest, record, record, digest);
+        return JsonSerializer.SerializeToUtf8Bytes(new { NoEffect = shape }, SessionPlayEncoding.Json).Length - 1;
+    }
+
+    internal static bool RecoveryArchiveFits5472(int bytes, int pending, int reservations, int limit)
+        => bytes >= 0 && reservations >= 0 && pending >= reservations
+            && bytes + (long)(pending - reservations) * RecoveryAckBytes5472
+                + (long)reservations * Math.Max(RecoveryAckBytes5472, RecoveryNoEffectBytes5472) <= limit;
+
     private void WriteOriginalArchive5472<T>(string path, T archive, int limit)
     {
         EnsurePathContained(_stateDirectory, path, "Condition/recovery originals");
         ThrowIfLinkOrReparsePoint(path, "Condition/recovery originals");
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(archive, SessionPlayEncoding.Json);
         if (payload.Length > limit) throw new IOException("condition_original_capacity");
+        if (archive is RecoveryContinuationArchive5472 recovery)
+        {
+            int pending = 0, reservations = 0;
+            foreach (var item in recovery.Entries)
+            {
+                if (item.JournalAcknowledged || item.NoEffect is not null) continue;
+                pending++;
+                if (item.OriginalRecordDigest is not null) reservations++;
+            }
+            if (!RecoveryArchiveFits5472(payload.Length, pending, reservations, limit))
+                throw new IOException("recovery_original_capacity");
+        }
         string temporary = path + TempFileMarker + Guid.NewGuid().ToString("N");
         RemoveStaleTempFiles(path);
         try

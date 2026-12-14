@@ -125,7 +125,7 @@ public sealed partial class DurableSessionPlayService
         if (reader.ReadFocusContinuations7490().LastOrDefault(x => x.Receipt is null) is { } focus) throw FocusPending7490(focus);
         var pending = reader.ReadConditionTransfers().LastOrDefault(t => t.Receipt is null);
         if (pending is not null) throw TransferPending(pending.Intent.Review.OperationId);
-        if (reader.ReadNaturalRecoveries().LastOrDefault(t => t.Receipt is null) is { } recovery)
+        if (reader.ReadNaturalRecoveries().LastOrDefault(t => !t.IsTerminal) is { } recovery)
             throw RecoveryPending(recovery.Intent.Command.Request.OperationId);
         if (reader.ReadOrigin() is null)
         {
@@ -187,7 +187,7 @@ public sealed partial class DurableSessionPlayService
         var transfers = reader.ReadConditionTransfers();
         var recoveries = reader.ReadNaturalRecoveries();
         if (transfers.LastOrDefault(t => t.Receipt is null) is { } pending) throw TransferPending(pending.Intent.Review.OperationId);
-        if (recoveries.LastOrDefault(t => t.Receipt is null) is { } recovery) throw RecoveryPending(recovery.Intent.Command.Request.OperationId);
+        if (recoveries.LastOrDefault(t => !t.IsTerminal) is { } recovery) throw RecoveryPending(recovery.Intent.Command.Request.OperationId);
         var origin = reader.ReadOrigin();
         var calendars = reader.ReadCalendarContinuations();
         if (transfers.Count == 0 && recoveries.Count == 0 && focuses.Count == 0 && calendars.Count == 0) return current;
@@ -211,6 +211,12 @@ public sealed partial class DurableSessionPlayService
         {
             Conflict(item.Intent.Review.OriginDigest == Digest(origin), "recovery-chain-divergence");
             CheckCustody(item.Intent.Review.Canonical);
+            if (item.NoEffect is { } noEffect)
+            {
+                SessionNaturalRecoveryRules.ValidateNoEffect(noEffect, item.Intent);
+                Conflict(item.Receipt is null && item.Unresolved is null, "recovery-no-effect-divergence");
+                continue; // No canonical authority edge and no healing checkpoint.
+            }
             var before = item.Intent.Review.Canonical.Authority;
             if (item.Unresolved is { } fence)
             {

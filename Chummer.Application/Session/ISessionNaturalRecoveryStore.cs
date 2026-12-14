@@ -20,6 +20,26 @@ public interface ISessionNaturalRecoveryAcknowledgementStore
 {
     void ConfirmAcknowledgement(OwnerScope owner, string characterId, SessionNaturalRecoveryAcknowledgement acknowledgement);
 }
+
+// Resolution runs under the journal lease and the canonical workspace publication lease.
+// Only the application can supply the witness and the durable journal callback.
+public interface ISessionNaturalRecoveryNoEffectStore
+{
+    void ResolveUncommittedReservation(OwnerScope owner, string characterId, SessionNaturalRecoveryNoEffectCommit resolution);
+}
+public sealed class SessionNaturalRecoveryNoEffectCommit
+{
+    private readonly string _original;
+    private readonly Action<SessionNaturalRecoveryNoEffect> _resolve;
+    internal SessionNaturalRecoveryNoEffectCommit(SessionNaturalRecoveryStored original, Action<SessionNaturalRecoveryNoEffect> resolve)
+    { _original = System.Text.Json.JsonSerializer.Serialize(original, SessionPlayEncoding.Json); _resolve = resolve; }
+    public SessionNaturalRecoveryStored Original => System.Text.Json.JsonSerializer.Deserialize<SessionNaturalRecoveryStored>(_original, SessionPlayEncoding.Json)!;
+    public void Resolve(SessionNaturalRecoveryNoEffect result)
+    {
+        SessionNaturalRecoveryRules.ValidateNoEffect(result, Original.Intent);
+        _resolve(result);
+    }
+}
 public sealed class SessionNaturalRecoveryAcknowledgement
 {
     private readonly string _receipt;

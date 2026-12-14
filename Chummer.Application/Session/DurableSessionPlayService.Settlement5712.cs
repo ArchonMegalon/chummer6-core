@@ -25,7 +25,7 @@ public sealed partial class DurableSessionPlayService
             && Digest(value.Origin) == intent.Review.OriginDigest && value.Origin.OverlayId == intent.Review.OverlayId
             && value.Operations.Count <= SessionPlayLimits.MaxOperations && value.Transfers.Count <= SessionConditionTransferRules.MaximumTransfers
             && value.Operations.All(x => x.Result is not null) && value.Transfers.All(x => x.Receipt is not null)
-            && value.Recoveries.All(x => x.Receipt is not null)
+            && value.Recoveries.All(x => x.IsTerminal)
             && (value.Focuses7490 is null || value.Focuses7490.Count <= SessionFocusContinuationRules7490.Maximum
                 && value.Focuses7490.All(x => x.Receipt is not null)), "ammunition-continuation-invalid");
         Require(JsonSerializer.SerializeToUtf8Bytes(value, Json).Length <= SessionPlayLimits.MaxRecordBytes,
