@@ -268,10 +268,10 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             ? saved.LastUpdatedUtc : DateTimeOffset.UtcNow;
         var proposed = saved with { Document = document, ContentRevision = operation.RecordedRevision,
             SavedRevision = operation.RecordedRevision, LastUpdatedUtc = committedAtUtc };
-        // Reservation changes only the recovery ledger. Reuse the concrete issuer's
+        // Reserve and Start change only the recovery ledger. Reuse the concrete issuer's
         // frozen reports within this transaction, while retaining fresh admission of
         // the proposed record and every owner, record, archive and quote fence.
-        bool reuseFrozenEvaluation = operation.Command.Request.Action == Sr5RecoveryAction.Reserve;
+        bool reuseFrozenEvaluation = operation.Command.Request.Action is Sr5RecoveryAction.Reserve or Sr5RecoveryAction.Start;
         CharacterCurrentRuleEnvironmentReadmissionResult? readmission = null;
         if (current is not null)
         {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Xml.Linq;
 using System.Text.Json;
@@ -244,6 +245,86 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             if (change == "owner") Assert.ThrowsExactly<IOException>(Read);
             else if (change is "mutable-resolver" or "mutable-book") Read();
             else Assert.ThrowsExactly<InvalidDataException>(Read);
+        }
+    }
+
+    [TestMethod]
+    public void Retained_start_reuses_frozen_evaluations_and_recovers_the_saved_interval_without_replay()
+    {
+        using var fixture = ReadyRecovery();
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+        Assert.IsTrue(store.CanReuseRecoveryObservation);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            int evaluations = 0, thread = Environment.CurrentManagedThreadId;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId == thread && activity.OperationName == "admission-evaluate")
+                        ++evaluations;
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+
+            WorkspaceStoredDocument Read(FileWorkspaceStore reader) =>
+                reader.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                    (saved, _, _, _) => saved);
+            Sr5RecoveryCommand Review(Sr5RecoveryRequest request) =>
+                store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                    (saved, resolver, runtime, binding, current) =>
+                        Tx.Review(owners.Current, saved, request, resolver, runtime, binding, current).Command
+                            with { ExplicitlyConfirmed = true });
+            (Sr5RecoveryResult Result, int Evaluations) Execute(Sr5RecoveryCommand command)
+            {
+                evaluations = 0;
+                var result = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+                return (result, evaluations);
+            }
+
+            // Use the reusable fixture's saved week in 2081, not the legacy 2078 fixture date.
+            var startsAt = new DateTimeOffset(2081, 3, 20, 0, 0, 0, TimeSpan.Zero);
+            var request = new Sr5RecoveryRequest(fixture.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
+                Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Physical, startsAt, startsAt);
+            var reserved = Execute(Review(request));
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, reserved.Result.Outcome);
+            Assert.IsTrue(reserved.Evaluations >= 2, "Reserve must admit BEFORE and a fresh AFTER environment.");
+            var before = Read(store);
+
+            var command = Review(request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start });
+            var started = Execute(command);
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, started.Result.Outcome);
+            Assert.AreEqual(reserved.Evaluations, started.Evaluations,
+                "Start must retain the same fresh AFTER admission and live fences as Reserve without duplicate frozen evaluations.");
+            Assert.AreEqual(Sr5RecoveryPhase.Started, started.Result.Operation!.Activity.Phase);
+            Assert.IsNotNull(started.Result.Operation.Activity.Started);
+            Assert.IsNull(started.Result.Operation.Activity.Roll);
+
+            var saved = Read(store);
+            Assert.AreEqual(before.Document.Content, saved.Document.Content);
+            Assert.AreEqual(before.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, saved.SavedRevision);
+            Assert.AreEqual(before.LastUpdatedUtc, saved.LastUpdatedUtc);
+            Assert.AreEqual(Tx.OtherAuxiliaryDigest(before.Document), Tx.OtherAuxiliaryDigest(saved.Document));
+            Assert.AreEqual(JsonSerializer.Serialize(before.LocalHistory), JsonSerializer.Serialize(saved.LocalHistory));
+            var operations = saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations;
+            Assert.AreEqual(2, operations.Count);
+            Assert.AreEqual(reserved.Result.Operation!.Digest, operations[0].Digest);
+            Assert.AreEqual(JsonSerializer.Serialize(started.Result.Operation), JsonSerializer.Serialize(operations[1]));
+
+            string path = Directory.EnumerateFiles(fixture.Directory, fixture.WorkspaceId.Value + ".json",
+                SearchOption.AllDirectories).Single();
+            byte[] original = File.ReadAllBytes(path);
+            var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var recovered = reopened.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+            Assert.AreEqual(Sr5RecoveryOutcome.Recovered, recovered.Outcome);
+            Assert.AreEqual(JsonSerializer.Serialize(started.Result.Operation), JsonSerializer.Serialize(recovered.Operation));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+            Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Read(reopened)));
         }
     }
 
