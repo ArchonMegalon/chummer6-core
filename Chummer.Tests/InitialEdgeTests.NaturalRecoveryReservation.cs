@@ -285,6 +285,109 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Atomic_recovery_roll_survives_reopen_and_lost_acknowledgement_without_rerolling(bool loseAck)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request(CharacterSr5HealingTrack.Stun);
+        Sr5RecoveryRequest roll;
+        using (var live = fixture.Open())
+        {
+            var reserved = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
+            Assert.IsNull(reserved.Failure, reserved.Failure?.Code);
+            var start = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start };
+            var started = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(start), true, live.Canonical);
+            Assert.IsNull(started.Failure, started.Failure?.Code);
+            roll = request with
+            {
+                OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Roll,
+                GameTimeUtc = started.Payload!.Operation.Activity.Started!.EligibleCompletionUtc
+            };
+        }
+        Assert.AreEqual(0, fixture.Dice);
+        using (var reopened = fixture.Open(loseAck ? "lose-roll-ack" : null))
+        {
+            var review = reopened.Review(roll);
+            var issued = reopened.Play.ExecuteNaturalRecovery(owner, fixture.Id, review, true, reopened.Canonical);
+            if (loseAck) Assert.IsNotNull(issued.Failure);
+            else Assert.IsNull(issued.Failure, issued.Failure?.Code);
+            Assert.AreEqual(review.Recovery.Activity.Quote.DicePool, fixture.Dice);
+        }
+        int draws = fixture.Dice;
+        Assert.IsTrue(draws > 0);
+        var row = fixture.Stored().Last();
+        Assert.AreEqual(roll.OperationId, row.Intent.Command.Request.OperationId);
+        Assert.IsNull(row.Unresolved);
+        Assert.AreEqual(!loseAck, row.IsTerminal);
+        string runner = File.ReadAllText(fixture.RunnerPath);
+        SessionNaturalRecoveryReceipt receipt;
+        using (var cold = fixture.Open())
+        {
+            var recovered = cold.Play.RecoverNaturalRecovery(owner, fixture.Id, roll.OperationId, cold.Canonical);
+            Assert.IsNull(recovered.Failure, recovered.Failure?.Code);
+            receipt = recovered.Payload!;
+            Assert.AreEqual(Sr5RecoveryPhase.Rolled, receipt.Operation.Activity.Phase);
+            var result = receipt.Operation.Activity.Roll!;
+            Assert.AreEqual(roll.OperationId, result.RollId);
+            Assert.AreEqual(roll.GameTimeUtc, result.CompletedAtUtc);
+            CollectionAssert.AreEqual(Enumerable.Repeat(4, draws).ToArray(), result.Dice.ToArray());
+            Assert.AreEqual(row.Intent.Review.Condition.Current, receipt.Condition);
+            if (!loseAck) Assert.AreEqual(Digest(row.Receipt), Digest(receipt));
+        }
+        var rows = fixture.Stored();
+        Assert.AreEqual(3, rows.Count);
+        Assert.IsNull(rows.Last().Unresolved);
+        Assert.AreEqual(Digest(receipt), Digest(rows.Last().Receipt));
+        string persisted = fixture.PersistedBytes();
+        using (var again = fixture.Open())
+        {
+            var original = again.Play.RecoverNaturalRecovery(owner, fixture.Id, roll.OperationId, again.Canonical);
+            Assert.IsNull(original.Failure, original.Failure?.Code);
+            Assert.AreEqual(Digest(receipt), Digest(original.Payload));
+        }
+        Assert.AreEqual(draws, fixture.Dice);
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+
+        // Re-sealing an incomplete result must not make it an acknowledgement.
+        var incomplete = receipt.Operation with { Activity = receipt.Operation.Activity with { Roll = null } };
+        incomplete = incomplete with { Digest = Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction.OperationDigest(incomplete) };
+        var malformed = receipt with { Operation = incomplete, Digest = "" };
+        malformed = malformed with { Digest = Digest(malformed) };
+        Assert.ThrowsExactly<SessionPlayException>(() => SessionNaturalRecoveryRules.ValidateReceipt(malformed, row.Intent));
+
+        if (loseAck) return;
+        // A separate old-format journal with a fence must remain pending
+        // until the original result, with the original dice, is acknowledged.
+        var legacyRoot = Path.Combine(fixture.Context.Directory, "old-roll-journal");
+        var origin = fixture.Journal().Inspect(owner, fixture.Id, reader => reader!.ReadOrigin())!;
+        var fence = receipt.Operation with { Activity = receipt.Operation.Activity with
+            { Phase = Sr5RecoveryPhase.RollUnresolved, Roll = null, Completion = null } };
+        fence = fence with { Digest = Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction.OperationDigest(fence) };
+        var marker = receipt with { Operation = fence, Digest = "" };
+        marker = marker with { Digest = Digest(marker) };
+        var legacy = new FileSessionLedgerStore(legacyRoot);
+        legacy.Execute(owner, fixture.Id, tx =>
+        {
+            tx.CreateOrigin(origin);
+            foreach (var old in rows.Take(2))
+                tx.AcknowledgeNaturalRecovery(tx.PrepareNaturalRecovery(old.Intent), old.Receipt!);
+            tx.AcknowledgeNaturalRecovery(tx.PrepareNaturalRecovery(row.Intent), marker);
+            return true;
+        });
+        var pending = new FileSessionLedgerStore(legacyRoot).Inspect(owner, fixture.Id, reader => reader!.ReadNaturalRecoveries().Last());
+        Assert.IsFalse(pending.IsTerminal);
+        Assert.IsNull(pending.Receipt);
+        Assert.AreEqual(Digest(marker), Digest(pending.Unresolved));
+        legacy.Execute(owner, fixture.Id, tx => { tx.AcknowledgeNaturalRecovery(pending, receipt); return true; });
+        var settled = new FileSessionLedgerStore(legacyRoot).Inspect(owner, fixture.Id, reader => reader!.ReadNaturalRecoveries().Last());
+        Assert.AreEqual(Digest(receipt), Digest(settled.Receipt));
+        Assert.AreEqual(draws, fixture.Dice);
+    }
+
+    [TestMethod]
     public void Live_reservation_review_and_reopened_canonical_read_preserve_the_original_receipt()
     {
         using var fixture = new ReservationResolutionFixture();
@@ -926,7 +1029,7 @@ public sealed partial class InitialEdgeTests
             var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(), new ReadbackProfiles1601(),
                 fixture.Context.Resolver, new WorkspaceSessionPlaySource(Workspace, fixture.Context.Resolver));
             ISessionPlayStore journal = fixture.Journal();
-            if (fault is "before-journal" or "after-journal") journal = new ReservationJournalFault(journal, fault);
+            if (fault is "before-journal" or "after-journal" or "lose-roll-ack") journal = new ReservationJournalFault(journal, fault);
             Play = new DurableSessionPlayService(journal, resolver).WithOwnerLease(Owners, stamp, Lease);
             Canonical = new(Workspace, resolver, fixture.Context.Resolver, Owners, stamp, Lease);
         }
@@ -991,6 +1094,14 @@ public sealed partial class InitialEdgeTests
             public void CreateOrigin(SessionPlayOrigin origin) => inner.CreateOrigin(origin);
             public SessionPlayStoredOperation Prepare(SessionPlayOperation intent) => inner.Prepare(intent);
             public void Complete(SessionPlayStoredOperation operation, SessionPlayOperationResult result) => inner.Complete(operation, result);
+            public SessionNaturalRecoveryStored PrepareNaturalRecovery(SessionNaturalRecoveryIntent intent)
+                => inner.PrepareNaturalRecovery(intent);
+            public void AcknowledgeNaturalRecovery(SessionNaturalRecoveryStored original, SessionNaturalRecoveryReceipt receipt)
+            {
+                if (fault == "lose-roll-ack" && receipt.Operation.Activity.Phase == Sr5RecoveryPhase.Rolled)
+                    throw new IOException("After the workspace roll was committed, before the journal acknowledgement.");
+                inner.AcknowledgeNaturalRecovery(original, receipt);
+            }
             public void ResolveNaturalRecoveryNoEffect(SessionNaturalRecoveryStored original, SessionNaturalRecoveryNoEffect result)
             {
                 if (fault == "before-journal") throw new IOException("Before terminal journal publication.");
