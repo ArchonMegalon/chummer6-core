@@ -64,6 +64,8 @@ public interface ISessionPlayStore
 }
 public interface ISessionPlayReader
 {
+    // Read-only evidence under the journal lease; unsupported stores fail closed.
+    bool CanExcludePendingPublications => false;
     IReadOnlyList<SessionCalendarContinuation> ReadCalendarContinuations() => [];
     IReadOnlyList<SessionFocusContinuationStored7490> ReadFocusContinuations7490() => [];
     SessionPlayOrigin? ReadOrigin();
@@ -111,6 +113,7 @@ public interface ISessionPlayTransaction : ISessionPlayReader
 // acquire write authority by casting its reader. The owning store controls lifetime.
 internal sealed class SessionPlayReadOnlyReader(ISessionPlayReader reader) : ISessionPlayReader
 {
+    public bool CanExcludePendingPublications => reader.CanExcludePendingPublications;
     public SessionPlayOrigin? ReadOrigin() => reader.ReadOrigin();
     public IReadOnlyList<SessionPlayStoredOperation> ReadOperations() => reader.ReadOperations();
     public IReadOnlyList<SessionConditionTransferStored> ReadConditionTransfers() => reader.ReadConditionTransfers();

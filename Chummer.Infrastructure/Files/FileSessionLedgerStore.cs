@@ -90,6 +90,21 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
     {
         private bool active = true;
         private bool writeAttempted;
+        public bool CanExcludePendingPublications
+        {
+            get
+            {
+                EnsureActive();
+                if (writeAttempted || !ScopeExists(scope)) return false;
+                foreach (string entry in Directory.EnumerateFileSystemEntries(scope))
+                {
+                    EnsureNoLinks(entry);
+                    if ((File.GetAttributes(entry) & FileAttributes.Directory) != 0
+                        || Path.GetFileName(entry).StartsWith(".pending-", StringComparison.Ordinal)) return false;
+                }
+                return true;
+            }
+        }
         public bool CanProveNoWriteAttempted
         {
             // Retained temporary bytes may belong to a prior interrupted write.
