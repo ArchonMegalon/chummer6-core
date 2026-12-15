@@ -10,13 +10,15 @@ namespace Chummer.Infrastructure.Workspaces;
 
 public sealed class WorkspaceSessionNaturalRecoveryStore(FileWorkspaceStore store,
     WorkspaceSessionPlayAuthorityResolver resolver, ICharacterSourceDataResolver sources,
-    IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease) : ISessionNaturalRecoveryStore, ISessionNaturalRecoveryAcknowledgementStore
+    IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease) : ISessionNaturalRecoveryStore, ISessionNaturalRecoveryAcknowledgementStore, ISessionNaturalRecoveryNoEffectStore
 {
     private void Check(OwnerScope owner, string characterId) => SessionPlayEncoding.Conflict(expected.IsValid
         && expected.Owner == owner && owners.Capture() == expected && lease.Stamp == expected
         && !string.IsNullOrWhiteSpace(characterId), "session-owner-lease-changed");
     private SessionPlayAuthority Project(WorkspaceStoredDocument saved, ICharacterSourceDataResolver admitted, string environment, CharacterCurrentRuleEnvironmentContext? current)
         => resolver.ResolveObserved5262(expected.Owner, saved.Id.Value, saved, admitted, true, environment, current);
+    public void ResolveUncommittedReservation(OwnerScope owner, string characterId, SessionNaturalRecoveryNoEffectCommit resolution)
+    { Check(owner, characterId); store.ResolveSessionNaturalRecoveryReservation(owners, lease, new(characterId), resolution); }
     public SessionNaturalRecoveryCanonicalReview Review(OwnerScope owner, string characterId, Sr5RecoveryRequest request)
     { Check(owner, characterId); SessionPlayEncoding.Conflict(request.WorkspaceId.Value == characterId, "recovery-workspace-mismatch");
         return store.ReviewSessionNaturalRecovery5472(owners, lease, request, sources, Project); }

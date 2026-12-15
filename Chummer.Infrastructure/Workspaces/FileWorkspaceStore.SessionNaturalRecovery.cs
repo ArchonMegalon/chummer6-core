@@ -11,6 +11,164 @@ namespace Chummer.Infrastructure.Workspaces;
 
 public sealed partial class FileWorkspaceStore
 {
+    internal void ResolveSessionNaturalRecoveryReservation(IOwnerContextLeaseAccessor owners, IOwnerContextLease lease,
+        CharacterWorkspaceId id, SessionNaturalRecoveryNoEffectCommit resolution)
+    {
+        var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
+        var original = resolution.Original; var intent = original.Intent; var command = intent.Command;
+        SessionNaturalRecoveryRules.ValidateReview(intent.Review, stamp.Owner, id.Value);
+        if (command.Request.Action != Sr5RecoveryAction.Reserve || command.Request.WorkspaceId != id
+            || original.Receipt is not null || original.Unresolved is not null)
+            throw new IOException("recovery_no_effect_original_invalid");
+        string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
+        // Lock order remains owner -> journal -> workspace. This acquisition must not repair or publish a runner.
+        using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false,
+            recoverWindowsPublication: false);
+        var archive = ReadRecoveryContinuationArchive5472(path);
+        var plans = archive.Entries.Where(x => x.Receipt.Operation.Command.Request.OperationId == command.Request.OperationId).ToArray();
+        if (plans.Length != 1) throw new IOException("recovery_no_effect_plan_unavailable");
+        var plan = plans[0];
+        if (plan.JournalAcknowledged || plan.OriginalRecordDigest is null
+            || SessionPlayEncoding.Digest(plan.Receipt.Intent) != SessionPlayEncoding.Digest(intent))
+            throw new IOException("recovery_no_effect_preimage_unavailable");
+        var result = new SessionNaturalRecoveryNoEffect(command.Request.OperationId, SessionPlayEncoding.Digest(intent),
+            plan.OriginalRecordDigest, plan.RecordDigest, "");
+        result = result with { Digest = SessionPlayEncoding.Digest(result) };
+        SessionNaturalRecoveryRules.ValidateNoEffect(result, intent);
+        if (original.NoEffect is { } resolved)
+        {
+            // A durable journal witness allows subsequent local work, but never overrides
+            // conflicting canonical evidence or a replacement of the reviewed lineage.
+            if (SessionPlayEncoding.Digest(resolved) != SessionPlayEncoding.Digest(result))
+                throw new IOException("recovery_no_effect_divergence");
+        }
+        else
+        {
+            if (plan.NoEffect is not null) throw new IOException("recovery_no_effect_journal_missing");
+        }
+        var record = ReadPrivateRecord(path);
+        var canonical = intent.Review.Canonical;
+        if (!TryMaterializeRecord(record, out var document, out long revision, out long savedRevision, out bool migration)
+            || migration || revision != savedRevision || revision < canonical.ContentRevision || revision < command.WorkspaceRevision
+            || record.LocalHistory is not { } local || !local.IsValid(revision)
+            || local.LocalAdoption is { } adoption && (adoption.OwnerId != stamp.Owner.NormalizedValue || adoption.WorkspaceId != id)
+            || local.IncarnationId != canonical.IncarnationId || local.IncarnationId != command.LocalIncarnationId
+            || local.ImportedThroughRevision > command.WorkspaceRevision
+            || string.IsNullOrWhiteSpace(canonical.SlotGeneration) || ReadContinuationSlotUnderLease(path) != canonical.SlotGeneration)
+            throw new IOException("recovery_no_effect_preimage_changed");
+        // Only a journal witness permits unrelated changes, including auxiliary-only work
+        // at the same content revision. That revision must still have its original payload.
+        if (revision == command.WorkspaceRevision && Tx.Hash(document.Content) != plan.Receipt.Operation.PayloadDigest)
+            throw new IOException("recovery_no_effect_preimage_changed");
+        if (original.NoEffect is null
+            && (RecoveryReservationPreimageDigest(path) != plan.OriginalRecordDigest
+                || revision != canonical.ContentRevision || savedRevision != canonical.SavedRevision
+                || revision != command.WorkspaceRevision || document.AuxiliaryStateDigest != canonical.AuxiliaryDigest
+                || document.AuxiliaryStateDigest != command.AuxiliaryDigest
+                || Tx.LedgerDigest(document.AuxiliaryState.Sr5NaturalRecovery) != command.LedgerDigest))
+            throw new IOException("recovery_no_effect_preimage_changed");
+        var saved = new WorkspaceStoredDocument(id, document, revision, savedRevision,
+            new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero)) { LocalHistory = local };
+        if (CharacterCreationFinalizationDigest.Compute(record) == plan.RecordDigest || !Tx.IsValidHistory(saved)
+            || Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command)).Outcome != Sr5RecoveryOutcome.NotFound)
+            throw new IOException("recovery_no_effect_canonical_original_present");
+        foreach (var other in archive.Entries.Where(x => !ReferenceEquals(x, plan)
+            && x.Receipt.Intent.Review.Canonical.IncarnationId == local.IncarnationId))
+        {
+            var live = document.AuxiliaryState.Sr5NaturalRecovery?.Operations.SingleOrDefault(x =>
+                x.Command.Request.OperationId == other.Receipt.Operation.Command.Request.OperationId);
+            if (other.NoEffect is not null)
+            {
+                if (live is not null) throw new IOException("recovery_no_effect_divergence");
+                continue;
+            }
+            if (live is null || live.Digest != other.Receipt.Operation.Digest || live.Activity.Phase == Sr5RecoveryPhase.RollUnresolved
+                || live.Activity.Phase is (Sr5RecoveryPhase.Completed or Sr5RecoveryPhase.Cancelled) && !other.JournalAcknowledged)
+                throw new IOException("recovery_other_original_unresolved");
+        }
+        if (plan.NoEffect is { } prior && SessionPlayEncoding.Digest(prior) != SessionPlayEncoding.Digest(result))
+            throw new IOException("recovery_no_effect_divergence");
+        var next = plan.NoEffect is not null ? archive : SealRecoveryContinuations5472(archive.Entries.Select(x => ReferenceEquals(x, plan)
+            ? x with { NoEffect = result } : x).ToArray());
+        byte[] nextBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(next, SessionPlayEncoding.Json);
+        if (nextBytes.Length > 16 * 1024 * 1024)
+            throw new IOException("recovery_original_capacity");
+        byte[]? resumableBytes = original.NoEffect is not null && plan.NoEffect is null ? nextBytes : null;
+        string? retained = RequireRecoveryPublicationAbsent(path, resumableBytes);
+        RecoveryOwner(owners, lease, stamp);
+        resolution.Resolve(result); // Publish/read back the terminal journal record while writers remain excluded.
+        RecoveryOwner(owners, lease, stamp);
+        if (plan.NoEffect is null)
+        {
+            // Both leases still exclude publishers. Recheck before consuming only this exact
+            // acknowledgement temporary; the normal writer must not clean up other evidence.
+            if (ReadRecoveryContinuationArchive5472(path).Digest != archive.Digest
+                || RequireRecoveryPublicationAbsent(path, resumableBytes) != retained)
+                throw new IOException("recovery_no_effect_divergence");
+            if (retained is not null) DeleteRegularFileIfPresent(retained, "Recovery no-effect acknowledgement temporary");
+            RequireRecoveryPublicationAbsent(path);
+            WriteOriginalArchive5472(path + RecoveryContinuationSuffix5472, next, 16 * 1024 * 1024);
+            if (ReadRecoveryContinuationArchive5472(path).Digest != next.Digest)
+                throw new IOException("recovery_no_effect_readback_changed");
+        }
+        RecoveryOwner(owners, lease, stamp);
+    }
+
+    private string? RequireRecoveryPublicationAbsent(string path, byte[]? expectedAcknowledgement = null)
+    {
+        string directory = Path.GetDirectoryName(path)!;
+        // Only a durable journal NoEffect may identify one exact archive acknowledgement.
+        // Every other temporary/sidecar and rule-update publication remains evidence.
+        var temporaries = Directory.EnumerateFileSystemEntries(directory, Path.GetFileName(path) + "*")
+            .Where(x => Path.GetFileName(x).Contains(TempFileMarker, StringComparison.Ordinal)).ToArray();
+        string? retained = null;
+        if (temporaries.Length != 0)
+        {
+            string prefix = path + RecoveryContinuationSuffix5472 + TempFileMarker;
+            if (expectedAcknowledgement is null || temporaries.Length != 1
+                || !temporaries[0].StartsWith(prefix, StringComparison.Ordinal))
+                throw new IOException("recovery_workspace_publication_unresolved");
+            retained = temporaries[0];
+            string suffix = retained[prefix.Length..];
+            if (!Guid.TryParseExact(suffix, "N", out var publication) || publication == Guid.Empty || publication.ToString("N") != suffix)
+                throw new IOException("recovery_workspace_publication_unresolved");
+            ThrowIfLinkOrReparsePoint(retained, "Recovery no-effect acknowledgement temporary");
+            if ((File.GetAttributes(retained) & (FileAttributes.Directory | FileAttributes.ReadOnly)) != 0
+                || new FileInfo(retained).Length != expectedAcknowledgement.Length)
+                throw new IOException("recovery_workspace_publication_unresolved");
+            if (!OperatingSystem.IsWindows() && File.GetUnixFileMode(retained) != SecureFileMode)
+                throw new IOException("recovery_workspace_publication_unresolved");
+            using var stream = new FileStream(retained, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (stream.Length != expectedAcknowledgement.Length)
+                throw new IOException("recovery_workspace_publication_unresolved");
+            byte[] bytes = new byte[expectedAcknowledgement.Length];
+            stream.ReadExactly(bytes);
+            if (!bytes.AsSpan().SequenceEqual(expectedAcknowledgement) || stream.ReadByte() != -1)
+                throw new IOException("recovery_workspace_publication_unresolved");
+        }
+        string branches = Path.Combine(directory, ".rule-update-branches", Path.GetFileNameWithoutExtension(path));
+        ThrowIfLinkOrReparsePoint(Path.GetDirectoryName(branches)!, "Recovery rule publication root");
+        ThrowIfLinkOrReparsePoint(branches, "Recovery rule publication");
+        bool exists = true;
+        try { _ = File.GetAttributes(branches); }
+        catch (FileNotFoundException) { exists = false; }
+        catch (DirectoryNotFoundException) { exists = false; }
+        // Exists APIs also return false for access failures; those are not absence proof.
+        if (exists) throw new IOException("recovery_workspace_publication_unresolved");
+        return retained;
+    }
+
+    private static string RecoveryReservationPreimageDigest(string path)
+    {
+        ThrowIfLinkOrReparsePoint(path, "Recovery reservation preimage");
+        using var stream = File.OpenRead(path);
+        return CharacterCreationFinalizationDigest.Compute(new {
+            Schema = "sr5-recovery-reserve-preimage/v1",
+            BytesDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream)),
+            TimestampUtc = File.GetLastWriteTimeUtc(path)
+        });
+    }
+
     private SessionConditionTransferBinding RecoverySessionBinding(string path, WorkspaceStoredDocument saved,
         GearCurrentEnvironment? current, OwnerContextStamp stamp,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
@@ -42,6 +200,8 @@ public sealed partial class FileWorkspaceStore
     // Original lookup does not require today's rules, source resolver, or quote. No repair/migration.
     private Sr5RecoveryResult LookupRecoveryOriginal5472(string path, CharacterWorkspaceId id, string owner, Guid operationId, string digest)
     {
+        if (ReadRecoveryContinuationArchive5472(path).Entries.Any(x => x.Receipt.Operation.Command.Request.OperationId == operationId
+            && x.NoEffect is not null)) return new(Sr5RecoveryOutcome.Conflict);
         var record = ReadPrivateRecord(path);
         if (!TryMaterializeRecord(record, out var document, out long revision, out long savedRevision, out bool migration)
             || migration || record.LocalHistory is not { } local || !local.IsValid(revision)) return new(Sr5RecoveryOutcome.Unknown);

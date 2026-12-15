@@ -43,7 +43,7 @@ public sealed partial class FileSessionLedgerStore
             Conflict(ReadFocusContinuations7490().All(x => x.Receipt is not null
                 && x.Intent.ExpectedReceipt.Command.Request.OperationId.ToString("D") != intent.Review.OperationId),
                 "focus-continuation-requires-original-recovery");
-            Conflict(ReadNaturalRecoveries().All(x => x.Receipt is not null && x.Intent.Command.Request.OperationId.ToString("D") != intent.Review.OperationId),
+            Conflict(ReadNaturalRecoveries().All(x => x.IsTerminal && x.Intent.Command.Request.OperationId.ToString("D") != intent.Review.OperationId),
                 "natural-recovery-requires-original-recovery");
             var list = ReadConditionTransfers();
             Require(list.Count < SessionConditionTransferRules.MaximumTransfers, "condition-transfer-capacity-reached");

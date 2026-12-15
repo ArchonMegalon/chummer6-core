@@ -1,0 +1,654 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using Chummer.Application.Owners;
+using Chummer.Application.Session;
+using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Rulesets;
+using Chummer.Contracts.Session;
+using Chummer.Infrastructure.Files;
+using Chummer.Infrastructure.Workspaces;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using static Chummer.Application.Session.SessionPlayEncoding;
+
+namespace Chummer.Tests;
+
+public sealed partial class InitialEdgeTests
+{
+    [TestMethod]
+    public void Live_recovery_review_requires_an_existing_session_and_the_displayed_revision()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        using var live = fixture.Open();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request();
+        var play = live.Play;
+        var missing = play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical, 1);
+        Assert.AreEqual("recovery-original-session-required", missing.Failure?.Code);
+        Assert.IsNull(fixture.Journal().Inspect(owner, fixture.Id, r => r?.ReadOrigin()));
+        var expected = live.Review(request);
+        long revision = expected.Canonical.SavedRevision;
+        var stale = play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical, revision + 1);
+        Assert.AreEqual("recovery-live-review-stale", stale.Failure?.Code);
+        var actual = play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical, revision);
+        Assert.IsNull(actual.Failure, actual.Failure?.Code);
+        Assert.AreEqual(expected.Digest, actual.Payload!.Digest);
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void Recovery_cannot_start_without_a_reservation_and_does_not_record_an_intent()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        using var live = fixture.Open();
+        var request = fixture.Request() with { Action = Sr5RecoveryAction.Start };
+        var result = live.Play.ReviewNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, request, live.Canonical);
+        Assert.AreEqual("invalid-or-unavailable-session-source", result.Failure?.Code);
+        Assert.IsNull(result.Payload);
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void No_effect_resolution_requires_the_exact_displayed_review_even_for_the_same_operation()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var original = fixture.InterruptReserve();
+        string journal = fixture.JournalBytes();
+        byte[] archive = File.ReadAllBytes(fixture.ArchivePath);
+        var changed = original with { EventCount = original.EventCount + 1, Digest = "" };
+        changed = changed with { Digest = Digest(changed) };
+        using var cold = fixture.Open();
+        var result = cold.Resolve(changed);
+        Assert.AreEqual("recovery-original-review-mismatch", result.Failure?.Code);
+        Assert.IsNull(result.Payload);
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        CollectionAssert.AreEqual(archive, File.ReadAllBytes(fixture.ArchivePath));
+    }
+
+    [TestMethod]
+    public void Interrupted_reserve_is_explicitly_resolved_without_effect_and_keeps_its_identity_after_reopen()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        string runner = File.ReadAllText(fixture.RunnerPath);
+        string intent = File.ReadAllText(fixture.IntentPath);
+        var pending = fixture.Stored().Single();
+        // Adding the optional terminal must not change serialization of existing stored records.
+        Assert.AreEqual(Digest(new { pending.Ordinal, pending.Intent, pending.Unresolved, pending.Receipt }), Digest(pending));
+        using (var cold = fixture.Open())
+        {
+            string journal = fixture.JournalBytes();
+            Assert.IsNotNull(cold.Play.InspectUncommittedNaturalRecoveryReservation(OwnerScope.LocalSingleUser,
+                fixture.Id, review, cold.Canonical).Failure);
+            Assert.IsNotNull(cold.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                review.Recovery.Command.Request.OperationId, cold.Canonical).Failure);
+            Assert.IsNotNull(cold.Play.GetCharacterProjection(OwnerScope.LocalSingleUser, fixture.Id).Failure);
+            Assert.AreEqual(journal, fixture.JournalBytes(), "Inspection and receipt recovery must not retire an intent.");
+            var result = cold.Resolve(review);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.AreEqual(review.Recovery.Command.Request.OperationId, result.Payload!.OperationId);
+        }
+        var terminal = fixture.Stored().Single();
+        Assert.IsNotNull(terminal.NoEffect);
+        Assert.IsNull(terminal.Receipt);
+        Assert.IsNull(terminal.Unresolved);
+        Assert.AreEqual(intent, File.ReadAllText(fixture.IntentPath));
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        using (var cold = fixture.Open())
+        {
+            Assert.AreEqual(Digest(terminal.NoEffect), Digest(cold.Resolve(review).Payload));
+            Assert.AreEqual(Digest(terminal.NoEffect), Digest(cold.Play.InspectNaturalRecoveryReservationResolution(
+                OwnerScope.LocalSingleUser, fixture.Id, terminal.NoEffect.OperationId).Payload));
+            Assert.AreEqual("recovery-reservation-not-applied", cold.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser,
+                fixture.Id, review, true, cold.Canonical).Failure!.Code);
+            Assert.IsNotNull(cold.Play.ReviewNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                review.Recovery.Command.Request, cold.Canonical).Failure);
+            Assert.AreEqual(Sr5RecoveryOutcome.Conflict, cold.Workspace.ExecuteNaturalRecovery(cold.Owners, cold.Lease,
+                terminal.Intent.Command, fixture.Context.Resolver, default).Outcome, "The canonical API cannot replay the consumed ID either.");
+            var frame = cold.Play.GetCharacterProjection(OwnerScope.LocalSingleUser, fixture.Id);
+            Assert.IsNull(frame.Failure, frame.Failure?.Code);
+            Assert.AreEqual(review.Condition.Current, frame.Payload!.Overlay.Play!.Condition5412!.Current);
+            var next = cold.Review(fixture.Request());
+            Assert.IsNull(cold.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, next, true, cold.Canonical).Failure);
+        }
+        var reopened = fixture.Stored();
+        Assert.AreEqual(2, reopened.Count);
+        Assert.AreEqual(2L, reopened[1].Ordinal);
+        Assert.IsNotNull(reopened[1].Receipt);
+        Assert.AreEqual(intent, File.ReadAllText(fixture.IntentPath));
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow("journal-temp")]
+    [DataRow("workspace-temp")]
+    [DataRow("archive-temp")]
+    [DataRow("rule-publication")]
+    [DataRow("preimage")]
+    [DataRow("bytes")]
+    [DataRow("timestamp")]
+    [DataRow("slot")]
+    [DataRow("legacy-plan")]
+    [DataRow("mismatched-plan")]
+    [DataRow("owner")]
+    [DataRow("operation")]
+    [DataRow("session")]
+    public void Interrupted_reserve_refuses_missing_mismatched_or_uncertain_evidence(string fault)
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        string? retained = null;
+        switch (fault)
+        {
+            case "journal-temp": retained = Path.Combine(Path.GetDirectoryName(fixture.IntentPath)!, ".pending-retained.tmp"); break;
+            case "workspace-temp": retained = fixture.RunnerPath + ".tmp.retained"; break;
+            case "archive-temp": retained = fixture.ArchivePath + ".tmp.retained"; break;
+            case "rule-publication":
+                string branch = Path.Combine(Path.GetDirectoryName(fixture.RunnerPath)!, ".rule-update-branches", fixture.Id);
+                Directory.CreateDirectory(branch); retained = Path.Combine(branch, "unresolved.pending"); break;
+            case "preimage":
+                var record = JsonNode.Parse(File.ReadAllText(fixture.RunnerPath))!.AsObject();
+                record["SavedRevision"] = record["SavedRevision"]!.GetValue<long>() + 1;
+                File.WriteAllText(fixture.RunnerPath, record.ToJsonString()); break;
+            case "slot": File.WriteAllText(fixture.RunnerPath + ".slot", Guid.NewGuid().ToString("N")); break;
+            case "bytes": File.AppendAllText(fixture.RunnerPath, " "); break;
+            case "timestamp": File.SetLastWriteTimeUtc(fixture.RunnerPath, File.GetLastWriteTimeUtc(fixture.RunnerPath).AddSeconds(2)); break;
+            case "legacy-plan": fixture.AlterPlan(plan => plan with { OriginalRecordDigest = null }); break;
+            case "mismatched-plan": fixture.AlterPlan(plan => plan with { OriginalRecordDigest = "sha256:" + new string('a', 64) }); break;
+        }
+        if (retained is not null) File.WriteAllText(retained, "unresolved publication evidence");
+        string runner = File.ReadAllText(fixture.RunnerPath), archive = File.ReadAllText(fixture.ArchivePath);
+        string journal = fixture.JournalBytes();
+        using (var cold = fixture.Open())
+        {
+            if (fault == "owner") cold.Owners.Generation++;
+            var result = cold.Play.ResolveInterruptedNaturalRecoveryReservation(OwnerScope.LocalSingleUser,
+                fault == "session" ? "unrelated-runner" : fixture.Id,
+                fault == "operation" ? Guid.NewGuid() : review.Recovery.Command.Request.OperationId, review, cold.Canonical);
+            Assert.IsNotNull(result.Failure, fault);
+        }
+        Assert.IsNull(fixture.Stored().Single().NoEffect);
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(archive, File.ReadAllText(fixture.ArchivePath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        if (retained is not null) Assert.AreEqual("unresolved publication evidence", File.ReadAllText(retained));
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow("before-journal")]
+    [DataRow("after-journal")]
+    [DataRow("before-archive")]
+    [DataRow("after-archive")]
+    public void No_effect_resolution_recovers_publication_faults_without_replacing_runner_or_intent(string fault)
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        string runner = File.ReadAllText(fixture.RunnerPath), intent = File.ReadAllText(fixture.IntentPath);
+        if (fault.EndsWith("archive", StringComparison.Ordinal))
+            fixture.Fault.Arm(fixture.ArchivePath, fault == "before-archive"
+                ? FileWorkspaceStoreFaultStage.AfterTempFileFlushed : FileWorkspaceStoreFaultStage.AfterTargetReplaced);
+        using (var interrupted = fixture.Open(fault)) Assert.IsNotNull(interrupted.Resolve(review).Failure);
+        Assert.AreEqual(fault != "before-journal", fixture.Stored().Single().NoEffect is not null);
+        using (var cold = fixture.Open())
+        {
+            var result = cold.Resolve(review);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.AreEqual(Digest(result.Payload), Digest(cold.Resolve(review).Payload));
+            Assert.IsNull(cold.Play.GetCharacterProjection(OwnerScope.LocalSingleUser, fixture.Id).Failure);
+        }
+        Assert.AreEqual(1, fixture.Stored().Count);
+        Assert.AreEqual(intent, File.ReadAllText(fixture.IntentPath));
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void No_effect_retry_rechecks_canonical_evidence_even_after_archive_acknowledgement(bool acknowledged)
+    {
+        foreach (string fault in new[] { "postimage", "later-operation", "slot", "incarnation", "restored", "history", "unsaved", "rollback" })
+        {
+            using var fixture = new ReservationResolutionFixture();
+            var review = fixture.InterruptReserve();
+            using (var interrupted = fixture.Open(acknowledged ? null : "after-journal"))
+            {
+                var result = interrupted.Resolve(review);
+                Assert.AreEqual(acknowledged, result.Failure is null);
+            }
+            Assert.IsNotNull(fixture.Stored().Single().NoEffect);
+            fixture.ConflictCanonical(fault);
+            string runner = File.ReadAllText(fixture.RunnerPath), archive = File.ReadAllText(fixture.ArchivePath);
+            string journal = fixture.JournalBytes(), slot = File.ReadAllText(fixture.RunnerPath + ".slot");
+            using (var cold = fixture.Open()) Assert.IsNotNull(cold.Resolve(review).Failure, fault);
+            Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath), fault);
+            Assert.AreEqual(archive, File.ReadAllText(fixture.ArchivePath), fault);
+            Assert.AreEqual(journal, fixture.JournalBytes(), fault);
+            Assert.AreEqual(slot, File.ReadAllText(fixture.RunnerPath + ".slot"), fault);
+            Assert.AreEqual(0, fixture.Dice);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void No_effect_retry_allows_later_local_work_in_the_reviewed_lineage(bool advanceRevision)
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        using (var live = fixture.Open())
+        {
+            Assert.IsNull(live.Resolve(review).Failure);
+            var later = live.Review(fixture.Request());
+            Assert.AreEqual(review.Recovery.Command.WorkspaceRevision, later.Recovery.Command.WorkspaceRevision);
+            Assert.IsNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, later, true, live.Canonical).Failure);
+            if (advanceRevision)
+            {
+                var cancel = live.Review(later.Recovery.Command.Request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Cancel });
+                Assert.IsNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, cancel, true, live.Canonical).Failure);
+            }
+        }
+        // Retain the later plan while representing the missing original archive acknowledgement.
+        fixture.AlterPlan(plan => plan with { NoEffect = null });
+        string runner = File.ReadAllText(fixture.RunnerPath), journal = fixture.JournalBytes();
+        using (var cold = fixture.Open())
+        {
+            var result = cold.Resolve(review);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.AreEqual(Digest(result.Payload), Digest(cold.Resolve(review).Payload));
+        }
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        Assert.AreEqual(advanceRevision ? 3 : 2, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void No_effect_retry_consumes_only_the_exact_retained_archive_acknowledgement_after_restart()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        string retained = fixture.RetainAcknowledgementTemporary(review);
+        byte[] expected = File.ReadAllBytes(retained);
+        string runner = File.ReadAllText(fixture.RunnerPath), journal = fixture.JournalBytes();
+        using (var cold = fixture.Open())
+        {
+            var result = cold.Resolve(review);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.AreEqual(Digest(result.Payload), Digest(cold.Resolve(review).Payload));
+            Assert.AreEqual("recovery-reservation-not-applied", cold.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser,
+                fixture.Id, review, true, cold.Canonical).Failure!.Code);
+        }
+        Assert.IsFalse(File.Exists(retained));
+        CollectionAssert.AreEqual(expected, File.ReadAllBytes(fixture.ArchivePath));
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        Assert.AreEqual(1, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow("bytes")]
+    [DataRow("trailing-bytes")]
+    [DataRow("identity")]
+    [DataRow("name")]
+    [DataRow("permissions")]
+    [DataRow("duplicate")]
+    [DataRow("workspace-temp")]
+    [DataRow("slot-temp")]
+    [DataRow("rule-publication")]
+    [DataRow("canonical-postimage")]
+    [DataRow("canonical-ack")]
+    [DataRow("journal-missing")]
+    [DataRow("journal-receipt")]
+    [DataRow("link")]
+    [DataRow("directory")]
+    public void No_effect_retry_preserves_retained_archive_bytes_when_evidence_conflicts(string fault)
+    {
+        if (OperatingSystem.IsWindows() && fault is ("permissions" or "link"))
+            Assert.Inconclusive("Unix permission and symbolic-link cases require Unix.");
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        string retained = fixture.RetainAcknowledgementTemporary(review);
+        string? other = null;
+        switch (fault)
+        {
+            case "bytes": File.WriteAllText(retained, "unrelated archive publication"); break;
+            case "trailing-bytes": File.AppendAllText(retained, " "); break;
+            case "identity":
+                var value = JsonNode.Parse(File.ReadAllText(retained))!.AsObject();
+                value["Entries"]![0]!["NoEffect"]!["OperationId"] = Guid.NewGuid().ToString();
+                File.WriteAllText(retained, value.ToJsonString()); break;
+            case "name":
+                string renamed = fixture.ArchivePath + ".tmp.unrelated";
+                File.Move(retained, renamed); retained = renamed; break;
+            case "permissions":
+                if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(retained, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+                break;
+            case "duplicate": other = fixture.ArchivePath + ".tmp." + Guid.NewGuid().ToString("N"); break;
+            case "workspace-temp": other = fixture.RunnerPath + ".tmp." + Guid.NewGuid().ToString("N"); break;
+            case "slot-temp": other = fixture.RunnerPath + ".slot.tmp." + Guid.NewGuid().ToString("N"); break;
+            case "rule-publication":
+                string branch = Path.Combine(Path.GetDirectoryName(fixture.RunnerPath)!, ".rule-update-branches", fixture.Id);
+                Directory.CreateDirectory(branch); other = Path.Combine(branch, "unresolved.pending"); break;
+            case "canonical-postimage": fixture.ConflictCanonical("postimage"); break;
+            case "canonical-ack": File.WriteAllBytes(fixture.ArchivePath, File.ReadAllBytes(retained)); break;
+            case "journal-missing":
+                File.Delete(fixture.IntentPath.Replace(".recovery-intent.json", ".recovery-no-effect.json", StringComparison.Ordinal)); break;
+            case "journal-receipt":
+                var receipt = JsonNode.Parse(File.ReadAllText(fixture.ArchivePath))!["Entries"]![0]!["Receipt"]!
+                    .Deserialize<SessionNaturalRecoveryReceipt>(Json)!;
+                File.WriteAllText(fixture.IntentPath.Replace(".recovery-intent.json", ".recovery-ack.json", StringComparison.Ordinal),
+                    JsonSerializer.Serialize(new { Schema = "chummer.session.local-journal/v1", Digest = Digest(receipt), Payload = receipt }, Json)); break;
+            case "link":
+                other = Path.Combine(Path.GetDirectoryName(retained)!, "acknowledgement-evidence.bin"); File.Move(retained, other);
+                File.CreateSymbolicLink(retained, other); break;
+            case "directory":
+                File.Delete(retained); Directory.CreateDirectory(retained);
+                other = Path.Combine(retained, "evidence"); break;
+        }
+        if (other is not null && fault != "link")
+            File.WriteAllBytes(other, fault == "duplicate" ? File.ReadAllBytes(retained) : new byte[] { 1, 2, 3 });
+        byte[]? retainedBytes = Directory.Exists(retained) ? null : File.ReadAllBytes(retained);
+        byte[]? otherBytes = other is null ? null : File.ReadAllBytes(other);
+        string runner = File.ReadAllText(fixture.RunnerPath), archive = File.ReadAllText(fixture.ArchivePath);
+        string journal = fixture.JournalBytes();
+        using (var cold = fixture.Open())
+        {
+            Assert.IsNotNull(cold.Resolve(review).Failure, fault);
+            Assert.IsNotNull(cold.Resolve(review).Failure, "Retry must not clean up conflicting evidence: " + fault);
+        }
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(archive, File.ReadAllText(fixture.ArchivePath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        if (retainedBytes is not null) CollectionAssert.AreEqual(retainedBytes, File.ReadAllBytes(retained));
+        else Assert.IsTrue(Directory.Exists(retained));
+        if (otherBytes is not null) CollectionAssert.AreEqual(otherBytes, File.ReadAllBytes(other!));
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void Retrying_no_effect_acknowledgement_does_not_complete_an_unrelated_pending_play_write()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        using (var interrupted = fixture.Open("after-journal")) Assert.IsNotNull(interrupted.Resolve(review).Failure);
+        var version = review.Canonical.Authority.Binding.Version;
+        var events = new[] { new SessionEventEnvelope("other-event", review.OverlayId, version, "device",
+            OwnerScope.LocalSingleUser.NormalizedValue, 1, SessionEventTypes.ResourceSpend,
+            new Dictionary<string, RulesetCapabilityValue> { ["tracker"] = new("string", StringValue: "edge"),
+                ["amount"] = new("integer", IntegerValue: 1) }, DateTimeOffset.UtcNow) };
+        fixture.Journal().Execute(OwnerScope.LocalSingleUser, fixture.Id, tx => tx.Prepare(new("other-pending",
+            OperationDigest("apply", review.OverlayId, version, events, null), "apply", review.OverlayId, version, events, null, DateTimeOffset.UtcNow)));
+        using (var cold = fixture.Open())
+        {
+            Assert.IsNull(cold.Resolve(review).Failure);
+            Assert.AreEqual("pending-operation-requires-recovery",
+                cold.Play.GetCharacterProjection(OwnerScope.LocalSingleUser, fixture.Id).Failure!.Code);
+        }
+        Assert.IsNull(fixture.Journal().Inspect(OwnerScope.LocalSingleUser, fixture.Id, reader => reader!.ReadOperations().Single()).Result);
+    }
+
+    [TestMethod]
+    public void Committed_reserve_keeps_receipt_recovery_and_cannot_be_resolved_as_no_effect()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open())
+        {
+            review = live.Review(fixture.Request());
+            fixture.Fault.Arm(fixture.RunnerPath, FileWorkspaceStoreFaultStage.AfterTargetReplaced);
+            Assert.IsNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, review, true, live.Canonical).Failure);
+        }
+        string runner = File.ReadAllText(fixture.RunnerPath), journal = fixture.JournalBytes();
+        using (var cold = fixture.Open())
+        {
+            Assert.IsNotNull(cold.Resolve(review).Failure);
+            Assert.IsNull(cold.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                review.Recovery.Command.Request.OperationId, cold.Canonical).Failure);
+        }
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        Assert.IsNull(fixture.Stored().Single().NoEffect);
+    }
+
+    [TestMethod]
+    [DataRow("ack")]
+    [DataRow("fence")]
+    public void No_effect_resolution_refuses_any_existing_receipt_or_fence_evidence(string suffix)
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var review = fixture.InterruptReserve();
+        var receipt = JsonNode.Parse(File.ReadAllText(fixture.ArchivePath))!["Entries"]![0]!["Receipt"]!
+            .Deserialize<SessionNaturalRecoveryReceipt>(Json)!;
+        File.WriteAllText(fixture.IntentPath.Replace(".recovery-intent.json", ".recovery-" + suffix + ".json", StringComparison.Ordinal),
+            JsonSerializer.Serialize(new { Schema = "chummer.session.local-journal/v1", Digest = Digest(receipt), Payload = receipt }, Json));
+        string runner = File.ReadAllText(fixture.RunnerPath), journal = fixture.JournalBytes();
+        using (var cold = fixture.Open()) Assert.IsNotNull(cold.Resolve(review).Failure);
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        Assert.IsFalse(File.Exists(fixture.IntentPath.Replace(".recovery-intent.json", ".recovery-no-effect.json", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    [DataRow(Sr5RecoveryAction.Start)]
+    [DataRow(Sr5RecoveryAction.Cancel)]
+    public void Interrupted_non_reserve_actions_remain_fenced(Sr5RecoveryAction action)
+    {
+        using var fixture = new ReservationResolutionFixture();
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open())
+        {
+            var request = fixture.Request();
+            var reserve = live.Review(request);
+            Assert.IsNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, reserve, true, live.Canonical).Failure);
+            review = live.Review(request with { OperationId = Guid.NewGuid(), Action = action });
+            fixture.Fault.Arm(fixture.RunnerPath, FileWorkspaceStoreFaultStage.AfterTempFileFlushed);
+            Assert.IsNotNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, review, true, live.Canonical).Failure);
+        }
+        string runner = File.ReadAllText(fixture.RunnerPath), journal = fixture.JournalBytes();
+        using (var cold = fixture.Open())
+        {
+            Assert.AreEqual("recovery-reservation-required", cold.Resolve(review).Failure!.Code);
+            Assert.IsNotNull(cold.Play.GetCharacterProjection(OwnerScope.LocalSingleUser, fixture.Id).Failure);
+        }
+        Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        Assert.IsFalse(fixture.Stored().Last().IsTerminal);
+    }
+
+    private sealed class ReservationResolutionFixture : IDisposable
+    {
+        internal readonly CharacterCreationFinalizationServiceTests.ReadyContext Context =
+            CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
+                beforeDrafts: xml =>
+                {
+                    xml.SetElementValue("physicalcmfilled", "3");
+                    xml.SetElementValue("stuncmfilled", "0");
+                    // March 21, 2078 is Monday of week 12. The reservation must
+                    // fall within a saved week before an interrupted write is possible.
+                    xml.Add(new XElement("calendar", new XElement("week",
+                        new XElement("guid", "fea3c680-d3c0-4696-9aa4-68fedbdfad83"),
+                        new XElement("year", 2078), new XElement("week", 12),
+                        new XElement("notes", ""), new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
+                });
+        internal readonly ReservationPublicationFault Fault = new();
+        private byte[] plannedRunner = [];
+        internal int Dice;
+        private int generation;
+        internal string Id => Context.WorkspaceId.Value;
+        internal string RunnerPath => Directory.EnumerateFiles(Context.Directory, Id + ".json", SearchOption.AllDirectories).Single();
+        internal string IntentPath => Directory.EnumerateFiles(Context.Directory, "000001.recovery-intent.json", SearchOption.AllDirectories).Single();
+        internal string ArchivePath => RunnerPath + ".recovery-continuations.v1.json";
+        internal ReservationResolutionFixture() => InitialEdgeTests.Finalize(Context);
+        internal FileSessionLedgerStore Journal() => new(Context.Directory);
+        internal IReadOnlyList<SessionNaturalRecoveryStored> Stored() => Journal().Inspect(OwnerScope.LocalSingleUser, Id, r => r!.ReadNaturalRecoveries());
+        internal Sr5RecoveryRequest Request() => new(Context.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
+            Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Physical,
+            new DateTimeOffset(2078, 3, 21, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2078, 3, 21, 0, 0, 0, TimeSpan.Zero));
+        internal ReservationSession Open(string? fault = null) => new(this, ++generation, fault);
+        internal SessionNaturalRecoveryReview InterruptReserve()
+        {
+            using var live = Open();
+            var review = live.Review(Request());
+            Fault.Arm(RunnerPath, FileWorkspaceStoreFaultStage.AfterTempFileFlushed);
+            Assert.IsNotNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, Id, review, true, live.Canonical).Failure);
+            Assert.IsTrue(Fault.Fired, "The fault must follow the actual plan and journal intent publication.");
+            plannedRunner = Fault.TemporaryBytes!;
+            Assert.IsTrue(File.Exists(ArchivePath));
+            Assert.IsFalse(Stored().Single().IsTerminal);
+            return review;
+        }
+        internal string RetainAcknowledgementTemporary(SessionNaturalRecoveryReview review)
+        {
+            Fault.Arm(ArchivePath, FileWorkspaceStoreFaultStage.AfterTempFileFlushed);
+            using (var interrupted = Open()) Assert.IsNotNull(interrupted.Resolve(review).Failure);
+            Assert.IsTrue(Fault.Fired);
+            Assert.IsNotNull(Stored().Single().NoEffect);
+            Assert.IsNull(JsonNode.Parse(File.ReadAllText(ArchivePath))!["Entries"]![0]!["NoEffect"]);
+            // The injected exception runs cleanup; restore the actual flushed bytes and name
+            // to model a process exit before finally. A fresh store must handle real disk evidence.
+            string path = Fault.TemporaryPath!;
+            Assert.IsFalse(File.Exists(path));
+            using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(Fault.TemporaryBytes!); stream.Flush(flushToDisk: true);
+            }
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            CollectionAssert.AreEqual(Fault.TemporaryBytes!, File.ReadAllBytes(path));
+            return path;
+        }
+        internal void ConflictCanonical(string fault)
+        {
+            if (fault == "slot") { File.WriteAllText(RunnerPath + ".slot", Guid.NewGuid().ToString("N")); return; }
+            if (fault == "postimage") { File.WriteAllBytes(RunnerPath, plannedRunner); return; }
+            var record = JsonNode.Parse(fault == "later-operation" ? plannedRunner : File.ReadAllBytes(RunnerPath))!.AsObject();
+            long revision = record["ContentRevision"]!.GetValue<long>();
+            switch (fault)
+            {
+                case "later-operation": record["ContentRevision"] = revision + 1; record["SavedRevision"] = revision + 1; break;
+                case "incarnation": record["LocalHistory"]!["IncarnationId"] = Guid.NewGuid().ToString("N"); break;
+                case "restored":
+                    record["ContentRevision"] = revision + 1; record["SavedRevision"] = revision + 1;
+                    record["LocalHistory"]!["ImportedThroughRevision"] = revision + 1;
+                    record["LocalHistory"]!["ImportedSnapshotDigest"] = "sha256:" + new string('a', 64); break;
+                case "history":
+                    record["ContentRevision"] = revision + 1; record["SavedRevision"] = revision + 1;
+                    record["AuxiliaryState"]!["Sr5NaturalRecovery"] = new JsonObject { ["Operations"] = new JsonArray() }; break;
+                case "unsaved": record["SavedRevision"] = revision - 1; break;
+                case "rollback": record["ContentRevision"] = revision - 1; record["SavedRevision"] = revision - 1; break;
+            }
+            File.WriteAllText(RunnerPath, record.ToJsonString());
+        }
+        internal string JournalBytes() => string.Join("|", Directory.EnumerateFiles(Path.GetDirectoryName(IntentPath)!)
+            .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
+        // Preserve the typed receipt encoding when resealing a modified archive.
+        // A JsonNode round trip can re-escape values inside unrelated receipts.
+        internal sealed record StoredPlan(SessionNaturalRecoveryReceipt Receipt, string RecordDigest)
+        {
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+            public bool JournalAcknowledged { get; init; }
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public string? OriginalRecordDigest { get; init; }
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public SessionNaturalRecoveryNoEffect? NoEffect { get; init; }
+        }
+        private sealed record StoredArchive(int Schema, StoredPlan[] Entries, string Digest);
+
+        internal void AlterPlan(Func<StoredPlan, StoredPlan> change)
+        {
+            var archive = JsonSerializer.Deserialize<StoredArchive>(File.ReadAllBytes(ArchivePath), Json)!;
+            var unsigned = archive with { Digest = "" };
+            Assert.AreEqual(archive.Digest, Digest(unsigned), "Fixture must match the original archive encoding.");
+            unsigned.Entries[0] = change(unsigned.Entries[0]);
+            var changed = unsigned with { Digest = Digest(unsigned) };
+            File.WriteAllBytes(ArchivePath, JsonSerializer.SerializeToUtf8Bytes(changed, Json));
+        }
+        public void Dispose() => Context.Dispose();
+    }
+
+    private sealed class ReservationSession : IDisposable
+    {
+        private readonly ReservationResolutionFixture fixture;
+        internal readonly ReadbackOwners1414 Owners;
+        internal readonly IOwnerContextLease Lease;
+        internal readonly FileWorkspaceStore Workspace;
+        internal readonly DurableSessionPlayService Play;
+        internal readonly WorkspaceSessionNaturalRecoveryStore Canonical;
+        internal ReservationSession(ReservationResolutionFixture fixture, int generation, string? fault)
+        {
+            this.fixture = fixture;
+            Owners = new() { Generation = generation };
+            var stamp = Owners.Capture(); Assert.IsTrue(Owners.TryAcquire(stamp, out var lease)); Lease = lease!;
+            Workspace = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(fixture.Context.Directory,
+                fixture.Context.Queries, fixture.Fault, () => { fixture.Dice++; return 4; });
+            var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(), new ReadbackProfiles1601(),
+                fixture.Context.Resolver, new WorkspaceSessionPlaySource(Workspace, fixture.Context.Resolver));
+            ISessionPlayStore journal = fixture.Journal();
+            if (fault is "before-journal" or "after-journal") journal = new ReservationJournalFault(journal, fault);
+            Play = new DurableSessionPlayService(journal, resolver).WithOwnerLease(Owners, stamp, Lease);
+            Canonical = new(Workspace, resolver, fixture.Context.Resolver, Owners, stamp, Lease);
+        }
+        internal SessionNaturalRecoveryReview Review(Sr5RecoveryRequest request)
+        {
+            var review = Play.ReviewNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, request, Canonical);
+            Assert.IsNull(review.Failure, review.Failure?.Code); return review.Payload!;
+        }
+        internal SessionApiResult<SessionNaturalRecoveryNoEffect> Resolve(SessionNaturalRecoveryReview review)
+            => Play.ResolveInterruptedNaturalRecoveryReservation(OwnerScope.LocalSingleUser, fixture.Id,
+                review.Recovery.Command.Request.OperationId, review, Canonical);
+        public void Dispose() => Lease.Dispose();
+    }
+
+    private sealed class ReservationPublicationFault : IFileWorkspaceStoreFaultInjector
+    {
+        private string? target;
+        private FileWorkspaceStoreFaultStage stage;
+        internal bool Fired;
+        internal string? TemporaryPath;
+        internal byte[]? TemporaryBytes;
+        internal void Arm(string path, FileWorkspaceStoreFaultStage at)
+        { target = path; stage = at; Fired = false; TemporaryPath = null; TemporaryBytes = null; }
+        public void OnStage(FileWorkspaceStoreFaultStage at, string targetPath, string tempPath)
+        {
+            if (at != stage || targetPath != target) return;
+            TemporaryPath = tempPath;
+            TemporaryBytes = File.Exists(tempPath) ? File.ReadAllBytes(tempPath) : null;
+            target = null; Fired = true; throw new IOException("Interrupted recovery publication.");
+        }
+    }
+
+    private sealed class ReservationJournalFault(ISessionPlayStore inner, string fault) : ISessionPlayStore
+    {
+        public T Execute<T>(OwnerScope owner, string id, Func<ISessionPlayTransaction, T> action)
+            => inner.Execute(owner, id, tx => action(new Transaction(tx, fault)));
+        public T Inspect<T>(OwnerScope owner, string id, Func<ISessionPlayReader?, T> action) => inner.Inspect(owner, id, action);
+        private sealed class Transaction(ISessionPlayTransaction inner, string fault) : ISessionPlayTransaction
+        {
+            public bool CanProveNoWriteAttempted => inner.CanProveNoWriteAttempted;
+            public SessionPlayOrigin? ReadOrigin() => inner.ReadOrigin();
+            public IReadOnlyList<SessionPlayStoredOperation> ReadOperations() => inner.ReadOperations();
+            public IReadOnlyList<SessionConditionTransferStored> ReadConditionTransfers() => inner.ReadConditionTransfers();
+            public IReadOnlyList<SessionNaturalRecoveryStored> ReadNaturalRecoveries() => inner.ReadNaturalRecoveries();
+            public IReadOnlyList<SessionCalendarContinuation> ReadCalendarContinuations() => inner.ReadCalendarContinuations();
+            public IReadOnlyList<SessionFocusContinuationStored7490> ReadFocusContinuations7490() => inner.ReadFocusContinuations7490();
+            public void CreateOrigin(SessionPlayOrigin origin) => inner.CreateOrigin(origin);
+            public SessionPlayStoredOperation Prepare(SessionPlayOperation intent) => inner.Prepare(intent);
+            public void Complete(SessionPlayStoredOperation operation, SessionPlayOperationResult result) => inner.Complete(operation, result);
+            public void ResolveNaturalRecoveryNoEffect(SessionNaturalRecoveryStored original, SessionNaturalRecoveryNoEffect result)
+            {
+                if (fault == "before-journal") throw new IOException("Before terminal journal publication.");
+                inner.ResolveNaturalRecoveryNoEffect(original, result);
+                throw new IOException("After terminal journal publication.");
+            }
+        }
+    }
+}

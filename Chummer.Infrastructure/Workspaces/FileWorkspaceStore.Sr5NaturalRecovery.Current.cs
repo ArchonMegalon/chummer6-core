@@ -61,13 +61,18 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     private static ICharacterSourceDataResolver RecoverySources(GearCurrentEnvironment? current,
         ICharacterSourceDataResolver sources, bool readObservationValidated = false)
     {
-        if (current is null) return sources;
+        return current is null ? sources : RecoveryResolution(current, readObservationValidated).Resolver;
+    }
+
+    private static CharacterCreationRuleSourceResolution RecoveryResolution(GearCurrentEnvironment current,
+        bool readObservationValidated)
+    {
         if (!readObservationValidated || current.Capture.SourcebookSelection is not null)
             current.ValidateReadObservation();
         if (!current.Capture.MatchesOriginalCharacter(current.Stored.Document.Content))
             throw new IOException("recovery_current_capture_mismatch");
         return current.Capture.CreateCurrentEnvironmentResolution(current.Execution.ExecutionProfile,
-            current.Execution.ExecutionProfileFingerprint)?.Resolver
+            current.Execution.ExecutionProfileFingerprint)
             ?? throw new IOException("recovery_current_resolution_unavailable");
     }
 
@@ -103,10 +108,24 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         // The synchronous complete read just validated this exact environment.
         // With immutable queries, no intervening work changes its evaluation;
         // keep the final live observation below and all write/session observations.
-        var result = project(saved, RecoverySources(current, scope ?? sources,
-                readObservationValidated: _retainedCharacterQueries is Chummer.Infrastructure.Xml.XmlCharacterFileQueries
-                    { HasImmutableEvaluationQueries2764: true }), RecoveryRuntime(current), binding,
-            LearningContext5703(current, saved));
+        bool immutable = CanReuseRecoveryObservation;
+        var resolution = current is null ? null : RecoveryResolution(current, immutable);
+        ICharacterSourceDataResolver resolver = resolution?.Resolver ?? scope ?? sources;
+        var imported = LearningContext5703(current, saved);
+        // Native recovery still uses the native sheet/history reader. Its separate
+        // retained context proves only this observation's immutable inputs; it is
+        // never passed as imported Priority evidence or carried into a write.
+        var native = immutable && imported is null && current is not null && current.Capture.SourcebookSelection is null
+            && CurrentCharacterRuleSourceSemantics.IsNativeExecutionProfile(current.Execution.ExecutionProfile,
+                current.Execution.ExecutionProfileFingerprint)
+            ? CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(saved,
+                current.Capture, _retainedCharacterQueries!) : null;
+        TResult result;
+        using (var observation = native is not null && current is not null
+            && native.SemanticsProfile == current.Execution.ExecutionProfile
+            && native.SemanticsFingerprint == current.Execution.ExecutionProfileFingerprint
+            ? Tx.NativeReadObservation.TryCreate(native, resolution!) : null)
+            result = project(saved, observation ?? resolver, RecoveryRuntime(current), binding, imported);
         current?.ValidateReadObservation(); RecoveryOwner(owners, lease, stamp);
         if (RecoveryBinding(path, stamp, saved, current) != binding) throw new IOException("recovery_observation_changed");
         return result;
@@ -176,15 +195,19 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 using var current = environment;
                 var prior = Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command));
                 if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
+                if (HasRecoveryContinuationPlan5472(path, command.Request.OperationId)) return new(Sr5RecoveryOutcome.Conflict);
                 if (HasPendingGearEquipment(saved)) return new(Sr5RecoveryOutcome.Unavailable);
                 token.ThrowIfCancellationRequested();
-                Sr5RecoveryReview Review()
+                Sr5RecoveryReview Review(bool readObservationValidated = false)
                 {
                     using var scope = current is null ? (sources as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope() : null;
-                    return Tx.Review(stamp.Owner, saved, command.Request, RecoverySources(current, scope ?? sources),
+                    return Tx.Review(stamp.Owner, saved, command.Request, RecoverySources(current, scope ?? sources, readObservationValidated),
                         RecoveryRuntime(current), RecoveryBinding(path, stamp, saved, current), LearningContext5703(current, saved));
                 }
-                var review = Review();
+                // The leased read just validated this exact retained observation.
+                // Only immutable queries may reuse it for the first review; the
+                // sourcebook fallback and every publication review stay fresh.
+                var review = Review(readObservationValidated: CanReuseRecoveryObservation);
                 if (continuation is not null && (project is null
                     || SessionPlayEncoding.Digest(RecoverySessionBinding(path, saved, current, stamp, project))
                         != SessionPlayEncoding.Digest(continuation.Intent.Review.Canonical)))
@@ -233,6 +256,8 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         if (!IsValidAuxiliaryState(saved.Id, operation.RecordedRevision, document.AuxiliaryState, current?.Recovery))
             throw new IOException("recovery_auxiliary_invalid");
         string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
+        string? reservationPreimage = continuation is not null && operation.Command.Request.Action == Sr5RecoveryAction.Reserve
+            ? RecoveryReservationPreimageDigest(path) : null;
         string? slot = ReadContinuationSlotUnderLease(path);
         var record = BuildPersistedRecord(document, operation.RecordedRevision, operation.RecordedRevision,
             saved.LocalHistory!, ledger, saved.DelegatedGmHistorySegmentStarts);
@@ -243,10 +268,10 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             ? saved.LastUpdatedUtc : DateTimeOffset.UtcNow;
         var proposed = saved with { Document = document, ContentRevision = operation.RecordedRevision,
             SavedRevision = operation.RecordedRevision, LastUpdatedUtc = committedAtUtc };
-        // Reservation changes only the recovery ledger. Reuse the concrete issuer's
+        // Reserve and Start change only the recovery ledger. Reuse the concrete issuer's
         // frozen reports within this transaction, while retaining fresh admission of
         // the proposed record and every owner, record, archive and quote fence.
-        bool reuseFrozenEvaluation = operation.Command.Request.Action == Sr5RecoveryAction.Reserve;
+        bool reuseFrozenEvaluation = operation.Command.Request.Action is Sr5RecoveryAction.Reserve or Sr5RecoveryAction.Start;
         CharacterCurrentRuleEnvironmentReadmissionResult? readmission = null;
         if (current is not null)
         {
@@ -273,7 +298,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         validateSource(); admission.ValidateFinalFence(record);
         using var publication = continuation is null ? null : new RecoveryPublication5472(this, path, record, publishedRecord =>
         {
-            PreserveRecoveryContinuationPlan5472(path, continuation, operation, publishedRecord, proposed, readmission, project!);
+            PreserveRecoveryContinuationPlan5472(path, continuation, operation, publishedRecord, reservationPreimage, proposed, readmission, project!);
             continuation.PublishIntent();
         });
         WriteRecordAtomically(path, record, WorkspaceWriteDisposition.ReplaceExisting, logicalLastUpdatedUtc: committedAtUtc, beforeTargetReplace: () =>
@@ -323,6 +348,9 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     private NaturalRecoveryWriteAdmission? NaturalRecoveryAdmissionFor(string path)
         => _naturalRecoveryAdmission is { } admission && ReferenceEquals(admission.Store, this)
             && PathComparer.Equals(admission.Path, System.IO.Path.GetFullPath(path)) ? admission : null;
-    private static bool RecoveryExpected(Exception ex) => ex is IOException or UnauthorizedAccessException or InvalidOperationException
+    internal bool CanReuseRecoveryObservation => _retainedCharacterQueries is
+        Chummer.Infrastructure.Xml.XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true };
+
+    private static bool RecoveryExpected(Exception ex) => ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException
         or ArgumentException or FormatException or OverflowException or System.Xml.XmlException or OperationCanceledException;
 }

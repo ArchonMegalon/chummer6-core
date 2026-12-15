@@ -98,6 +98,8 @@ public interface ISessionPlayTransaction : ISessionPlayReader
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("natural-recovery-store-unavailable"));
     void AcknowledgeNaturalRecovery(SessionNaturalRecoveryStored original, SessionNaturalRecoveryReceipt receipt)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("natural-recovery-store-unavailable"));
+    void ResolveNaturalRecoveryNoEffect(SessionNaturalRecoveryStored original, SessionNaturalRecoveryNoEffect result)
+        => throw new SessionPlayException(SessionPlayFailures.Unavailable("natural-recovery-store-unavailable"));
     void CreateOrigin(SessionPlayOrigin origin);
     // Stores that cannot atomically prove the journal is unused preserve the original.
     bool TryReplaceUnusedOrigin(SessionPlayOrigin expected, SessionPlayOrigin replacement) => false;

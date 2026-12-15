@@ -32,7 +32,7 @@ public sealed partial class DurableSessionPlayService
             var operations = tx.ReadOperations();
             Conflict(operations.All(x => x.Result is not null), "pending-operation-requires-recovery");
             Conflict(tx.ReadConditionTransfers().All(x => x.Receipt is not null)
-                && tx.ReadNaturalRecoveries().All(x => x.Receipt is not null), "original-operation-needs-inspection");
+                && tx.ReadNaturalRecoveries().All(x => x.IsTerminal), "original-operation-needs-inspection");
             var history = History(operations);
             var snapshot = Replay(tx, origin, history, operations.LastOrDefault(x => x.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
             CheckReplay(tx, operations, snapshot);

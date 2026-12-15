@@ -264,7 +264,8 @@ public static class CharacterSr5NaturalRecoveryTransaction
         // same sources, so it cannot be a second admission gate for recovery.
         CharacterSheetDerivedSection Project()
         {
-            if (current is null) return CharacterSheetDerivedQuery.Parse(saved, sources);
+            if (current is null) return sources is NativeReadObservation observation
+                ? observation.Project(saved) : CharacterSheetDerivedQuery.Parse(saved, sources);
             // Imported Priority ranges require their retained selection proof. Do
             // not replace that proof with saved totals, omit MAG/RES, or project
             // healthy wounds. The complete owner graph also consumes attributes,
@@ -314,6 +315,84 @@ public static class CharacterSr5NaturalRecoveryTransaction
                 Auxiliary = OtherAuxiliaryDigest(saved.Document)
             }), calendar);
     }
+
+    // Issued only for the store's synchronous native read. Public resolvers and
+    // query adapters cannot assert immutability; the existing private retained
+    // issuer must own the source bytes, exact saved binding and pure queries.
+    // Keep the original resolver for the complete sheet (including Priority
+    // history). This carrier grants reuse only to ReadAuthority above.
+    internal sealed class NativeReadObservation : ICharacterSourceDataResolver, IDisposable
+    {
+        private readonly CharacterCurrentRuleEnvironmentContext current;
+        private readonly ICharacterSourceDataResolver sources;
+        private readonly IDisposable lifetime;
+        private readonly CharacterCurrentRuleEnvironmentConsumers.RetainedEvaluation2764 evaluation;
+        private readonly int thread = Environment.CurrentManagedThreadId;
+        private CharacterSheetDerivedSection? sheet;
+        private bool disposed;
+        private bool invalidated;
+
+        private NativeReadObservation(CharacterCurrentRuleEnvironmentContext current,
+            ICharacterSourceDataResolver sources, IDisposable lifetime)
+        {
+            this.current = current; this.sources = sources; this.lifetime = lifetime;
+            evaluation = current.RetainedEvaluation2764!;
+        }
+
+        internal static NativeReadObservation? TryCreate(CharacterCurrentRuleEnvironmentContext current,
+            CharacterCreationRuleSourceResolution resolution)
+        {
+            if (current.Stage != CharacterCurrentRuleStage.Career || current.Capture.SourcebookSelection is not null
+                || !CurrentCharacterRuleSourceSemantics.IsNativeExecutionProfile(current.SemanticsProfile,
+                    current.SemanticsFingerprint) || !current.VerifyRetainedArchive()) return null;
+            var lifetime = (resolution as IRetainedCurrentRuleEvaluationIssuer2764)?.BeginRetainedEvaluation2764(current);
+            return lifetime is null ? null : new(current, resolution.Resolver, lifetime);
+        }
+
+        private void Verify(WorkspaceStoredDocument saved)
+        {
+            try
+            {
+                Require(!disposed && !invalidated && thread == Environment.CurrentManagedThreadId
+                    && ReferenceEquals(saved, current.Current)
+                    && ReferenceEquals(evaluation, current.RetainedEvaluation2764)
+                    && current.VerifyRetainedArchive());
+                evaluation.VerifyBoundary();
+            }
+            catch { invalidated = true; sheet = null; throw; }
+        }
+
+        internal CharacterSheetDerivedSection Project(WorkspaceStoredDocument saved)
+        {
+            Verify(saved);
+            var result = sheet ?? CharacterSheetDerivedQuery.Parse(saved, sources);
+            Verify(saved);
+            sheet = result;
+            return result;
+        }
+
+        public ICharacterSourceDataContext? TryCreateContext(string characterXml)
+        {
+            Verify(current.Current);
+            Require(characterXml == current.CharacterXml);
+            var result = sources.TryCreateContext(characterXml);
+            Verify(current.Current);
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            try { Require(!invalidated); }
+            finally
+            {
+                disposed = true;
+                sheet = null;
+                lifetime.Dispose();
+            }
+        }
+    }
+
     private static bool RulesCalendar(XElement box, out CharacterCareerCalendarState calendar) =>
         CharacterCareerCalendarRules.TryCreateCalendar(true, CharacterCareerCalendarRules.PinnedSourceAuthority,
             box.Elements().Select(e => e.ToString(SaveOptions.DisableFormatting)).ToArray(), out calendar);
