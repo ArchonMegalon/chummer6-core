@@ -141,11 +141,12 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                     : null);
             var proposed = saved with { Document = replacement, ContentRevision = receipt.CommittedRevision,
                 SavedRevision = receipt.CommittedRevision };
-            // Recheck sealed reports only inside this transaction. Condition
-            // changes still derive their own track and freshly admit the amended
-            // document. Neither preview nor a previous commit supplies authority.
+            // Reuse only reports issued for this transaction's unchanged inputs.
+            // Calendar edits still check the reviewed week and source digest
+            // above, then freshly admit the resulting document below.
             bool reuseFrozenEvaluation = request.Action is WorkspaceAttributeAdvance
-                or WorkspaceConditionCorrection;
+                or WorkspaceConditionCorrection
+                or WorkspaceCalendarAdd or WorkspaceCalendarEdit or WorkspaceCalendarDelete;
             var readmission = reuseFrozenEvaluation
                 ? current.Execution.ReadmitProposedCurrentEnvironmentForTransaction(saved, current.Capture,
                     _retainedCharacterQueries!, proposed, cancellationToken)
