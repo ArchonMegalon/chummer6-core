@@ -210,8 +210,17 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 Sr5RecoveryReview Review(bool readObservationValidated = false)
                 {
                     using var scope = current is null ? (sources as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope() : null;
-                    return Tx.Review(stamp.Owner, saved, command.Request, RecoverySources(current, scope ?? sources, readObservationValidated),
-                        RecoveryRuntime(current), RecoveryBinding(path, stamp, saved, current), LearningContext5703(current, saved));
+                    var resolution = current is null ? null : RecoveryResolution(current, readObservationValidated);
+                    string runtime = RecoveryRuntime(current);
+                    string binding = RecoveryBinding(path, stamp, saved, current);
+                    var imported = LearningContext5703(current, saved);
+                    // Only the first synchronous quote may reuse its private native sheet.
+                    // Retire it before the session projection, mutation and any dice draw.
+                    // Publication calls Review() again with a fresh, uncached resolver.
+                    using var observation = readObservationValidated
+                        ? NativeRecoveryReadObservation(saved, current, imported, resolution) : null;
+                    return Tx.Review(stamp.Owner, saved, command.Request, observation ?? resolution?.Resolver ?? scope ?? sources,
+                        runtime, binding, imported);
                 }
                 // The leased read just validated this exact retained observation.
                 // Only immutable queries may reuse it for the first review; the

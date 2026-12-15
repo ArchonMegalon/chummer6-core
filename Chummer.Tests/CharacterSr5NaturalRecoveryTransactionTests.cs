@@ -321,15 +321,16 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
         Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
         using (lease)
         {
-            int evaluations = 0, thread = Environment.CurrentManagedThreadId;
+            int evaluations = 0, projections = 0, thread = Environment.CurrentManagedThreadId;
             using var listener = new ActivityListener
             {
-                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                ShouldListenTo = source => source.Name is "Chummer.Startup.Shell8910" or "Chummer.Sr5.NaturalRecovery",
                 Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
                 ActivityStarted = activity =>
                 {
-                    if (Environment.CurrentManagedThreadId == thread && activity.OperationName == "admission-evaluate")
-                        ++evaluations;
+                    if (Environment.CurrentManagedThreadId != thread) return;
+                    if (activity.OperationName == "admission-evaluate") ++evaluations;
+                    if (activity.OperationName == "native-sheet-projection") ++projections;
                 }
             };
             ActivitySource.AddActivityListener(listener);
@@ -344,8 +345,10 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
                             with { ExplicitlyConfirmed = true });
             (Sr5RecoveryResult Result, int Evaluations) Execute(Sr5RecoveryCommand command)
             {
-                evaluations = 0;
+                evaluations = projections = 0;
                 var result = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+                Assert.AreEqual(1, projections,
+                    "Each write must project its own first quote once. Publication must stay outside the shared observation.");
                 return (result, evaluations);
             }
 
@@ -383,8 +386,10 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
                 SearchOption.AllDirectories).Single();
             byte[] original = File.ReadAllBytes(path);
             var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            projections = 0;
             var recovered = reopened.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
             Assert.AreEqual(Sr5RecoveryOutcome.Recovered, recovered.Outcome);
+            Assert.AreEqual(0, projections, "Exact receipt lookup must not plan the rest again.");
             Assert.AreEqual(JsonSerializer.Serialize(started.Result.Operation), JsonSerializer.Serialize(recovered.Operation));
             CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
             Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Read(reopened)));
