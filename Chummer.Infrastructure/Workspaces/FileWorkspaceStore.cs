@@ -944,8 +944,9 @@ public sealed partial class FileWorkspaceStore :
         ValidateAugmentationWrite(normalizedPath, record, disposition, admittedAugmentationReceipt);
         ValidateCreationAugmentationWrite(normalizedPath, record, disposition, admittedCreationAugmentationReceipt,
             logicalLastUpdatedUtc, continuationAdmission, closureAdmission);
-        // These five checks only compare receipt histories. Read a single original
-        // under this write lease, without sharing it with callbacks or final fences.
+        // These adjacent checks share only the private workspace original under this
+        // write lease. Keep independent archive/binding reads and final fences fresh;
+        // do not carry this original across source recovery or publication callbacks.
         var careerOriginal = disposition == WorkspaceWriteDisposition.ReplaceExisting
             ? ReadPrivateRecord(normalizedPath) : null;
         ValidateImplantCommerceWrite(careerOriginal, record, admittedImplantCommerceReceipt);
@@ -953,10 +954,10 @@ public sealed partial class FileWorkspaceStore :
         ValidateFreeSpriteConversionWrite(careerOriginal, record, admittedFreeSpriteConversionReceipt);
         ValidateFocusBondingWrite(careerOriginal, record, admittedFocusBondingReceipt);
         ValidateMartialAcquisitionWrite(careerOriginal, record, admittedMartialAcquisitionReceipt);
-        ValidateGearEquipmentWrite(normalizedPath, record, disposition);
-        ValidateSustainedWrite(normalizedPath, record, disposition);
-        ValidateGearSaleWrite(normalizedPath, record, disposition);
-        ValidateSpecializationWrite(normalizedPath, record, disposition);
+        ValidateGearEquipmentWrite(normalizedPath, careerOriginal, record);
+        ValidateSustainedWrite(normalizedPath, careerOriginal, record);
+        ValidateGearSaleWrite(normalizedPath, careerOriginal, record);
+        ValidateSpecializationWrite(normalizedPath, careerOriginal, record);
         using var recovery = OpenWriteRuleSources(normalizedPath, record, cancellation, rewardAdmission, wizardAdmission, closureAdmission?.NewWorkspaceStorageSemantics);
         bool campaignTagged = record.AuxiliaryState?.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null;
         ICharacterCreationRuleSourceRecovery? authorityRecovery = recovery;

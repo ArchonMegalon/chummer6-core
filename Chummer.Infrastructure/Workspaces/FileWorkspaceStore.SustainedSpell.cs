@@ -323,9 +323,8 @@ public sealed partial class FileWorkspaceStore
         => _sustainedAdmission is { } value && ReferenceEquals(value.Store, this)
             && PathComparer.Equals(value.Path, Path.GetFullPath(path)) ? value : null;
 
-    private void ValidateSustainedWrite(string path, PersistedWorkspaceRecord record, WorkspaceWriteDisposition disposition)
+    private void ValidateSustainedWrite(string path, PersistedWorkspaceRecord? previous, PersistedWorkspaceRecord record)
     {
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterSustainedSpellReceipts;
         var after = record.AuxiliaryState?.CharacterSustainedSpellReceipts;
         var admission = SustainedAdmissionFor(path);

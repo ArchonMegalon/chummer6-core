@@ -435,11 +435,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
                 : CharacterCareerGearEquipmentTransaction.TryReadCurrentEnvironment(owner, saved, current.Capture, current.Execution,
                     _retainedCharacterQueries!, CareerGearEquipmentRuntimeDigest, out catalog, slot, cancellationToken);
 
-    private void ValidateGearEquipmentWrite(string path, PersistedWorkspaceRecord record, WorkspaceWriteDisposition disposition)
+    private void ValidateGearEquipmentWrite(string path, PersistedWorkspaceRecord? previous, PersistedWorkspaceRecord record)
     {
         if (record.AuxiliaryState is { } proposedAuxiliary && !WorkspaceDocumentAuxiliaryState.HasSafeExtensionData(proposedAuxiliary))
             throw new IOException("Auxiliary extension data cannot shadow typed workspace state.");
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerGearEquipmentReceipts;
         var reservations = ReadGearOriginalArchiveForPath(path).Entries;
         var after = record.AuxiliaryState?.CharacterCareerGearEquipmentReceipts;

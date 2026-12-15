@@ -281,11 +281,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
         return true;
     }
 
-    private void ValidateGearSaleWrite(string path, PersistedWorkspaceRecord record, WorkspaceWriteDisposition disposition)
+    private void ValidateGearSaleWrite(string path, PersistedWorkspaceRecord? previous, PersistedWorkspaceRecord record)
     {
         if (record.AuxiliaryState is { } proposedAuxiliary && !WorkspaceDocumentAuxiliaryState.HasSafeExtensionData(proposedAuxiliary))
             throw new IOException("Auxiliary extension data cannot shadow typed workspace state.");
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerGearSaleReceipts;
         var reservations = ReadGearSaleOriginalArchiveForPath(path).Entries;
         var after = record.AuxiliaryState?.CharacterCareerGearSaleReceipts;

@@ -285,11 +285,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
         return true;
     }
 
-    private void ValidateSpecializationWrite(string path, PersistedWorkspaceRecord record, WorkspaceWriteDisposition disposition)
+    private void ValidateSpecializationWrite(string path, PersistedWorkspaceRecord? previous, PersistedWorkspaceRecord record)
     {
         if (record.AuxiliaryState is { } proposedAuxiliary && !WorkspaceDocumentAuxiliaryState.HasSafeExtensionData(proposedAuxiliary))
             throw new IOException("Auxiliary extension data cannot shadow typed workspace state.");
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerSpecializationReceipts;
         var reservations = ReadSpecializationOriginalArchiveForPath(path).Entries;
         var after = record.AuxiliaryState?.CharacterCareerSpecializationReceipts;
