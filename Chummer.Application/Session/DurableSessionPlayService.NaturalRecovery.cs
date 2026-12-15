@@ -177,7 +177,8 @@ public sealed partial class DurableSessionPlayService
             ?? throw RecoveryPending(originalOperationId)));
 
     // Read-only proof for an explicitly dismissed reservation. A missing live intent alone
-    // is insufficient: canonical lookup and the unchanged reviewed source must agree.
+    // is insufficient: one canonical observation must exclude plans and publications
+    // as well as an operation, while retaining the unchanged reviewed source.
     public SessionApiResult<SessionNaturalRecoveryAbsence> InspectUncommittedNaturalRecoveryReservation(
         OwnerScope owner, string characterId, SessionNaturalRecoveryReview review,
         ISessionNaturalRecoveryStore canonicalStore) => Guard(() => store.Inspect(owner, characterId, reader =>
@@ -189,26 +190,32 @@ public sealed partial class DurableSessionPlayService
         Conflict(reader is not null && reader.ReadOrigin() is not null, "recovery-origin-required");
         Conflict(reader!.ReadNaturalRecoveries().All(x => x.IsTerminal
             && x.Intent.Command.Request.OperationId != request.OperationId), "recovery-original-needs-inspection");
+        Conflict(reader.CanExcludePendingPublications, "recovery-journal-publication-unresolved");
         var operations = reader.ReadOperations();
         Conflict(operations.All(x => x.Result is not null && x.Intent.OperationId != request.OperationId.ToString("D"))
-            && reader.ReadConditionTransfers().All(x => x.Intent.Review.OperationId != request.OperationId.ToString("D")),
+            && reader.ReadConditionTransfers().All(x => x.Receipt is not null && x.Intent.Review.OperationId != request.OperationId.ToString("D"))
+            && reader.ReadFocusContinuations7490().All(x => x.Receipt is not null
+                && x.Intent.ExpectedReceipt.Command.Request.OperationId != request.OperationId),
             "original-operation-needs-inspection");
         var origin = reader.ReadOrigin()!;
-        var snapshot = Replay(reader, origin, History(operations), operations.LastOrDefault(x => x.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
+        var events = History(operations);
+        var snapshot = Replay(reader, origin, events, operations.LastOrDefault(x => x.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
         CheckReplay(reader, operations, snapshot);
         Conflict(Digest(origin) == review.OriginDigest && origin.OverlayId == review.OverlayId
             && (operations.LastOrDefault()?.Ordinal ?? 0) == review.PlayOrdinal
+            && events.Length == review.EventCount
             && snapshot.Play?.ReplicaCursor == review.Cursor && snapshot.Play?.Condition5412 == review.Condition,
             "recovery-live-review-stale");
         string digest = CharacterSr5NaturalRecoveryTransaction.Digest(command);
-        var original = canonicalStore.Lookup(owner, characterId, request.OperationId, digest);
-        Conflict(original.Outcome == Sr5RecoveryOutcome.NotFound, "recovery-canonical-original-needs-inspection");
-        var current = canonicalStore.Review(owner, characterId, request);
+        Conflict(CharacterSr5NaturalRecoveryTransaction.ValidCommand(command), "recovery-review-invalid");
+        var current = canonicalStore.InspectUncommittedReservation(owner, characterId, command);
         // A fresh process has a new owner-admission stamp and recovery runtime quote.
-        // Compare the complete durable binding; both calls are independently admitted
-        // under the caller's current owner lease. Never reuse the old stamp to execute.
+        // Compare the complete durable binding from this admitted observation.
+        // Never reuse the old stamp to execute.
         Conflict(Digest(current.Canonical with { OwnerAuthorityDigest = "" })
             == Digest(review.Canonical with { OwnerAuthorityDigest = "" }), "recovery-canonical-review-stale");
+        Conflict(MatchesOrigin5082(origin.Authority, ValidateContinuation(reader, current.Canonical.Authority, current.Canonical)),
+            "canonical-base-or-runtime-changed");
         return new SessionNaturalRecoveryAbsence(request.OperationId, digest);
     }));
 

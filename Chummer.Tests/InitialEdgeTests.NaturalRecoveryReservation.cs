@@ -21,6 +21,248 @@ namespace Chummer.Tests;
 public sealed partial class InitialEdgeTests
 {
     [TestMethod]
+    [DataRow(CharacterSr5HealingTrack.Stun)]
+    [DataRow(CharacterSr5HealingTrack.Physical)]
+    public void Uncommitted_reservation_absence_survives_clean_reopen_without_changing_bytes(CharacterSr5HealingTrack track)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: track == CharacterSr5HealingTrack.Stun);
+        SessionNaturalRecoveryReview review;
+        OwnerContextStamp stamp;
+        using (var live = fixture.Open())
+        {
+            stamp = live.Lease.Stamp;
+            review = live.Review(fixture.Request(track));
+            string before = fixture.PersistedBytes();
+            var result = live.InspectAbsence(review);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.AreEqual(review.Recovery.Command.Request.OperationId, result.Payload!.OperationId);
+            Assert.AreEqual(before, fixture.PersistedBytes());
+        }
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            Assert.AreNotEqual(stamp, cold.Lease.Stamp);
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var result = cold.InspectAbsence(review);
+                Assert.IsNull(result.Failure, result.Failure?.Code);
+                Assert.AreEqual(review.Recovery.Command.Request.OperationId, result.Payload!.OperationId);
+                Assert.AreEqual(Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction.Digest(
+                    review.Recovery.Command with { ExplicitlyConfirmed = true }), result.Payload.CommandDigest);
+            }
+        }
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.IsFalse(File.Exists(fixture.ArchivePath));
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Uncommitted_reservation_absence_rejects_a_plan_published_before_journal_intent(bool differentOperation)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open())
+        {
+            review = live.Review(fixture.Request(CharacterSr5HealingTrack.Stun));
+            var planned = differentOperation ? live.Review(fixture.Request(CharacterSr5HealingTrack.Stun)) : review;
+            fixture.Fault.Arm(fixture.ArchivePath, FileWorkspaceStoreFaultStage.AfterTargetReplaced);
+            Assert.IsNotNull(live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser,
+                fixture.Id, planned, true, live.Canonical).Failure);
+            Assert.IsTrue(fixture.Fault.Fired);
+            Assert.IsTrue(File.Exists(fixture.ArchivePath));
+            Assert.AreEqual(0, fixture.Stored().Count, "The durable archive must precede the absent journal intent.");
+        }
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            var command = review.Recovery.Command with { ExplicitlyConfirmed = true };
+            Assert.AreEqual(Sr5RecoveryOutcome.NotFound, fixture.Journal().Inspect(OwnerScope.LocalSingleUser, fixture.Id,
+                _ => cold.Canonical.Lookup(OwnerScope.LocalSingleUser, fixture.Id, command.Request.OperationId,
+                    Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction.Digest(command))).Outcome);
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var result = cold.InspectAbsence(review);
+                Assert.IsNotNull(result.Failure);
+                Assert.IsNull(result.Payload);
+            }
+        }
+        Assert.AreEqual(persisted, fixture.PersistedBytes(), "Inspection must retain the only publication evidence.");
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow("journal-temp")]
+    [DataRow("journal-temp-directory")]
+    [DataRow("workspace-temp")]
+    [DataRow("archive-temp")]
+    [DataRow("archive-directory")]
+    [DataRow("archive-corrupt")]
+    [DataRow("slot-temp")]
+    [DataRow("rule-publication")]
+    [DataRow("missing-workspace-lock")]
+    public void Uncommitted_reservation_absence_preserves_and_rejects_publication_remnants(string fault)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open()) review = live.Review(fixture.Request(CharacterSr5HealingTrack.Stun));
+        string retained = fault switch
+        {
+            "journal-temp" or "journal-temp-directory" => Path.Combine(fixture.JournalScope, ".pending-retained.tmp"),
+            "archive-temp" => fixture.ArchivePath + ".tmp.retained",
+            "archive-directory" or "archive-corrupt" => fixture.ArchivePath,
+            "slot-temp" => fixture.RunnerPath + ".slot.tmp.retained",
+            "rule-publication" => Path.Combine(Path.GetDirectoryName(fixture.RunnerPath)!, ".rule-update-branches", fixture.Id),
+            "missing-workspace-lock" => fixture.RunnerPath + ".lock",
+            _ => fixture.RunnerPath + ".tmp.retained"
+        };
+        if (fault == "missing-workspace-lock") { Assert.IsTrue(File.Exists(retained)); File.Delete(retained); }
+        else if (fault is "journal-temp-directory" or "rule-publication" or "archive-directory") Directory.CreateDirectory(retained);
+        else File.WriteAllText(retained, "unresolved publication evidence");
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var result = cold.InspectAbsence(review);
+                Assert.IsNotNull(result.Failure, fault);
+                Assert.IsNull(result.Payload, fault);
+            }
+        }
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+        if (fault == "missing-workspace-lock") Assert.IsFalse(File.Exists(retained));
+        else Assert.IsTrue(File.Exists(retained) || Directory.Exists(retained));
+        Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow("slot")]
+    [DataRow("incarnation")]
+    [DataRow("unsaved")]
+    [DataRow("owner")]
+    [DataRow("workspace")]
+    [DataRow("origin")]
+    [DataRow("event-count")]
+    [DataRow("command-revision")]
+    [DataRow("command-incarnation")]
+    [DataRow("command-auxiliary")]
+    [DataRow("command-ledger")]
+    [DataRow("command-activity")]
+    public void Uncommitted_reservation_absence_rejects_changed_authority_or_binding(string fault)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open()) review = live.Review(fixture.Request(CharacterSr5HealingTrack.Stun));
+        if (fault is "slot" or "incarnation" or "unsaved") fixture.ConflictCanonical(fault);
+        if (fault == "origin") File.Delete(Path.Combine(fixture.JournalScope, "origin.json"));
+        if (fault == "event-count") review = review with { EventCount = review.EventCount + 1 };
+        var command = review.Recovery.Command;
+        command = fault switch
+        {
+            "command-revision" => command with { WorkspaceRevision = command.WorkspaceRevision + 1 },
+            "command-incarnation" => command with { LocalIncarnationId = Guid.NewGuid().ToString("N") },
+            "command-auxiliary" => command with { AuxiliaryDigest = new string('a', 64) },
+            "command-ledger" => command with { LedgerDigest = new string('a', 64) },
+            "command-activity" => command with { ActivityDigest = new string('a', 64) },
+            _ => command
+        };
+        command = command with { ReviewDigest = Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction.ReviewDigest(command) };
+        review = review with { Recovery = review.Recovery with { Command = command }, Digest = "" };
+        review = review with { Digest = Digest(review) };
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            if (fault == "owner") cold.Owners.Generation++;
+            var result = cold.Play.InspectUncommittedNaturalRecoveryReservation(OwnerScope.LocalSingleUser,
+                fault == "workspace" ? "unrelated-runner" : fixture.Id, review, cold.Canonical);
+            Assert.IsNotNull(result.Failure, fault);
+            Assert.IsNull(result.Payload, fault);
+        }
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Uncommitted_reservation_absence_rejects_pending_play_operations(bool sameOperation)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open()) review = live.Review(fixture.Request(CharacterSr5HealingTrack.Stun));
+        var version = review.Canonical.Authority.Binding.Version;
+        var events = new[] { new SessionEventEnvelope("other-event", review.OverlayId, version, "device",
+            OwnerScope.LocalSingleUser.NormalizedValue, 1, SessionEventTypes.ResourceSpend,
+            new Dictionary<string, RulesetCapabilityValue> { ["tracker"] = new("string", StringValue: "edge"),
+                ["amount"] = new("integer", IntegerValue: 1) }, DateTimeOffset.UtcNow) };
+        string id = sameOperation ? review.Recovery.Command.Request.OperationId.ToString("D") : "other-pending";
+        fixture.Journal().Execute(OwnerScope.LocalSingleUser, fixture.Id, tx => tx.Prepare(new(id,
+            OperationDigest("apply", review.OverlayId, version, events, null), "apply", review.OverlayId, version, events, null, DateTimeOffset.UtcNow)));
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            var result = cold.InspectAbsence(review);
+            Assert.AreEqual("original-operation-needs-inspection", result.Failure?.Code);
+            Assert.IsNull(result.Payload);
+        }
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Uncommitted_reservation_absence_rejects_canonical_operations_without_a_live_intent(bool differentOperation)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open())
+        {
+            review = live.Review(fixture.Request(CharacterSr5HealingTrack.Stun));
+            var committed = differentOperation ? live.Review(fixture.Request(CharacterSr5HealingTrack.Stun)) : review;
+            var result = live.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, committed, true, live.Canonical);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.IsNotNull(result.Payload);
+        }
+        // Isolate canonical operation evidence after loss of the live intent/archive.
+        foreach (string path in Directory.EnumerateFiles(fixture.JournalScope, "*.recovery-*.json")) File.Delete(path);
+        File.Delete(fixture.ArchivePath);
+        Assert.AreEqual(0, fixture.Stored().Count);
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            var result = cold.InspectAbsence(review);
+            Assert.IsNotNull(result.Failure);
+            Assert.IsNull(result.Payload);
+        }
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void Uncommitted_reservation_absence_requires_a_coherent_store_capability()
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true);
+        SessionNaturalRecoveryReview review;
+        using (var live = fixture.Open()) review = live.Review(fixture.Request(CharacterSr5HealingTrack.Stun));
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            var split = new ReservationSplitReadStore(cold.Canonical);
+            var result = cold.Play.InspectUncommittedNaturalRecoveryReservation(OwnerScope.LocalSingleUser,
+                fixture.Id, review, split);
+            Assert.AreEqual("recovery-absence-proof-unavailable", result.Failure?.Code);
+            Assert.IsNull(result.Payload);
+            Assert.AreEqual(0, split.Reads, "Separate lookup/review reads cannot implement this proof.");
+        }
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+    }
+
+    [TestMethod]
     public void Live_recovery_review_requires_an_existing_session_and_the_displayed_revision()
     {
         using var fixture = new ReservationResolutionFixture();
@@ -39,6 +281,90 @@ public sealed partial class InitialEdgeTests
         Assert.IsNull(actual.Failure, actual.Failure?.Code);
         Assert.AreEqual(expected.Digest, actual.Payload!.Digest);
         Assert.AreEqual(0, fixture.Stored().Count);
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void Live_reservation_review_and_reopened_canonical_read_preserve_the_original_receipt()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var owner = OwnerScope.LocalSingleUser;
+        SessionNaturalRecoveryReceipt receipt;
+        OwnerContextStamp originalStamp;
+        string origin;
+        using (var live = fixture.Open())
+        {
+            originalStamp = live.Lease.Stamp;
+            var request = fixture.Request();
+            var displayed = live.Review(request);
+            var existing = fixture.Journal().Inspect(owner, fixture.Id, reader => reader!.ReadOrigin());
+            Assert.IsNotNull(existing);
+            origin = Digest(existing);
+            string beforeReview = fixture.PersistedBytes();
+            var reviewed = live.Play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical,
+                displayed.Canonical.SavedRevision);
+            Assert.IsNull(reviewed.Failure, reviewed.Failure?.Code);
+            Assert.AreEqual(displayed.Digest, reviewed.Payload!.Digest);
+            Assert.AreEqual(beforeReview, fixture.PersistedBytes(), "Review must leave the saved week and live origin unchanged.");
+            var committed = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, reviewed.Payload!, true, live.Canonical);
+            Assert.IsNull(committed.Failure, committed.Failure?.Code);
+            Assert.IsNotNull(committed.Payload);
+            receipt = committed.Payload!;
+            Assert.AreEqual(request.OperationId, receipt.Operation.Command.Request.OperationId);
+            Assert.AreEqual(Sr5RecoveryPhase.Reserved, receipt.Operation.Activity.Phase);
+            Assert.AreEqual(reviewed.Payload!.Condition.Current, receipt.Condition);
+        }
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            Assert.AreNotEqual(originalStamp, cold.Lease.Stamp, "Readback must use a fresh owner lease.");
+            var recovered = cold.Play.RecoverNaturalRecovery(owner, fixture.Id,
+                receipt.Operation.Command.Request.OperationId, cold.Canonical);
+            Assert.IsNull(recovered.Failure, recovered.Failure?.Code);
+            Assert.AreEqual(Digest(receipt), Digest(recovered.Payload));
+            // An acknowledged Reserve returns its journal receipt during recovery.
+            // Exercise the current canonical read separately, under the journal lease.
+            var exact = fixture.Journal().Inspect(owner, fixture.Id, reader => cold.Canonical.ReadCommitted(owner,
+                fixture.Id, reader!.ReadNaturalRecoveries().Single().Intent, receipt.Operation));
+            Assert.AreEqual(Digest(receipt), Digest(exact));
+            Assert.AreEqual(origin, Digest(fixture.Journal().Inspect(owner, fixture.Id, reader => reader!.ReadOrigin())));
+        }
+        var stored = fixture.Stored().Single();
+        Assert.AreEqual(Digest(receipt), Digest(stored.Receipt));
+        Assert.IsNull(stored.Unresolved);
+        Assert.IsNull(stored.NoEffect);
+        Assert.AreEqual(persisted, fixture.PersistedBytes(), "Receipt readback must preserve every persisted byte.");
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void Canonical_receipt_read_rejects_a_changed_slot_after_a_successful_read_on_the_same_lease()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        using var live = fixture.Open();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request();
+        var displayed = live.Review(request);
+        var reviewed = live.Play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical,
+            displayed.Canonical.SavedRevision);
+        Assert.IsNull(reviewed.Failure, reviewed.Failure?.Code);
+        var committed = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, reviewed.Payload!, true, live.Canonical);
+        Assert.IsNull(committed.Failure, committed.Failure?.Code);
+        Assert.IsNotNull(committed.Payload);
+        var receipt = committed.Payload!;
+        var exact = fixture.Journal().Inspect(owner, fixture.Id, reader => live.Canonical.ReadCommitted(owner,
+            fixture.Id, reader!.ReadNaturalRecoveries().Single().Intent, receipt.Operation));
+        Assert.AreEqual(Digest(receipt), Digest(exact));
+        fixture.ConflictCanonical("slot");
+        string changed = fixture.PersistedBytes();
+        Assert.ThrowsExactly<IOException>(() => fixture.Journal().Inspect(owner, fixture.Id,
+            reader => live.Canonical.ReadCommitted(owner, fixture.Id,
+                reader!.ReadNaturalRecoveries().Single().Intent, receipt.Operation)));
+        var historical = live.Play.InspectNaturalRecovery(owner, fixture.Id, request.OperationId);
+        Assert.IsNull(historical.Failure, historical.Failure?.Code);
+        Assert.AreEqual(Digest(receipt), Digest(historical.Payload));
+        Assert.AreEqual(1, fixture.Stored().Count);
+        Assert.AreEqual(changed, fixture.PersistedBytes(), "Rejecting changed custody must preserve the evidence and receipt.");
         Assert.AreEqual(0, fixture.Dice);
     }
 
@@ -85,8 +411,8 @@ public sealed partial class InitialEdgeTests
         using (var cold = fixture.Open())
         {
             string journal = fixture.JournalBytes();
-            Assert.IsNotNull(cold.Play.InspectUncommittedNaturalRecoveryReservation(OwnerScope.LocalSingleUser,
-                fixture.Id, review, cold.Canonical).Failure);
+            Assert.AreEqual("recovery-original-needs-inspection", cold.Play.InspectUncommittedNaturalRecoveryReservation(OwnerScope.LocalSingleUser,
+                fixture.Id, review, cold.Canonical).Failure?.Code);
             Assert.IsNotNull(cold.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
                 review.Recovery.Command.Request.OperationId, cold.Canonical).Failure);
             Assert.IsNotNull(cold.Play.GetCharacterProjection(OwnerScope.LocalSingleUser, fixture.Id).Failure);
@@ -467,12 +793,14 @@ public sealed partial class InitialEdgeTests
 
     private sealed class ReservationResolutionFixture : IDisposable
     {
-        internal readonly CharacterCreationFinalizationServiceTests.ReadyContext Context =
-            CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
+        internal readonly CharacterCreationFinalizationServiceTests.ReadyContext Context;
+        internal ReservationResolutionFixture(bool stun = false)
+        {
+            Context = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
                 beforeDrafts: xml =>
                 {
                     xml.SetElementValue("physicalcmfilled", "3");
-                    xml.SetElementValue("stuncmfilled", "0");
+                    xml.SetElementValue("stuncmfilled", stun ? "3" : "0");
                     // March 21, 2078 is Monday of week 12. The reservation must
                     // fall within a saved week before an interrupted write is possible.
                     xml.Add(new XElement("calendar", new XElement("week",
@@ -480,6 +808,8 @@ public sealed partial class InitialEdgeTests
                         new XElement("year", 2078), new XElement("week", 12),
                         new XElement("notes", ""), new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
                 });
+            InitialEdgeTests.Finalize(Context);
+        }
         internal readonly ReservationPublicationFault Fault = new();
         private byte[] plannedRunner = [];
         internal int Dice;
@@ -487,12 +817,13 @@ public sealed partial class InitialEdgeTests
         internal string Id => Context.WorkspaceId.Value;
         internal string RunnerPath => Directory.EnumerateFiles(Context.Directory, Id + ".json", SearchOption.AllDirectories).Single();
         internal string IntentPath => Directory.EnumerateFiles(Context.Directory, "000001.recovery-intent.json", SearchOption.AllDirectories).Single();
+        internal string JournalScope => Path.GetDirectoryName(Directory.EnumerateFiles(Context.Directory,
+            "origin.json", SearchOption.AllDirectories).Single())!;
         internal string ArchivePath => RunnerPath + ".recovery-continuations.v1.json";
-        internal ReservationResolutionFixture() => InitialEdgeTests.Finalize(Context);
         internal FileSessionLedgerStore Journal() => new(Context.Directory);
         internal IReadOnlyList<SessionNaturalRecoveryStored> Stored() => Journal().Inspect(OwnerScope.LocalSingleUser, Id, r => r!.ReadNaturalRecoveries());
-        internal Sr5RecoveryRequest Request() => new(Context.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
-            Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Physical,
+        internal Sr5RecoveryRequest Request(CharacterSr5HealingTrack track = CharacterSr5HealingTrack.Physical) => new(Context.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
+            Sr5RecoveryAction.Reserve, track,
             new DateTimeOffset(2078, 3, 21, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2078, 3, 21, 0, 0, 0, TimeSpan.Zero));
         internal ReservationSession Open(string? fault = null) => new(this, ++generation, fault);
         internal SessionNaturalRecoveryReview InterruptReserve()
@@ -550,6 +881,8 @@ public sealed partial class InitialEdgeTests
         }
         internal string JournalBytes() => string.Join("|", Directory.EnumerateFiles(Path.GetDirectoryName(IntentPath)!)
             .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
+        internal string PersistedBytes() => string.Join("|", Directory.EnumerateFiles(Context.Directory, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
         // Preserve the typed receipt encoding when resealing a modified archive.
         // A JsonNode round trip can re-escape values inside unrelated receipts.
         internal sealed record StoredPlan(SessionNaturalRecoveryReceipt Receipt, string RecordDigest)
@@ -605,6 +938,8 @@ public sealed partial class InitialEdgeTests
         internal SessionApiResult<SessionNaturalRecoveryNoEffect> Resolve(SessionNaturalRecoveryReview review)
             => Play.ResolveInterruptedNaturalRecoveryReservation(OwnerScope.LocalSingleUser, fixture.Id,
                 review.Recovery.Command.Request.OperationId, review, Canonical);
+        internal SessionApiResult<SessionNaturalRecoveryAbsence> InspectAbsence(SessionNaturalRecoveryReview review)
+            => Play.InspectUncommittedNaturalRecoveryReservation(OwnerScope.LocalSingleUser, fixture.Id, review, Canonical);
         public void Dispose() => Lease.Dispose();
     }
 
@@ -624,6 +959,19 @@ public sealed partial class InitialEdgeTests
             TemporaryBytes = File.Exists(tempPath) ? File.ReadAllBytes(tempPath) : null;
             target = null; Fired = true; throw new IOException("Interrupted recovery publication.");
         }
+    }
+
+    private sealed class ReservationSplitReadStore(ISessionNaturalRecoveryStore inner) : ISessionNaturalRecoveryStore
+    {
+        internal int Reads;
+        public SessionNaturalRecoveryCanonicalReview Review(OwnerScope owner, string id, Sr5RecoveryRequest request)
+        { Reads++; return inner.Review(owner, id, request); }
+        public Sr5RecoveryResult Lookup(OwnerScope owner, string id, Guid operationId, string digest)
+        { Reads++; return inner.Lookup(owner, id, operationId, digest); }
+        public SessionNaturalRecoveryReceipt ReadCommitted(OwnerScope owner, string id, SessionNaturalRecoveryIntent intent, Sr5RecoveryOperation operation)
+            => throw new AssertFailedException("Absence inspection cannot recover a receipt.");
+        public void Execute(OwnerScope owner, string id, SessionNaturalRecoveryCommit commit, System.Threading.CancellationToken token)
+            => throw new AssertFailedException("Absence inspection cannot execute a reservation.");
     }
 
     private sealed class ReservationJournalFault(ISessionPlayStore inner, string fault) : ISessionPlayStore

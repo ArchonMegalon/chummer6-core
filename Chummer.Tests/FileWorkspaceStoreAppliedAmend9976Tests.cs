@@ -756,7 +756,11 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                     .Element("isnativelanguage")!.Value);
             }
             if (verifyFinalizationBoundary)
+            {
+                var checkpoint = store.SaveCheckpoint(id, store.Get(id).Value!.ContentRevision);
+                Assert.IsTrue(checkpoint.Success, checkpoint.Error);
                 AssertNativeGroupFinalizationReopen(directory, sources, store.Get(id).Value!, command, resolver, queries);
+            }
             return xml;
         }
         finally { Directory.Delete(directory, true); }
@@ -877,9 +881,26 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.AreEqual(writeTime, File.GetLastWriteTimeUtc(path));
 
         var owners = new Owners9976();
+        var stamp = owners.Capture();
+        var originalTarget = freshStore.ReadContinuationStorageTarget(stamp.Owner, finalized.Id);
+        Assert.IsTrue(originalTarget.Success, originalTarget.Error);
+        Assert.AreEqual(WorkspaceOperationOutcome.Success, originalTarget.Outcome);
+        var predecessor = originalTarget.Value!;
+        Assert.IsTrue(predecessor.Exists);
+        Assert.AreEqual(stamp.Owner.NormalizedValue, predecessor.OwnerId);
+        Assert.AreEqual(finalized.Id, predecessor.WorkspaceId);
+        Assert.AreEqual(finalized.ContentRevision, predecessor.ContentRevision);
+        Assert.AreEqual(predecessor.ContentRevision, predecessor.SavedRevision);
+        Assert.IsTrue(Guid.TryParseExact(predecessor.IncarnationId, "N", out var incarnation) && incarnation != Guid.Empty);
+        Assert.IsTrue(Guid.TryParseExact(predecessor.SlotGeneration, "N", out var slot) && slot != Guid.Empty);
+        var baseline = new WorkspaceContinuationExportService(freshStore, owners).Export(stamp, finalized.Id);
+        Assert.IsTrue(baseline.Success, baseline.Error);
+        Assert.AreEqual(baseline.Value!.SnapshotDigest, predecessor.SnapshotDigest);
         string trust = Path.Combine(directory, ".workspace-origin-custody");
         var retainedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(directory, queries,
             new FileWorkspaceStore.OriginTrustDomain(trust));
+        Assert.IsFalse(new WorkspaceContinuationExportService(retainedStore, owners)
+            .IsLocalCaptureSuccessor(stamp, predecessor, predecessor));
         var bridge = new WorkspaceRoamingRuleEnvironmentBridge(retainedStore, owners, resolver, queries);
         using (var exported = bridge.Export(owners.Capture(), finalized.Id))
         using (var review = bridge.ReviewLocalCapture(owners.Capture(), exported))
@@ -900,6 +921,33 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         {
             var reopenedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(directory,
                 new XmlCharacterFileQueries(new CharacterFileService()), new FileWorkspaceStore.OriginTrustDomain(trust));
+            var currentTarget = reopenedStore.ReadContinuationStorageTarget(stamp.Owner, finalized.Id);
+            Assert.IsTrue(currentTarget.Success, currentTarget.Error);
+            Assert.AreEqual(WorkspaceOperationOutcome.Success, currentTarget.Outcome);
+            var current = currentTarget.Value!;
+            Assert.AreNotEqual(predecessor.IncarnationId, current.IncarnationId);
+            Assert.AreEqual(predecessor with { IncarnationId = current.IncarnationId }, current,
+                "Local capture must preserve the saved snapshot and storage slot.");
+            var continuation = new WorkspaceContinuationExportService(reopenedStore, owners);
+            Assert.IsTrue(continuation.IsLocalCaptureSuccessor(stamp, predecessor, current),
+                "The original saved local sync base must survive capture and reopening.");
+            var invalidPredecessors = new[]
+            {
+                predecessor with { SlotGeneration = Guid.NewGuid().ToString("N") },
+                predecessor with { IncarnationId = Guid.NewGuid().ToString("N") },
+                predecessor with { WorkspaceId = new CharacterWorkspaceId(Guid.NewGuid().ToString("N")) },
+                predecessor with { OwnerId = "another-owner" },
+                predecessor with { SnapshotDigest = new string('0', 64) },
+                predecessor with { SavedRevision = predecessor.SavedRevision - 1 },
+                predecessor with { ContentRevision = predecessor.ContentRevision + 1,
+                    SavedRevision = predecessor.SavedRevision + 1 }
+            };
+            foreach (var invalid in invalidPredecessors)
+                Assert.IsFalse(continuation.IsLocalCaptureSuccessor(stamp, invalid, current),
+                    JsonSerializer.Serialize(invalid));
+            Assert.IsFalse(continuation.IsLocalCaptureSuccessor(stamp, predecessor,
+                current with { SnapshotDigest = new string('0', 64) }),
+                "A caller-supplied current target must match the freshly admitted stored target.");
             var reopened = reopenedStore.WithCurrentRuleEnvironment(owners, owners.Capture(), finalized.Id, (saved, _) =>
             {
                 // Capture establishes a new local history boundary. The original
@@ -937,6 +985,121 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.IsNotNull(actual.Document.AuxiliaryState.CharacterCreationFinalizationReceipts);
         Assert.AreEqual(JsonSerializer.Serialize(expected.Document.AuxiliaryState),
             JsonSerializer.Serialize(actual.Document.AuxiliaryState));
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_SaveCurrent_unsaved_metadata_rejects_changed_callback_observation_then_reopens_exact_checkpoint()
+    {
+        using var f = new SavedRunner(false);
+        var original = f.Export();
+        f.StageAmend();
+        using (var review = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), original.Binding, f.Resolver()))
+        {
+            Assert.IsNotNull(review.UpdatePreview, string.Join(",", review.Result.Blockers ?? []));
+            var applied = f.Service.Confirm(review, true);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, applied.Outcome,
+                string.Join(",", applied.Blockers ?? []));
+        }
+        Assert.AreEqual(80m, f.Quote());
+        var before = f.ReadCurrent();
+        Assert.AreEqual(before.ContentRevision, before.SavedRevision);
+        // All subsequent metadata, receipt and reopen reads must use the retained amendments.
+        Directory.Delete(f.Sources, true);
+        var files = new CharacterFileService();
+        var codecs = new Chummer.Rulesets.Hosting.RulesetWorkspaceCodecResolver(
+            [new Chummer.Rulesets.Sr5.Sr5WorkspaceCodec(f.Queries,
+                new XmlCharacterSectionQueries(new CharacterSectionService()), new XmlCharacterMetadataCommands(files))]);
+        var stamp = f.Owners.Capture();
+        const string alias = "Unsaved checkpoint <&>9976";
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var metadataLease));
+        using (metadataLease)
+        {
+            var edited = f.Store.UpdateMetadataCurrent(f.Owners, stamp, metadataLease!, f.Id,
+                before.ContentRevision, new UpdateWorkspaceMetadata(null, alias, null), codecs);
+            Assert.IsTrue(edited.Success, edited.Error);
+            Assert.AreEqual(before.ContentRevision + 1, edited.Value!.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, edited.Value.SavedRevision);
+        }
+        var pending = f.ReadCurrent();
+        Assert.AreEqual(before.ContentRevision + 1, pending.ContentRevision);
+        Assert.AreEqual(before.SavedRevision, pending.SavedRevision);
+        Assert.AreNotEqual(pending.ContentRevision, pending.SavedRevision);
+        Assert.AreEqual(alias, XElement.Parse(pending.Document.Content).Element("alias")!.Value);
+        Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState),
+            JsonSerializer.Serialize(pending.Document.AuxiliaryState));
+        var pendingClosure = f.Export();
+        var pendingEnvironment = WorkspacePrivateRuleSourceClosure.DecodeForRestore(
+            pendingClosure.ExportPrivateBytes(), pendingClosure.Binding, f.Queries, default);
+        Assert.IsNotNull(pendingEnvironment.CurrentEnvironment);
+        string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] pendingBytes = File.ReadAllBytes(path);
+        var pendingWriteTime = File.GetLastWriteTimeUtc(path);
+        int receiptCalls = 0;
+        WorkspaceSaveReceipt BuildReceipt(WorkspaceStoredDocument saved, Chummer.Contracts.Api.DataExportBundle bundle)
+        {
+            receiptCalls++;
+            Assert.AreEqual(stamp, f.Owners.Capture());
+            Assert.AreEqual(1, f.Owners.ActiveLeases);
+            Assert.AreEqual(pending.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(pending.SavedRevision, saved.SavedRevision);
+            Assert.AreEqual(JsonSerializer.Serialize(pending.Document), JsonSerializer.Serialize(saved.Document));
+            Assert.AreEqual(alias, bundle.Profile!.Alias);
+            return new(f.Id, saved.Document.Content.Length, saved.Document.PayloadEnvelope.RulesetId,
+                ContentRevision: saved.ContentRevision, SavedRevision: saved.ContentRevision);
+        }
+        // Both attempts retain the caller's original lease; this fixture refuses nested acquisition.
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var saveLease));
+        using (saveLease)
+        {
+            try
+            {
+                var refused = f.Store.SaveCurrent(f.Owners, stamp, saveLease!, f.Id, pending.ContentRevision,
+                    codecs, (saved, bundle) =>
+                    {
+                        var receipt = BuildReceipt(saved, bundle);
+                        File.SetLastWriteTimeUtc(path, pendingWriteTime.AddMinutes(1));
+                        Assert.AreNotEqual(pendingWriteTime, File.GetLastWriteTimeUtc(path));
+                        return receipt;
+                    });
+                Assert.IsFalse(refused.Success);
+                Assert.IsNull(refused.Value);
+                Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, refused.OperationOutcome);
+                Assert.AreEqual(1, receiptCalls);
+                // Refusal must leave the unsaved revision, document and retained binding byte-for-byte intact.
+                CollectionAssert.AreEqual(pendingBytes, File.ReadAllBytes(path));
+            }
+            finally { File.SetLastWriteTimeUtc(path, pendingWriteTime); }
+            var committed = f.Store.SaveCurrent(f.Owners, stamp, saveLease!, f.Id, pending.ContentRevision,
+                codecs, BuildReceipt);
+            Assert.IsTrue(committed.Success, committed.Error);
+            Assert.AreEqual(WorkspaceOperationOutcome.Success, committed.OperationOutcome);
+            Assert.AreEqual(pending.ContentRevision, committed.Value!.ContentRevision);
+            Assert.AreEqual(pending.ContentRevision, committed.Value.SavedRevision);
+            Assert.AreEqual(2, receiptCalls);
+            Assert.AreEqual(stamp, f.Owners.Capture());
+            Assert.AreEqual(1, f.Owners.ActiveLeases);
+        }
+        Assert.AreEqual(0, f.Owners.ActiveLeases);
+        var checkpoint = f.ReadCurrent();
+        Assert.AreEqual(pending.ContentRevision, checkpoint.ContentRevision);
+        Assert.AreEqual(pending.ContentRevision, checkpoint.SavedRevision);
+        Assert.AreEqual(JsonSerializer.Serialize(pending.Document), JsonSerializer.Serialize(checkpoint.Document));
+        var savedClosure = f.Export();
+        var savedEnvironment = WorkspacePrivateRuleSourceClosure.DecodeForRestore(
+            savedClosure.ExportPrivateBytes(), savedClosure.Binding, f.Queries, default);
+        Assert.IsNotNull(savedEnvironment.CurrentEnvironment);
+        Assert.AreEqual(JsonSerializer.Serialize(pendingEnvironment.CurrentEnvironment! with { SavedRevision = pending.ContentRevision }),
+            JsonSerializer.Serialize(savedEnvironment.CurrentEnvironment));
+        CollectionAssert.AreEquivalent(pendingEnvironment.Captures.Keys.ToArray(), savedEnvironment.Captures.Keys.ToArray());
+        f.Reopen();
+        var reopened = f.ReadCurrent();
+        Assert.AreEqual(checkpoint.ContentRevision, reopened.ContentRevision);
+        Assert.AreEqual(checkpoint.SavedRevision, reopened.SavedRevision);
+        Assert.AreEqual(JsonSerializer.Serialize(checkpoint.Document), JsonSerializer.Serialize(reopened.Document));
+        Assert.AreEqual(savedClosure.Binding, f.Export().Binding);
+        CollectionAssert.AreEqual(savedClosure.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+        Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, f.Store.Get(f.Id).Outcome);
+        Assert.AreEqual(80m, f.Quote());
     }
 
     [TestMethod]
@@ -1210,6 +1373,175 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             Assert.AreEqual(receipt, result.Receipt);
         }
         Assert.AreEqual(after.ContentRevision, f.ReadCurrent().ContentRevision);
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_Calendar_add_edit_delete_preserves_retained_rules_and_original_receipts()
+    {
+        var existingId = new CharacterCareerCalendarWeekIdentity(Guid.Parse("99760000-0000-0000-0000-000000000001"));
+        var addedId = new CharacterCareerCalendarWeekIdentity(Guid.Parse("99760000-0000-0000-0000-000000000002"));
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: sources =>
+        {
+            var character = XElement.Parse(CreatePriorityImport10101(sources));
+            character.Element("calendar")?.Remove();
+            character.Add(new XElement("calendar", new XElement("week",
+                new XElement("guid", existingId.WeekId.ToString("D")),
+                new XElement("year", 2076), new XElement("week", 10),
+                new XElement("notes", "Keep this original week"),
+                new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
+            return character.ToString(SaveOptions.DisableFormatting);
+        });
+        var original = f.Export();
+        f.StageAmend();
+        using (var review = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), original.Binding, f.Resolver()))
+        {
+            Assert.IsNotNull(review.UpdatePreview, string.Join(",", review.Result.Blockers ?? []));
+            var amended = f.Service.Confirm(review, true);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, amended.Outcome,
+                string.Join(",", amended.Blockers ?? []));
+        }
+        Directory.Delete(f.Sources, true);
+        var before = f.ReadCurrent();
+        var initialCalendar = ReadCalendar(before);
+        var originalWeek = initialCalendar.Weeks.Single();
+        Assert.AreEqual(existingId, originalWeek.Identity);
+        Assert.AreEqual(0, before.Document.AuxiliaryState.WorkspaceWizardReceipts?.Count ?? 0);
+        var stamp = f.Owners.Capture();
+        var operations = new List<(WorkspaceWizardCommand Command, WorkspaceWizardReceipt Receipt)>();
+        string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+
+        static CharacterCareerCalendarState ReadCalendar(WorkspaceStoredDocument saved)
+        {
+            var character = XElement.Parse(saved.Document.Content);
+            Assert.IsTrue(bool.Parse(character.Element("created")!.Value));
+            Assert.IsTrue(CharacterCareerCalendarRules.TryCreateCalendar(true,
+                CharacterCareerCalendarRules.PinnedSourceAuthority,
+                character.Element("calendar")!.Elements("week")
+                    .Select(week => week.ToString(SaveOptions.DisableFormatting)).ToArray(), out var calendar));
+            return calendar;
+        }
+        static string WithoutCalendar(WorkspaceStoredDocument saved)
+        {
+            var character = XElement.Parse(saved.Document.Content);
+            character.Element("calendar")!.Remove();
+            return character.ToString(SaveOptions.DisableFormatting);
+        }
+        WorkspaceWizardCommand Review(WorkspaceStoredDocument saved, WorkspaceWizardAction action)
+        {
+            var request = new WorkspaceWizardRequest(f.Id, saved.ContentRevision,
+                WorkspaceWizardTransaction.OperationIdentity(f.Id, saved.ContentRevision, action), action);
+            Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+            using (lease)
+            {
+                var preview = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+                Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+                Assert.IsNotNull(preview.Command);
+                return preview.Command!;
+            }
+        }
+        WorkspaceStoredDocument Apply(WorkspaceStoredDocument saved, WorkspaceWizardAction action)
+        {
+            var command = Review(saved, action);
+            WorkspaceWizardReceipt receipt;
+            Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+            using (lease)
+            {
+                var committed = f.Store.CommitWizardMutation(f.Owners, stamp, lease!, command);
+                Assert.AreEqual(WorkspaceWizardOutcome.Applied, committed.Outcome, committed.Error);
+                Assert.IsNotNull(committed.Receipt);
+                receipt = committed.Receipt!;
+            }
+            var current = f.ReadCurrent();
+            Assert.AreEqual(f.Id, current.Id);
+            Assert.AreEqual(saved.ContentRevision + 1, current.ContentRevision);
+            Assert.AreEqual(current.ContentRevision, current.SavedRevision);
+            Assert.AreEqual(before.Document.Format, current.Document.Format);
+            Assert.AreEqual(before.Document.RulesetId, current.Document.RulesetId);
+            Assert.AreEqual(WithoutCalendar(before), WithoutCalendar(current));
+            Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState with { WorkspaceWizardReceipts = null }),
+                JsonSerializer.Serialize(current.Document.AuxiliaryState with { WorkspaceWizardReceipts = null }));
+            Assert.AreEqual(f.Id, receipt.WorkspaceId);
+            Assert.AreEqual(stamp.Owner.NormalizedValue, receipt.OwnerId);
+            Assert.AreEqual(command.Request.OperationId, receipt.OperationId);
+            Assert.AreEqual(saved.ContentRevision, receipt.PreviousRevision);
+            Assert.AreEqual(current.ContentRevision, receipt.CommittedRevision);
+            Assert.AreEqual(WorkspaceWizardTransaction.RequestDigest(command.Request), receipt.CommandDigest);
+            Assert.AreEqual(WorkspaceWizardTransaction.Hash(current.Document.Content), receipt.PayloadDigest);
+            Assert.AreEqual(receipt, current.Document.AuxiliaryState.WorkspaceWizardReceipts!
+                .Single(row => row.OperationId == command.Request.OperationId));
+            operations.Add((command, receipt));
+            Assert.AreEqual(operations.Count, current.Document.AuxiliaryState.WorkspaceWizardReceipts.Count);
+            return current;
+        }
+
+        var added = Apply(before, new WorkspaceCalendarAdd(initialCalendar.Revision,
+            initialCalendar.SourceAuthorityDigest, addedId, 0, 0));
+        var addedCalendar = ReadCalendar(added);
+        Assert.AreEqual(2, addedCalendar.Weeks.Count);
+        Assert.AreNotEqual(initialCalendar.Revision, addedCalendar.Revision);
+        Assert.AreEqual(originalWeek, addedCalendar.Weeks.Single(week => week.Identity == existingId));
+        var addedWeek = addedCalendar.Weeks.Single(week => week.Identity == addedId);
+        Assert.AreEqual(2076, addedWeek.Year);
+        Assert.AreEqual(11, addedWeek.Week);
+        Assert.AreEqual(string.Empty, addedWeek.Notes);
+        Assert.AreEqual(CharacterCareerCalendarRules.DefaultNotesColor, addedWeek.NotesColor);
+        // This valid review becomes stale when the intervening edit is published.
+        var staleDelete = Review(added, new WorkspaceCalendarDelete(addedCalendar.Revision,
+            addedCalendar.SourceAuthorityDigest, addedWeek, addedWeek.LogicalRevision, addedWeek.SourceRevision, true));
+        const string notes = "Calendar edit <&> with retained rules";
+        const string color = "#0066CC";
+        var edited = Apply(added, new WorkspaceCalendarEdit(addedCalendar.Revision,
+            addedCalendar.SourceAuthorityDigest, addedWeek, addedWeek.LogicalRevision, addedWeek.SourceRevision, notes, color));
+        var editedCalendar = ReadCalendar(edited);
+        Assert.AreEqual(2, editedCalendar.Weeks.Count);
+        Assert.AreNotEqual(addedCalendar.Revision, editedCalendar.Revision);
+        Assert.AreEqual(originalWeek, editedCalendar.Weeks.Single(week => week.Identity == existingId));
+        var editedWeek = editedCalendar.Weeks.Single(week => week.Identity == addedId);
+        Assert.AreEqual(addedWeek.Year, editedWeek.Year);
+        Assert.AreEqual(addedWeek.Week, editedWeek.Week);
+        Assert.AreEqual(notes, editedWeek.Notes);
+        Assert.AreEqual(color, editedWeek.NotesColor);
+        Assert.AreNotEqual(addedWeek.LogicalRevision, editedWeek.LogicalRevision);
+        Assert.AreNotEqual(addedWeek.SourceRevision, editedWeek.SourceRevision);
+        byte[] unchanged = File.ReadAllBytes(path);
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var staleLease));
+        using (staleLease)
+        {
+            var refused = f.Store.CommitWizardMutation(f.Owners, stamp, staleLease!, staleDelete);
+            Assert.AreEqual(WorkspaceWizardOutcome.Rejected, refused.Outcome, refused.Error);
+            Assert.IsNull(refused.Receipt);
+        }
+        CollectionAssert.AreEqual(unchanged, File.ReadAllBytes(path));
+
+        var deleted = Apply(edited, new WorkspaceCalendarDelete(editedCalendar.Revision,
+            editedCalendar.SourceAuthorityDigest, editedWeek, editedWeek.LogicalRevision, editedWeek.SourceRevision, true));
+        var deletedCalendar = ReadCalendar(deleted);
+        CollectionAssert.AreEqual(initialCalendar.Weeks.ToArray(), deletedCalendar.Weeks.ToArray());
+        Assert.AreEqual(initialCalendar.Revision, deletedCalendar.Revision);
+        Assert.AreEqual(before.ContentRevision + 3, deleted.ContentRevision);
+        byte[] published = File.ReadAllBytes(path);
+        byte[] snapshot = JsonSerializer.SerializeToUtf8Bytes(deleted);
+        f.Reopen();
+        var reopened = f.ReadCurrent();
+        CollectionAssert.AreEqual(snapshot, JsonSerializer.SerializeToUtf8Bytes(reopened));
+        Assert.IsNotNull(reopened.LocalHistory);
+        Assert.IsTrue(reopened.LocalHistory!.IsValid(reopened.ContentRevision));
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lookupLease));
+        using (lookupLease)
+        {
+            foreach (var (command, receipt) in operations)
+            {
+                var lookup = f.Store.LookupWizardMutation(f.Owners, stamp, lookupLease!, command.Request);
+                Assert.AreEqual(WorkspaceWizardOutcome.Replayed, lookup.Outcome, lookup.Error);
+                Assert.AreEqual(receipt, lookup.Receipt);
+                var replay = f.Store.CommitWizardMutation(f.Owners, stamp, lookupLease!, command);
+                Assert.AreEqual(WorkspaceWizardOutcome.Replayed, replay.Outcome, replay.Error);
+                Assert.AreEqual(receipt, replay.Receipt);
+                CollectionAssert.AreEqual(published, File.ReadAllBytes(path));
+            }
+        }
+        Assert.AreEqual(80m, f.Quote());
+        CollectionAssert.AreEqual(published, File.ReadAllBytes(path));
     }
 
     [TestMethod]

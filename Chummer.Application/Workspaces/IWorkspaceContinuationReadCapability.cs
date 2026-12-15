@@ -20,6 +20,11 @@ public interface IWorkspaceContinuationReadCapability
         new(false, null, "Workspace continuation storage identity is unavailable.",
             WorkspaceOperationOutcome.Unavailable);
 
+    /// <summary>Prove only the exact, store-local transition that retained
+    /// rules for this saved snapshot. Never authorizes a write or replay.</summary>
+    bool IsLocalCaptureSuccessor(OwnerScope owner, WorkspaceContinuationRestoreTarget predecessor,
+        WorkspaceContinuationRestoreTarget current) => false;
+
     CommandResult<WorkspaceContinuationSnapshot> ReadContinuation(CharacterWorkspaceId id) =>
         new(false, null, "Complete workspace continuation reads are unavailable.",
             WorkspaceOperationOutcome.Unavailable);

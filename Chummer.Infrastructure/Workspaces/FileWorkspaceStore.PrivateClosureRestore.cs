@@ -35,8 +35,32 @@ public sealed partial class FileWorkspaceStore
         }
     }
 
-    internal PrivateClosureRestoreTarget InspectPrivateClosureRestoreTarget(OwnerScope owner, CharacterWorkspaceId id)
+    bool IWorkspaceContinuationReadCapability.IsLocalCaptureSuccessor(OwnerScope owner,
+        WorkspaceContinuationRestoreTarget predecessor, WorkspaceContinuationRestoreTarget current)
     {
+        if (predecessor is not { Exists: true } || current is not { Exists: true }
+            || predecessor.OwnerId != owner.NormalizedValue || current.OwnerId != predecessor.OwnerId
+            || predecessor.WorkspaceId != current.WorkspaceId || predecessor.IncarnationId == current.IncarnationId
+            || predecessor.SlotGeneration != current.SlotGeneration) return false;
+
+        // Inspect the current target and its private evidence in one store lease.
+        // A subsequent replacement or rule update cannot inherit this permission.
+        var observed = InspectPrivateClosureRestoreTarget(owner, current.WorkspaceId, out var record);
+        return observed.Result.Outcome == WorkspaceContinuationRestoreOutcome.Available
+            && observed.HasCurrentEnvironment && observed.Result.Target == current
+            && record?.RetainedRuleSources?.RestoreEvidence is [.., { LocalCaptureDigest: { } proof } latest]
+            && latest.Kind == OrdinaryRestoreEvidence && latest.Receipt == record.LocalHistory?.LastRestore
+            && latest.Receipt.IncarnationId == current.IncarnationId
+            && proof == LocalCaptureDigest(predecessor, latest.Receipt);
+    }
+
+    internal PrivateClosureRestoreTarget InspectPrivateClosureRestoreTarget(OwnerScope owner, CharacterWorkspaceId id)
+        => InspectPrivateClosureRestoreTarget(owner, id, out _);
+
+    private PrivateClosureRestoreTarget InspectPrivateClosureRestoreTarget(OwnerScope owner, CharacterWorkspaceId id,
+        out PersistedWorkspaceRecord? record)
+    {
+        record = null;
         if (!SupportsWorkspacePrivateRuleSourceClosureRestore || !ValidRestoreOwner(owner)
             || TryGetPath(owner, id) is not { } path) return new(RestoreUnavailable());
         try
@@ -47,7 +71,7 @@ public sealed partial class FileWorkspaceStore
                     ? new(MissingRestoreTarget(owner, id), CharacterCreationFinalizationDigest.Compute<object?>(null))
                     : new(RestoreUnavailable());
             using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
-            return ReadPrivateClosureTargetUnderLease(owner, id, path, out _);
+            return ReadPrivateClosureTargetUnderLease(owner, id, path, out record);
         }
         catch (Exception e) when (WorkspacePrivateRuleSourceClosure.IsFailure(e)) { return new(RestoreUnavailable()); }
     }
@@ -158,8 +182,7 @@ public sealed partial class FileWorkspaceStore
                 CurrentEnvironment = decoded.CurrentEnvironment,
                 ActivatedClosureBinding = admission.CurrentEnvironment is null ? null : decoded.Binding,
                 RestoreReceipts = [.. priorReceipts, admission.Receipt],
-                RestoreEvidence = [.. priorEvidence, new(
-                    RestoreEvidenceKind(admission), admission.Receipt)]
+                RestoreEvidence = [.. priorEvidence, RestoreEvidenceFor(admission)]
             };
             var ledger = candidate.DelegatedGmCharacterEdits.Select(receipt =>
                 new DelegatedGmCharacterEditLedgerEntry(receipt.IdempotencyKeySha256, receipt.CommandSha256, receipt)).ToArray();

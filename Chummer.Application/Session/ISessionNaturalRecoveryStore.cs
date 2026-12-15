@@ -9,6 +9,11 @@ public sealed record SessionNaturalRecoveryCanonicalReview(Sr5RecoveryReview Rec
 public interface ISessionNaturalRecoveryStore
 {
     SessionNaturalRecoveryCanonicalReview Review(OwnerScope owner, string characterId, Sr5RecoveryRequest request);
+    // One read-only canonical observation under its publication lease. Implementations
+    // must exclude retained plans/publications and look up the command in that same read.
+    SessionNaturalRecoveryCanonicalReview InspectUncommittedReservation(OwnerScope owner, string characterId,
+        Sr5RecoveryCommand command)
+        => throw new SessionPlayException(SessionPlayFailures.Unavailable("recovery-absence-proof-unavailable"));
     Sr5RecoveryResult Lookup(OwnerScope owner, string characterId, Guid operationId, string commandDigest);
     SessionNaturalRecoveryReceipt ReadCommitted(OwnerScope owner, string characterId,
         SessionNaturalRecoveryIntent intent, Sr5RecoveryOperation operation);

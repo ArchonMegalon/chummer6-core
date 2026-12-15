@@ -11,6 +11,75 @@ namespace Chummer.Infrastructure.Workspaces;
 
 public sealed partial class FileWorkspaceStore
 {
+    internal SessionNaturalRecoveryCanonicalReview InspectUncommittedSessionNaturalRecoveryReservation(
+        IOwnerContextLeaseAccessor owners, IOwnerContextLease lease, Sr5RecoveryCommand command,
+        ICharacterSourceDataResolver sources,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
+    {
+        var stamp = lease.Stamp;
+        RecoveryOwner(owners, lease, stamp);
+        if (!Tx.ValidCommand(command) || command.OwnerId != stamp.Owner.NormalizedValue
+            || command.Request.Action != Sr5RecoveryAction.Reserve)
+            throw new IOException("recovery_absence_command_invalid");
+        var id = command.Request.WorkspaceId;
+        string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
+        // The existing lock excludes writers without creating/chmodding a lock or
+        // invoking temporary-file / Windows publication recovery during inspection.
+        string lockPath = Path.GetFullPath(path + LockFileSuffix);
+        EnsurePathContained(_stateDirectory, lockPath, "Recovery inspection lock");
+        ThrowIfLinkOrReparsePoint(lockPath, "Recovery inspection lock");
+        using var operation = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        ThrowIfLinkOrReparsePoint(lockPath, "Recovery inspection lock");
+        RequireRecoveryPublicationAbsent(path);
+        // File.Exists in the ordinary archive reader is not an absence witness
+        // for an inaccessible path or a directory occupying the archive slot.
+        try
+        {
+            if ((File.GetAttributes(path + RecoveryContinuationSuffix5472) & FileAttributes.Directory) != 0)
+                throw new IOException("recovery_original_corrupt");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        var archive = ReadRecoveryContinuationArchive5472(path);
+        SessionPlayEncoding.Conflict(archive.Entries.All(x =>
+            x.Receipt.Operation.Command.Request.OperationId != command.Request.OperationId),
+            "recovery-canonical-original-needs-inspection");
+        var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out _, out var environment,
+            completeReadObservation: true);
+        using var current = environment;
+        SessionPlayEncoding.Conflict(Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command)).Outcome
+            == Sr5RecoveryOutcome.NotFound, "recovery-canonical-original-needs-inspection");
+        // An unrelated interrupted plan can also predate its journal intent. Do
+        // not let a new operation identity hide that unresolved canonical evidence.
+        foreach (var plan in archive.Entries)
+        {
+            var live = saved.Document.AuxiliaryState.Sr5NaturalRecovery?.Operations.SingleOrDefault(x =>
+                x.Command.Request.OperationId == plan.Receipt.Operation.Command.Request.OperationId);
+            if (plan.NoEffect is not null)
+            {
+                if (live is not null) throw new IOException("recovery_no_effect_divergence");
+                continue;
+            }
+            if (live is null || live.Digest != plan.Receipt.Operation.Digest
+                || live.Activity.Phase == Sr5RecoveryPhase.RollUnresolved
+                || live.Activity.Phase is (Sr5RecoveryPhase.Completed or Sr5RecoveryPhase.Cancelled) && !plan.JournalAcknowledged)
+                throw new IOException("recovery_other_original_unresolved");
+        }
+        var binding = RecoverySessionBinding(path, saved, current, stamp, project);
+        var review = Tx.Review(stamp.Owner, saved, command.Request, RecoverySources(current, sources), RecoveryRuntime(current),
+            RecoveryBinding(path, stamp, saved, current), LearningContext5703(current, saved));
+        // Owner admission and runtime quote change on reopen; the command's
+        // durable source binding must still describe this exact saved observation.
+        SessionPlayEncoding.Conflict(command.WorkspaceRevision == review.Command.WorkspaceRevision
+            && command.AuxiliaryDigest == review.Command.AuxiliaryDigest && command.LedgerDigest == review.Command.LedgerDigest
+            && command.LocalIncarnationId == review.Command.LocalIncarnationId && command.ActivityDigest == review.Command.ActivityDigest,
+            "recovery-canonical-review-stale");
+        current!.ValidateReadObservation();
+        RequireRecoveryPublicationAbsent(path);
+        RecoveryOwner(owners, lease, stamp);
+        return new(review, binding);
+    }
+
     internal void ResolveSessionNaturalRecoveryReservation(IOwnerContextLeaseAccessor owners, IOwnerContextLease lease,
         CharacterWorkspaceId id, SessionNaturalRecoveryNoEffectCommit resolution)
     {
@@ -189,7 +258,10 @@ public sealed partial class FileWorkspaceStore
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, request.WorkspaceId) ?? throw new IOException("recovery_workspace_unavailable");
         using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
-        var saved = ReadRecoveryUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment);
+        // The review can share one immutable rule evaluation with the private
+        // read of this exact document. A later commit reads its own record.
+        var saved = ReadRecoveryUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment,
+            completeReadObservation: true);
         using var current = environment;
         var binding = RecoverySessionBinding(path, saved, current, stamp, project);
         var review = Tx.Review(stamp.Owner, saved, request, RecoverySources(current, sources), RecoveryRuntime(current),
@@ -241,7 +313,11 @@ public sealed partial class FileWorkspaceStore
         var lookup = LookupRecoveryOriginal5472(path, id, stamp.Owner.NormalizedValue, intent.Command.Request.OperationId, Tx.Digest(intent.Command));
         if (lookup.Operation?.Digest != original.Digest) throw new IOException("recovery_original_changed");
         var plan = RequireRecoveryContinuationOriginal5472(path, intent, original);
-        var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out _, out var environment);
+        // Reopen the published record independently of the write. Share the
+        // evaluation only inside this read, then verify the receipt and live
+        // observation against the original plan before acknowledging it.
+        var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out _, out var environment,
+            completeReadObservation: true);
         using var current = environment;
         if (saved.Document.AuxiliaryState.Sr5NaturalRecovery?.Operations.LastOrDefault()?.Digest != original.Digest
             || saved.ContentRevision != original.RecordedRevision || Tx.Hash(saved.Document.Content) != original.PayloadDigest

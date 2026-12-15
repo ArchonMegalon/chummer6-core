@@ -22,6 +22,10 @@ public sealed class WorkspaceSessionNaturalRecoveryStore(FileWorkspaceStore stor
     public SessionNaturalRecoveryCanonicalReview Review(OwnerScope owner, string characterId, Sr5RecoveryRequest request)
     { Check(owner, characterId); SessionPlayEncoding.Conflict(request.WorkspaceId.Value == characterId, "recovery-workspace-mismatch");
         return store.ReviewSessionNaturalRecovery5472(owners, lease, request, sources, Project); }
+    public SessionNaturalRecoveryCanonicalReview InspectUncommittedReservation(OwnerScope owner, string characterId,
+        Sr5RecoveryCommand command)
+    { Check(owner, characterId); SessionPlayEncoding.Conflict(command.Request.WorkspaceId.Value == characterId, "recovery-workspace-mismatch");
+        return store.InspectUncommittedSessionNaturalRecoveryReservation(owners, lease, command, sources, Project); }
     public Sr5RecoveryResult Lookup(OwnerScope owner, string characterId, Guid operationId, string commandDigest)
     { Check(owner, characterId); return store.LookupSessionNaturalRecovery5472(owners, lease, new(characterId), operationId, commandDigest); }
     public SessionNaturalRecoveryReceipt ReadCommitted(OwnerScope owner, string characterId, SessionNaturalRecoveryIntent intent, Sr5RecoveryOperation operation)
