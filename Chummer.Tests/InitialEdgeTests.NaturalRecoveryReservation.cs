@@ -518,6 +518,106 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
+    [DataRow(Sr5RecoveryAction.Reserve)]
+    [DataRow(Sr5RecoveryAction.Start)]
+    public void Play_original_recovery_preserves_consecutive_canonical_planning_reads_and_reopen(Sr5RecoveryAction action)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true, native: true, stunDamage: 2);
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request(CharacterSr5HealingTrack.Stun);
+        if (action == Sr5RecoveryAction.Start)
+        {
+            using var live = fixture.Open();
+            var reserved = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
+            Assert.IsNull(reserved.Failure, reserved.Failure?.Code);
+            request = request with { OperationId = Guid.NewGuid(), Action = action };
+        }
+        long expectedRevision;
+        OwnerContextStamp issuedStamp;
+        using (var interrupted = fixture.Open("lose-recovery-ack"))
+        {
+            issuedStamp = interrupted.Lease.Stamp;
+            var review = interrupted.Review(request);
+            expectedRevision = review.Canonical.SavedRevision;
+            var issued = interrupted.Play.ExecuteNaturalRecovery(owner, fixture.Id, review, true, interrupted.Canonical);
+            Assert.IsNotNull(issued.Failure, "The saved original must survive an unknown dispatch response.");
+            Assert.IsNull(issued.Payload);
+        }
+        var pending = fixture.Stored().Last();
+        Assert.AreEqual(request.OperationId, pending.Intent.Command.Request.OperationId);
+        Assert.IsFalse(pending.IsTerminal, "Play recovery must perform the real canonical lookup and receipt read.");
+        Assert.IsNull(pending.Receipt);
+        Assert.IsNull(pending.Unresolved);
+        Assert.IsNull(pending.NoEffect);
+        var original = JsonNode.Parse(File.ReadAllText(fixture.ArchivePath))!["Entries"]!.AsArray().Last()!["Receipt"]!
+            .Deserialize<SessionNaturalRecoveryReceipt>(Json)!;
+        Assert.AreEqual(request.OperationId, original.Operation.Command.Request.OperationId);
+        Assert.AreEqual(expectedRevision, original.Operation.RecordedRevision);
+        Assert.AreEqual(action == Sr5RecoveryAction.Start ? Sr5RecoveryPhase.Started : Sr5RecoveryPhase.Reserved,
+            original.Operation.Activity.Phase);
+        if (action == Sr5RecoveryAction.Start) Assert.IsNotNull(original.Operation.Activity.Started);
+        else Assert.IsNull(original.Operation.Activity.Started);
+        byte[] runner = File.ReadAllBytes(fixture.RunnerPath);
+        OwnerContextStamp recoveredStamp;
+        using (var cold = fixture.Open())
+        {
+            recoveredStamp = cold.Lease.Stamp;
+            Assert.AreNotEqual(issuedStamp, recoveredStamp);
+            var recovered = cold.Play.RecoverNaturalRecovery(owner, fixture.Id, request.OperationId, cold.Canonical);
+            Assert.IsNull(recovered.Failure, recovered.Failure?.Code);
+            Assert.AreEqual(Digest(original), Digest(recovered.Payload));
+            AssertCurrentPlan(cold);
+        }
+        string persisted = fixture.PersistedBytes();
+        using (var reopened = fixture.Open())
+        {
+            Assert.AreNotEqual(recoveredStamp, reopened.Lease.Stamp);
+            // A fresh app reads the same plan without another recovery, review or action.
+            AssertCurrentPlan(reopened);
+        }
+        Assert.AreEqual(action == Sr5RecoveryAction.Start ? 2 : 1, fixture.Stored().Count);
+        Assert.AreEqual(Digest(original), Digest(fixture.Stored().Last().Receipt));
+        CollectionAssert.AreEqual(runner, File.ReadAllBytes(fixture.RunnerPath));
+        Assert.AreEqual(persisted, fixture.PersistedBytes());
+        Assert.AreEqual(0, fixture.Dice);
+
+        void AssertCurrentPlan(ReservationSession session)
+        {
+            var planning = new CharacterSr5NaturalRecoveryService(session.Workspace, fixture.Context.Resolver, session.Owners);
+            string before = fixture.PersistedBytes();
+            // No Preview, Review, Execute or other service action may repair the first read.
+            var first = planning.Read(owner, fixture.Context.WorkspaceId);
+            var second = planning.Read(owner, fixture.Context.WorkspaceId);
+            foreach (var screen in new[] { first, second })
+            {
+                Assert.IsNotNull(screen);
+                Assert.AreEqual(fixture.Context.WorkspaceId, screen.WorkspaceId);
+                Assert.AreEqual(expectedRevision, screen.WorkspaceRevision);
+                Assert.IsNull(screen.UnavailableReason, screen.UnavailableReason);
+                Assert.IsNotNull(screen.Prerequisites);
+                Assert.AreEqual(Sr5RecoveryPrerequisiteState.Available, screen.Prerequisites.Condition);
+                Assert.AreEqual(Sr5RecoveryPrerequisiteState.Available, screen.Prerequisites.Calendar);
+                Assert.AreEqual(2, screen.Tracks.Count);
+                Assert.AreEqual(3, screen.Tracks.Single(t => t.Track == CharacterSr5HealingTrack.Physical).SavedDamage);
+                Assert.AreEqual(2, screen.Tracks.Single(t => t.Track == CharacterSr5HealingTrack.Stun).SavedDamage);
+                Assert.IsTrue(screen.Tracks.All(t => t.Quote.CanPlan && t.Quote.WorkspaceRevision == expectedRevision));
+                var plan = original.Operation.Activity.Reservation.Plan;
+                Assert.IsTrue(screen.Calendar.Any(w => w.Start <= plan.StartsAtUtc && w.End >= plan.CompletesAtUtc));
+                var activity = screen.Activities.Single();
+                Assert.AreEqual(request.ActivityId, activity.Quote.ActivityId);
+                Assert.AreEqual(CharacterSr5HealingTrack.Stun, activity.Quote.Track);
+                Assert.AreEqual(Digest(original.Operation.Activity), Digest(activity));
+                Assert.AreEqual(original.Operation.Activity.Started, activity.Started);
+                Assert.IsNull(activity.Roll);
+            }
+            Assert.AreEqual(first!.AuxiliaryDigest, second!.AuxiliaryDigest);
+            Assert.AreEqual(first.LedgerDigest, second.LedgerDigest);
+            Assert.AreEqual(before, fixture.PersistedBytes(), "Planning reads must preserve every persisted byte.");
+            Assert.AreEqual(0, fixture.Dice);
+        }
+    }
+
+    [TestMethod]
     public void Canonical_receipt_read_rejects_a_changed_slot_after_a_successful_read_on_the_same_lease()
     {
         using var fixture = new ReservationResolutionFixture();
@@ -991,7 +1091,7 @@ public sealed partial class InitialEdgeTests
     private sealed class ReservationResolutionFixture : IDisposable
     {
         internal readonly CharacterCreationFinalizationServiceTests.ReadyContext Context;
-        internal ReservationResolutionFixture(bool stun = false, bool native = false)
+        internal ReservationResolutionFixture(bool stun = false, bool native = false, int stunDamage = 3)
         {
             Context = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
                 beforeDrafts: xml =>
@@ -1000,7 +1100,7 @@ public sealed partial class InitialEdgeTests
                         xml.SetElementValue(CharacterCreationLifestyleMechanicsRules.CapabilityElement,
                             CharacterCreationLifestyleMechanicsRules.Capability);
                     xml.SetElementValue("physicalcmfilled", "3");
-                    xml.SetElementValue("stuncmfilled", stun ? "3" : "0");
+                    xml.SetElementValue("stuncmfilled", stun ? stunDamage : 0);
                     // March 21, 2078 is Monday of week 12. The reservation must
                     // fall within a saved week before an interrupted write is possible.
                     xml.Add(new XElement("calendar", new XElement("week",
@@ -1137,7 +1237,7 @@ public sealed partial class InitialEdgeTests
             var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(), new ReadbackProfiles1601(),
                 fixture.Context.Resolver, new WorkspaceSessionPlaySource(Workspace, fixture.Context.Resolver));
             ISessionPlayStore journal = fixture.Journal();
-            if (fault is "before-journal" or "after-journal" or "lose-roll-ack") journal = new ReservationJournalFault(journal, fault);
+            if (fault is "before-journal" or "after-journal" or "lose-roll-ack" or "lose-recovery-ack") journal = new ReservationJournalFault(journal, fault);
             Play = new DurableSessionPlayService(journal, resolver).WithOwnerLease(Owners, stamp, Lease);
             Canonical = new(Workspace, resolver, fixture.Context.Resolver, Owners, stamp, Lease);
         }
@@ -1206,8 +1306,8 @@ public sealed partial class InitialEdgeTests
                 => inner.PrepareNaturalRecovery(intent);
             public void AcknowledgeNaturalRecovery(SessionNaturalRecoveryStored original, SessionNaturalRecoveryReceipt receipt)
             {
-                if (fault == "lose-roll-ack" && receipt.Operation.Activity.Phase == Sr5RecoveryPhase.Rolled)
-                    throw new IOException("After the workspace roll was committed, before the journal acknowledgement.");
+                if (fault == "lose-recovery-ack" || (fault == "lose-roll-ack" && receipt.Operation.Activity.Phase == Sr5RecoveryPhase.Rolled))
+                    throw new IOException("After the workspace recovery was committed, before the journal acknowledgement.");
                 inner.AcknowledgeNaturalRecovery(original, receipt);
             }
             public void ResolveNaturalRecoveryNoEffect(SessionNaturalRecoveryStored original, SessionNaturalRecoveryNoEffect result)

@@ -113,10 +113,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpiritFettering
         return result.Outcome == CharacterCareerSpiritFetteringOutcome.NotFound
             ? new(CharacterCareerSpiritFetteringOutcome.UnknownOutcome, CurrentWorkspaceRevision: observedWorkspace.ContentRevision) : result;
     }
-    private void ValidateSpiritFetteringWrite(string path, PersistedWorkspaceRecord record,
-        WorkspaceWriteDisposition disposition, CharacterCareerSpiritFetteringReceipt? admitted)
+    private static void ValidateSpiritFetteringWrite(PersistedWorkspaceRecord? previous,
+        PersistedWorkspaceRecord record, CharacterCareerSpiritFetteringReceipt? admitted)
     {
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerSpiritFetteringReceipts;
         var after = record.AuxiliaryState?.CharacterCareerSpiritFetteringReceipts;
         if (admitted is null)

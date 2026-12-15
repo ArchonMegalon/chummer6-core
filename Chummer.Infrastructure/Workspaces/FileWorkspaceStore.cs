@@ -944,11 +944,15 @@ public sealed partial class FileWorkspaceStore :
         ValidateAugmentationWrite(normalizedPath, record, disposition, admittedAugmentationReceipt);
         ValidateCreationAugmentationWrite(normalizedPath, record, disposition, admittedCreationAugmentationReceipt,
             logicalLastUpdatedUtc, continuationAdmission, closureAdmission);
-        ValidateImplantCommerceWrite(normalizedPath, record, disposition, admittedImplantCommerceReceipt);
-        ValidateSpiritFetteringWrite(normalizedPath, record, disposition, admittedSpiritFetteringReceipt);
-        ValidateFreeSpriteConversionWrite(normalizedPath, record, disposition, admittedFreeSpriteConversionReceipt);
-        ValidateFocusBondingWrite(normalizedPath, record, disposition, admittedFocusBondingReceipt);
-        ValidateMartialAcquisitionWrite(normalizedPath, record, disposition, admittedMartialAcquisitionReceipt);
+        // These five checks only compare receipt histories. Read a single original
+        // under this write lease, without sharing it with callbacks or final fences.
+        var careerOriginal = disposition == WorkspaceWriteDisposition.ReplaceExisting
+            ? ReadPrivateRecord(normalizedPath) : null;
+        ValidateImplantCommerceWrite(careerOriginal, record, admittedImplantCommerceReceipt);
+        ValidateSpiritFetteringWrite(careerOriginal, record, admittedSpiritFetteringReceipt);
+        ValidateFreeSpriteConversionWrite(careerOriginal, record, admittedFreeSpriteConversionReceipt);
+        ValidateFocusBondingWrite(careerOriginal, record, admittedFocusBondingReceipt);
+        ValidateMartialAcquisitionWrite(careerOriginal, record, admittedMartialAcquisitionReceipt);
         ValidateGearEquipmentWrite(normalizedPath, record, disposition);
         ValidateSustainedWrite(normalizedPath, record, disposition);
         ValidateGearSaleWrite(normalizedPath, record, disposition);

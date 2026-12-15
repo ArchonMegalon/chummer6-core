@@ -121,10 +121,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerImplantCommerce
             : new(CharacterCareerImplantCommerceOutcome.ReconciliationRequired, Error: "implant_finalization_readback_unavailable");
     }
 
-    private void ValidateImplantCommerceWrite(string path, PersistedWorkspaceRecord record,
-        WorkspaceWriteDisposition disposition, CharacterCareerImplantCommerceReceipt? admitted)
+    private static void ValidateImplantCommerceWrite(PersistedWorkspaceRecord? previous,
+        PersistedWorkspaceRecord record, CharacterCareerImplantCommerceReceipt? admitted)
     {
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerImplantCommerceReceipts;
         var after = record.AuxiliaryState?.CharacterCareerImplantCommerceReceipts;
         if (admitted is null)

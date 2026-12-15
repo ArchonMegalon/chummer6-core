@@ -140,10 +140,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFocusBondingAto
         return result.Outcome == CharacterCareerFocusBondingOutcome.NotFound
             ? new(CharacterCareerFocusBondingOutcome.UnknownOutcome, CurrentWorkspaceRevision: result.CurrentWorkspaceRevision) : result;
     }
-    private void ValidateFocusBondingWrite(string path, PersistedWorkspaceRecord record,
-        WorkspaceWriteDisposition disposition, CharacterCareerFocusBondingReceipt? admitted)
+    private static void ValidateFocusBondingWrite(PersistedWorkspaceRecord? previous,
+        PersistedWorkspaceRecord record, CharacterCareerFocusBondingReceipt? admitted)
     {
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerFocusBondingReceipts;
         var after = record.AuxiliaryState?.CharacterCareerFocusBondingReceipts;
         if (admitted is null)
