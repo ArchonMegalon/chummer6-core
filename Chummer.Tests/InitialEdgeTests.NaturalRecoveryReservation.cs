@@ -160,8 +160,8 @@ public sealed partial class InitialEdgeTests
             case "slot": File.WriteAllText(fixture.RunnerPath + ".slot", Guid.NewGuid().ToString("N")); break;
             case "bytes": File.AppendAllText(fixture.RunnerPath, " "); break;
             case "timestamp": File.SetLastWriteTimeUtc(fixture.RunnerPath, File.GetLastWriteTimeUtc(fixture.RunnerPath).AddSeconds(2)); break;
-            case "legacy-plan": fixture.AlterPlan(plan => plan.Remove("OriginalRecordDigest")); break;
-            case "mismatched-plan": fixture.AlterPlan(plan => plan["OriginalRecordDigest"] = "sha256:" + new string('a', 64)); break;
+            case "legacy-plan": fixture.AlterPlan(plan => plan with { OriginalRecordDigest = null }); break;
+            case "mismatched-plan": fixture.AlterPlan(plan => plan with { OriginalRecordDigest = "sha256:" + new string('a', 64) }); break;
         }
         if (retained is not null) File.WriteAllText(retained, "unresolved publication evidence");
         string runner = File.ReadAllText(fixture.RunnerPath), archive = File.ReadAllText(fixture.ArchivePath);
@@ -257,7 +257,7 @@ public sealed partial class InitialEdgeTests
             }
         }
         // Retain the later plan while representing the missing original archive acknowledgement.
-        fixture.AlterPlan(plan => plan.Remove("NoEffect"));
+        fixture.AlterPlan(plan => plan with { NoEffect = null });
         string runner = File.ReadAllText(fixture.RunnerPath), journal = fixture.JournalBytes();
         using (var cold = fixture.Open())
         {
@@ -550,12 +550,27 @@ public sealed partial class InitialEdgeTests
         }
         internal string JournalBytes() => string.Join("|", Directory.EnumerateFiles(Path.GetDirectoryName(IntentPath)!)
             .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
-        internal void AlterPlan(Action<JsonObject> change)
+        // Preserve the typed receipt encoding when resealing a modified archive.
+        // A JsonNode round trip can re-escape values inside unrelated receipts.
+        internal sealed record StoredPlan(SessionNaturalRecoveryReceipt Receipt, string RecordDigest)
         {
-            var archive = JsonNode.Parse(File.ReadAllText(ArchivePath))!.AsObject();
-            change(archive["Entries"]![0]!.AsObject());
-            archive["Digest"] = ""; archive["Digest"] = Digest(archive);
-            File.WriteAllText(ArchivePath, archive.ToJsonString());
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+            public bool JournalAcknowledged { get; init; }
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public string? OriginalRecordDigest { get; init; }
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public SessionNaturalRecoveryNoEffect? NoEffect { get; init; }
+        }
+        private sealed record StoredArchive(int Schema, StoredPlan[] Entries, string Digest);
+
+        internal void AlterPlan(Func<StoredPlan, StoredPlan> change)
+        {
+            var archive = JsonSerializer.Deserialize<StoredArchive>(File.ReadAllBytes(ArchivePath), Json)!;
+            var unsigned = archive with { Digest = "" };
+            Assert.AreEqual(archive.Digest, Digest(unsigned), "Fixture must match the original archive encoding.");
+            unsigned.Entries[0] = change(unsigned.Entries[0]);
+            var changed = unsigned with { Digest = Digest(unsigned) };
+            File.WriteAllBytes(ArchivePath, JsonSerializer.SerializeToUtf8Bytes(changed, Json));
         }
         public void Dispose() => Context.Dispose();
     }
