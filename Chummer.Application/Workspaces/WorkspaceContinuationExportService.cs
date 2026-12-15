@@ -11,6 +11,21 @@ namespace Chummer.Application.Workspaces;
 public sealed class WorkspaceContinuationExportService(
     IWorkspaceStore store, IOwnerContextAccessor ownerContext)
 {
+    /// <summary>Check an acknowledged local base against this installation's
+    /// current, freshly admitted target. A portable snapshot cannot prove ancestry.</summary>
+    public bool IsLocalCaptureSuccessor(OwnerContextStamp expectedOwner,
+        WorkspaceContinuationRestoreTarget predecessor, WorkspaceContinuationRestoreTarget current)
+    {
+        if (store is not IWorkspaceContinuationReadCapability { SupportsWorkspaceContinuationRead: true } capability
+            || predecessor is not { Exists: true } || current is not { Exists: true }
+            || predecessor.OwnerId != expectedOwner.Owner.NormalizedValue || current.OwnerId != predecessor.OwnerId
+            || predecessor.WorkspaceId != current.WorkspaceId || predecessor.IncarnationId == current.IncarnationId
+            || predecessor.SlotGeneration != current.SlotGeneration
+            || !OwnerContextAdmission.TryAcquire(ownerContext, expectedOwner, out var lease)) return false;
+        using (lease)
+            return capability.IsLocalCaptureSuccessor(expectedOwner.Owner, predecessor, current);
+    }
+
     /// <summary>Observe local storage provenance for this exact admitted export.
     /// Fresh owner authority and the store's complete read admission are required;
     /// no storage identity is accepted from portable continuation bytes.</summary>

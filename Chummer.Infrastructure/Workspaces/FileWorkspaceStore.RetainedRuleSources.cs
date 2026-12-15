@@ -599,7 +599,37 @@ public sealed partial class FileWorkspaceStore
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     private sealed record PrivateClosureRestoreEvidence(
         [property: JsonRequired] string Kind,
-        [property: JsonRequired] WorkspaceContinuationRestoreReceipt Receipt);
+        [property: JsonRequired] WorkspaceContinuationRestoreReceipt Receipt)
+    {
+        // Store-only provenance. Old restores have no such proof, even if
+        // their snapshot and revision happen to be identical.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? LocalCaptureDigest { get; init; }
+    }
+
+    private static string LocalCaptureDigest(WorkspaceContinuationRestoreTarget source,
+        WorkspaceContinuationRestoreReceipt receipt)
+        => CharacterCreationFinalizationDigest.Compute(new
+        {
+            Schema = "chummer.local-rules-capture/v1", Source = source, Receipt = receipt
+        });
+
+    private static PrivateClosureRestoreEvidence RestoreEvidenceFor(PrivateClosureRestoreAdmission admission)
+    {
+        var proof = new PrivateClosureRestoreEvidence(RestoreEvidenceKind(admission), admission.Receipt);
+        var source = admission.Target;
+        var receipt = admission.Receipt;
+        // Only a saved, unchanged local snapshot in the original storage slot.
+        // Deliberately retain the new incarnation and imported-receipt fence.
+        if (!admission.CaptureOnly || admission.UpdateOriginal is not null || admission.CurrentEnvironment is null
+            || !source.Exists || source.ContentRevision <= 0 || source.SavedRevision != source.ContentRevision
+            || source.ContentRevision != receipt.ContentRevision || source.SavedRevision != receipt.SavedRevision
+            || source.SnapshotDigest != receipt.SnapshotDigest || admission.RoamingBaseDigest != source.SnapshotDigest
+            || source.IncarnationId == receipt.IncarnationId
+            || !Guid.TryParseExact(source.IncarnationId, "N", out var previous) || previous == Guid.Empty
+            || !Guid.TryParseExact(source.SlotGeneration, "N", out var slot) || slot == Guid.Empty) return proof;
+        return proof with { LocalCaptureDigest = LocalCaptureDigest(source, receipt) };
+    }
 
     private static void ValidateRestoreEvidence(RetainedRuleSourceManifest? manifest)
     {
@@ -624,6 +654,9 @@ public sealed partial class FileWorkspaceStore
         {
             var receipt = receipts[index];
             if (evidence[index].Receipt != receipt
+                || evidence[index].LocalCaptureDigest is { } capture
+                    && (evidence[index].Kind != OrdinaryRestoreEvidence
+                        || !CharacterCreationFoundationDraftLedgerIntegrity.IsCanonicalDigest(capture))
                 || !(new WorkspaceLocalHistory(receipt.IncarnationId, receipt.ContentRevision, receipt.SnapshotDigest)
                     { LastRestore = receipt }).IsValid(receipt.ContentRevision)) throw RetainedRuleSourceRejected();
         }
@@ -939,9 +972,7 @@ public sealed partial class FileWorkspaceStore
             closureAdmission.ValidateFinalFence();
             var priorReceipts = previous?.RetainedRuleSources?.RestoreReceipts ?? [];
             var priorEvidence = previous?.RetainedRuleSources?.RestoreEvidence ?? [];
-            var expectedEvidence = new PrivateClosureRestoreEvidence(
-                RestoreEvidenceKind(closureAdmission),
-                closureAdmission.Receipt);
+            var expectedEvidence = RestoreEvidenceFor(closureAdmission);
             if (CharacterCreationFinalizationDigest.Compute(previous) != closureAdmission.TargetRecordDigest
                 || record.LocalHistory?.LastRestore != closureAdmission.Receipt
                 || !(record.RetainedRuleSources?.RestoreReceipts ?? []).SequenceEqual(priorReceipts.Append(closureAdmission.Receipt))

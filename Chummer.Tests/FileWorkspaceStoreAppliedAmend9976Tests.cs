@@ -756,7 +756,11 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                     .Element("isnativelanguage")!.Value);
             }
             if (verifyFinalizationBoundary)
+            {
+                var checkpoint = store.SaveCheckpoint(id, store.Get(id).Value!.ContentRevision);
+                Assert.IsTrue(checkpoint.Success, checkpoint.Error);
                 AssertNativeGroupFinalizationReopen(directory, sources, store.Get(id).Value!, command, resolver, queries);
+            }
             return xml;
         }
         finally { Directory.Delete(directory, true); }
@@ -877,9 +881,26 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.AreEqual(writeTime, File.GetLastWriteTimeUtc(path));
 
         var owners = new Owners9976();
+        var stamp = owners.Capture();
+        var originalTarget = freshStore.ReadContinuationStorageTarget(stamp.Owner, finalized.Id);
+        Assert.IsTrue(originalTarget.Success, originalTarget.Error);
+        Assert.AreEqual(WorkspaceOperationOutcome.Success, originalTarget.Outcome);
+        var predecessor = originalTarget.Value!;
+        Assert.IsTrue(predecessor.Exists);
+        Assert.AreEqual(stamp.Owner.NormalizedValue, predecessor.OwnerId);
+        Assert.AreEqual(finalized.Id, predecessor.WorkspaceId);
+        Assert.AreEqual(finalized.ContentRevision, predecessor.ContentRevision);
+        Assert.AreEqual(predecessor.ContentRevision, predecessor.SavedRevision);
+        Assert.IsTrue(Guid.TryParseExact(predecessor.IncarnationId, "N", out var incarnation) && incarnation != Guid.Empty);
+        Assert.IsTrue(Guid.TryParseExact(predecessor.SlotGeneration, "N", out var slot) && slot != Guid.Empty);
+        var baseline = new WorkspaceContinuationExportService(freshStore, owners).Export(stamp, finalized.Id);
+        Assert.IsTrue(baseline.Success, baseline.Error);
+        Assert.AreEqual(baseline.Value!.SnapshotDigest, predecessor.SnapshotDigest);
         string trust = Path.Combine(directory, ".workspace-origin-custody");
         var retainedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(directory, queries,
             new FileWorkspaceStore.OriginTrustDomain(trust));
+        Assert.IsFalse(new WorkspaceContinuationExportService(retainedStore, owners)
+            .IsLocalCaptureSuccessor(stamp, predecessor, predecessor));
         var bridge = new WorkspaceRoamingRuleEnvironmentBridge(retainedStore, owners, resolver, queries);
         using (var exported = bridge.Export(owners.Capture(), finalized.Id))
         using (var review = bridge.ReviewLocalCapture(owners.Capture(), exported))
@@ -900,6 +921,33 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         {
             var reopenedStore = FileWorkspaceStore.CreateWithRetainedRuleSources(directory,
                 new XmlCharacterFileQueries(new CharacterFileService()), new FileWorkspaceStore.OriginTrustDomain(trust));
+            var currentTarget = reopenedStore.ReadContinuationStorageTarget(stamp.Owner, finalized.Id);
+            Assert.IsTrue(currentTarget.Success, currentTarget.Error);
+            Assert.AreEqual(WorkspaceOperationOutcome.Success, currentTarget.Outcome);
+            var current = currentTarget.Value!;
+            Assert.AreNotEqual(predecessor.IncarnationId, current.IncarnationId);
+            Assert.AreEqual(predecessor with { IncarnationId = current.IncarnationId }, current,
+                "Local capture must preserve the saved snapshot and storage slot.");
+            var continuation = new WorkspaceContinuationExportService(reopenedStore, owners);
+            Assert.IsTrue(continuation.IsLocalCaptureSuccessor(stamp, predecessor, current),
+                "The original saved local sync base must survive capture and reopening.");
+            var invalidPredecessors = new[]
+            {
+                predecessor with { SlotGeneration = Guid.NewGuid().ToString("N") },
+                predecessor with { IncarnationId = Guid.NewGuid().ToString("N") },
+                predecessor with { WorkspaceId = new CharacterWorkspaceId(Guid.NewGuid().ToString("N")) },
+                predecessor with { OwnerId = "another-owner" },
+                predecessor with { SnapshotDigest = new string('0', 64) },
+                predecessor with { SavedRevision = predecessor.SavedRevision - 1 },
+                predecessor with { ContentRevision = predecessor.ContentRevision + 1,
+                    SavedRevision = predecessor.SavedRevision + 1 }
+            };
+            foreach (var invalid in invalidPredecessors)
+                Assert.IsFalse(continuation.IsLocalCaptureSuccessor(stamp, invalid, current),
+                    JsonSerializer.Serialize(invalid));
+            Assert.IsFalse(continuation.IsLocalCaptureSuccessor(stamp, predecessor,
+                current with { SnapshotDigest = new string('0', 64) }),
+                "A caller-supplied current target must match the freshly admitted stored target.");
             var reopened = reopenedStore.WithCurrentRuleEnvironment(owners, owners.Capture(), finalized.Id, (saved, _) =>
             {
                 // Capture establishes a new local history boundary. The original
