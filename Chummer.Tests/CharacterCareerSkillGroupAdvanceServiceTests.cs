@@ -52,6 +52,214 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
     }
 
     [TestMethod]
+    public void QuoteGroups_matches_independent_quotes_in_order_with_one_read_and_no_writes()
+    {
+        CharacterCareerSkillGroupAdvanceInput other = OtherInput();
+        CharacterCareerSkillGroupIdentity[] identities = [other.Identity, Identity];
+        var independent = new CharacterCareerSkillGroupAdvanceService(
+            new AtomicWorkspace(Input(), revision: 17) { OtherInput = other });
+        CharacterCareerSkillGroupQuoteResult[] expected = identities
+            .Select(identity => independent.Quote(new(WorkspaceId, identity)))
+            .ToArray();
+        var workspace = new AtomicWorkspace(Input(), revision: 17)
+        {
+            OtherInput = other,
+            GroupReads = [Available(other), Available(Input())]
+        };
+        var service = new CharacterCareerSkillGroupAdvanceService(workspace);
+        using var cancellation = new CancellationTokenSource();
+
+        IReadOnlyList<CharacterCareerSkillGroupQuoteResult> results = service.QuoteGroups(
+            WorkspaceId, identities, cancellation.Token);
+
+        Assert.AreEqual(2, results.Count);
+        for (int i = 0; i < identities.Length; i++)
+        {
+            AssertQuoteMatches(expected[i], results[i]);
+            Assert.AreEqual(identities[i], results[i].Binding!.Identity);
+        }
+        Assert.AreEqual(10, results[0].Binding!.Quote.KarmaCost);
+        Assert.AreEqual(20, results[1].Binding!.Quote.KarmaCost);
+        Assert.AreEqual(1, workspace.GroupReadCount);
+        Assert.AreEqual(0, workspace.ReadCount);
+        Assert.AreEqual(cancellation.Token, workspace.GroupReadToken);
+        CollectionAssert.AreEqual(identities, workspace.GroupReadIdentities!.ToArray());
+        Assert.AreEqual(1, workspace.OperationCount);
+        Assert.IsFalse(workspace.OperationActive);
+        AssertPreviewDidNotWrite(workspace);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QuoteGroups_legacy_service_and_null_batch_use_individual_reads(bool legacyService)
+    {
+        CharacterCareerSkillGroupAdvanceInput other = OtherInput();
+        CharacterCareerSkillGroupIdentity[] identities = [other.Identity, Identity];
+        var workspace = new AtomicWorkspace(Input(), revision: 17) { OtherInput = other };
+        ICharacterCareerSkillGroupAdvanceService service =
+            new CharacterCareerSkillGroupAdvanceService(workspace);
+        if (legacyService)
+        {
+            service = new LegacyService(service);
+        }
+        var independent = new CharacterCareerSkillGroupAdvanceService(
+            new AtomicWorkspace(Input(), revision: 17) { OtherInput = other });
+
+        IReadOnlyList<CharacterCareerSkillGroupQuoteResult> results = service.QuoteGroups(
+            WorkspaceId, identities);
+
+        Assert.AreEqual(2, results.Count);
+        for (int i = 0; i < identities.Length; i++)
+        {
+            AssertQuoteMatches(independent.Quote(new(WorkspaceId, identities[i])), results[i]);
+        }
+        Assert.AreEqual(2, workspace.ReadCount);
+        Assert.AreEqual(legacyService ? 0 : 1, workspace.GroupReadCount);
+        Assert.IsFalse(workspace.OperationActive);
+        AssertPreviewDidNotWrite(workspace);
+    }
+
+    [TestMethod]
+    public void QuoteGroups_missing_current_group_is_unavailable_without_individual_fallback()
+    {
+        CharacterCareerSkillGroupAdvanceInput other = OtherInput();
+        var workspace = new AtomicWorkspace(Input(), revision: 17)
+        {
+            OtherInput = other,
+            GroupReads =
+            [
+                Available(Input()),
+                new(CharacterCareerSkillGroupWorkspaceOutcome.Unavailable,
+                    Error: "skill_group_missing")
+            ]
+        };
+        var service = new CharacterCareerSkillGroupAdvanceService(workspace);
+
+        IReadOnlyList<CharacterCareerSkillGroupQuoteResult> results = service.QuoteGroups(
+            WorkspaceId, [Identity, other.Identity]);
+
+        Assert.AreEqual(2, results.Count);
+        var independent = new CharacterCareerSkillGroupAdvanceService(
+            new AtomicWorkspace(Input(), revision: 17));
+        AssertQuoteMatches(independent.Quote(new(WorkspaceId, Identity)), results[0]);
+        Assert.AreEqual(CharacterCareerSkillGroupAdvanceServiceOutcome.Unavailable, results[1].Outcome);
+        Assert.IsNull(results[1].Binding);
+        CollectionAssert.AreEqual(new[] { "skill_group_missing" }, results[1].Blockers.ToArray());
+        Assert.AreEqual(1, workspace.GroupReadCount);
+        Assert.AreEqual(0, workspace.ReadCount);
+        AssertPreviewDidNotWrite(workspace);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QuoteGroups_honors_cancellation_before_and_during_batch_read(bool cancelDuringRead)
+    {
+        using var cancellation = new CancellationTokenSource();
+        CharacterCareerSkillGroupAdvanceInput other = OtherInput();
+        var workspace = new AtomicWorkspace(Input(), revision: 17)
+        {
+            GroupReads = [Available(Input()), Available(other)],
+            OnGroupRead = cancelDuringRead ? cancellation.Cancel : null
+        };
+        var service = new CharacterCareerSkillGroupAdvanceService(workspace);
+        if (!cancelDuringRead)
+        {
+            cancellation.Cancel();
+        }
+
+        Assert.ThrowsExactly<OperationCanceledException>(() => service.QuoteGroups(
+            WorkspaceId, [Identity, other.Identity], cancellation.Token));
+
+        Assert.AreEqual(cancelDuringRead ? 1 : 0, workspace.GroupReadCount);
+        Assert.AreEqual(0, workspace.ReadCount);
+        Assert.IsFalse(workspace.OperationActive);
+        AssertPreviewDidNotWrite(workspace);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QuoteGroups_rejects_reordered_or_mismatched_group_bindings(bool reordered)
+    {
+        CharacterCareerSkillGroupAdvanceInput other = OtherInput();
+        var workspace = new AtomicWorkspace(Input(), revision: 17)
+        {
+            GroupReads = reordered
+                ? [Available(other), Available(Input())]
+                : [Available(Input()), Available(Input())]
+        };
+        var service = new CharacterCareerSkillGroupAdvanceService(workspace);
+        var results = service.QuoteGroups(WorkspaceId, [Identity, other.Identity]);
+
+        Assert.AreEqual(2, results.Count);
+        if (!reordered)
+            Assert.AreEqual(Identity, results[0].Binding!.Identity);
+        for (int i = reordered ? 0 : 1; i < results.Count; i++)
+        {
+            Assert.AreEqual(CharacterCareerSkillGroupAdvanceServiceOutcome.Corrupt, results[i].Outcome);
+            Assert.IsNull(results[i].Binding);
+        }
+        Assert.AreEqual(1, workspace.GroupReadCount);
+        Assert.AreEqual(0, workspace.ReadCount);
+        Assert.IsFalse(workspace.OperationActive);
+        AssertPreviewDidNotWrite(workspace);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QuoteGroups_rejects_incomplete_or_mixed_revision_results(bool missingRow)
+    {
+        var other = OtherInput();
+        var workspace = new AtomicWorkspace(Input(), revision: 17)
+        {
+            GroupReads = missingRow
+                ? [Available(Input())]
+                : [Available(Input()), Available(other) with { CurrentWorkspaceRevision = 18 }]
+        };
+        var service = new CharacterCareerSkillGroupAdvanceService(workspace);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            service.QuoteGroups(WorkspaceId, [Identity, other.Identity]));
+        Assert.AreEqual(1, workspace.GroupReadCount);
+        Assert.AreEqual(0, workspace.ReadCount);
+        Assert.IsFalse(workspace.OperationActive);
+        AssertPreviewDidNotWrite(workspace);
+    }
+
+    [TestMethod]
+    public void QuoteGroups_keeps_advance_and_recovery_on_fresh_individual_checks()
+    {
+        CharacterCareerSkillGroupAdvanceInput other = OtherInput();
+        var workspace = new AtomicWorkspace(Input(), revision: 17)
+        {
+            GroupReads = [Available(Input()), Available(other)]
+        };
+        var service = new CharacterCareerSkillGroupAdvanceService(workspace);
+        CharacterCareerSkillGroupAdvanceCommand command = Command(
+            service.QuoteGroups(WorkspaceId, [Identity, other.Identity])[0].Binding!);
+        workspace.Input = workspace.Input with { AvailableKarma = 19 };
+
+        CharacterCareerSkillGroupAdvanceResult recovered = service.Lookup(command);
+
+        Assert.AreEqual(CharacterCareerSkillGroupAdvanceServiceOutcome.Conflict, recovered.Outcome);
+        Assert.AreEqual(1, workspace.LookupCount);
+        Assert.AreEqual(0, workspace.ReadCount);
+
+        CharacterCareerSkillGroupAdvanceResult advanced = service.Advance(command);
+
+        Assert.AreEqual(CharacterCareerSkillGroupAdvanceServiceOutcome.Conflict, advanced.Outcome);
+        Assert.AreEqual(2, workspace.LookupCount);
+        Assert.AreEqual(1, workspace.ReadCount);
+        Assert.AreEqual(1, workspace.GroupReadCount);
+        Assert.AreEqual(0, workspace.CommitCount);
+        Assert.AreEqual(0, workspace.ApplyCount);
+        Assert.AreEqual(17L, workspace.Revision);
+    }
+
+    [TestMethod]
     public void Advance_is_atomic_digest_bound_and_replays_before_stale_revision()
     {
         var workspace = new AtomicWorkspace(Input(), revision: 17);
@@ -202,14 +410,15 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
 
     private static CharacterCareerSkillGroupAdvanceCommand Command(
         ICharacterCareerSkillGroupAdvanceService service)
-    {
-        CharacterCareerSkillGroupQuoteBinding binding = service.Quote(
-            new CharacterCareerSkillGroupQuoteRequest(WorkspaceId, Identity)).Binding!;
-        return new CharacterCareerSkillGroupAdvanceCommand(
+        => Command(service.Quote(new(WorkspaceId, Identity)).Binding!);
+
+    private static CharacterCareerSkillGroupAdvanceCommand Command(
+        CharacterCareerSkillGroupQuoteBinding binding)
+        => new(
             CharacterCareerSkillGroupAdvanceServiceSchemas.CommandV1,
-            WorkspaceId,
+            binding.WorkspaceId,
             binding.WorkspaceRevision,
-            Identity,
+            binding.Identity,
             binding.Quote.LogicalRevision,
             binding.Quote.SourceRevision,
             binding.Quote.RuleDigest,
@@ -217,6 +426,32 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
             TransactionId,
             new DateTime(2081, 5, 12, 14, 30, 0, DateTimeKind.Unspecified),
             ExplicitlyConfirmed: true);
+
+    private static CharacterCareerSkillGroupWorkspaceReadResult Available(
+        CharacterCareerSkillGroupAdvanceInput input)
+        => new(CharacterCareerSkillGroupWorkspaceOutcome.Available, 17, input);
+
+    private static void AssertQuoteMatches(
+        CharacterCareerSkillGroupQuoteResult expected,
+        CharacterCareerSkillGroupQuoteResult actual)
+    {
+        Assert.AreEqual(expected.Outcome, actual.Outcome);
+        CollectionAssert.AreEqual(expected.Blockers.ToArray(), actual.Blockers.ToArray());
+        Assert.IsNotNull(expected.Binding);
+        Assert.IsNotNull(actual.Binding);
+        CharacterCareerSkillGroupAdvanceQuote expectedQuote = expected.Binding!.Quote;
+        CharacterCareerSkillGroupAdvanceQuote actualQuote = actual.Binding!.Quote;
+        CollectionAssert.AreEqual(expectedQuote.Prerequisites.ToArray(), actualQuote.Prerequisites.ToArray());
+        Assert.AreEqual(expectedQuote, actualQuote with { Prerequisites = expectedQuote.Prerequisites });
+        Assert.AreEqual(expected.Binding, actual.Binding with { Quote = expectedQuote });
+    }
+
+    private static void AssertPreviewDidNotWrite(AtomicWorkspace workspace)
+    {
+        Assert.AreEqual(0, workspace.LookupCount);
+        Assert.AreEqual(0, workspace.CommitCount);
+        Assert.AreEqual(0, workspace.ApplyCount);
+        Assert.AreEqual(17L, workspace.Revision);
     }
 
     private static CharacterCareerSkillGroupAdvanceInput Input()
@@ -251,8 +486,33 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
             RawSourceState: "<skills><skill>Stealth member source</skill></skills>",
             RawRuleState: "settings:v1");
 
+    private static CharacterCareerSkillGroupAdvanceInput OtherInput()
+        => Input() with
+        {
+            Identity = new(Guid.Parse("33333333-3333-3333-3333-333333333333")),
+            Name = "Athletics",
+            BasePoints = 1,
+            KarmaPoints = 0,
+            Members =
+            [
+                new(Guid.Parse("cccccccc-cccc-cccc-cccc-cccccccccccc"), 1, true, "Physical Active"),
+                new(Guid.Parse("dddddddd-dddd-dddd-dddd-dddddddddddd"), 1, true, "Physical Active")
+            ],
+            RawSourceState = "<skills><skill>Athletics member source</skill></skills>"
+        };
+
+    private sealed class LegacyService(ICharacterCareerSkillGroupAdvanceService service) :
+        ICharacterCareerSkillGroupAdvanceService
+    {
+        public CharacterCareerSkillGroupQuoteResult Quote(CharacterCareerSkillGroupQuoteRequest request)
+            => service.Quote(request);
+
+        public CharacterCareerSkillGroupAdvanceResult Advance(CharacterCareerSkillGroupAdvanceCommand command)
+            => service.Advance(command);
+    }
+
     private sealed class AtomicWorkspace :
-        ICharacterCareerSkillGroupAdvanceWorkspace
+        ICharacterCareerSkillGroupAdvanceWorkspace, ICharacterCareerSkillGroupOperationScope
     {
         private readonly Dictionary<Guid, LedgerEntry> _ledger = [];
 
@@ -266,6 +526,28 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
 
         public CharacterCareerSkillGroupAdvanceInput Input { get; set; }
 
+        public CharacterCareerSkillGroupAdvanceInput? OtherInput { get; init; }
+
+        public IReadOnlyList<CharacterCareerSkillGroupWorkspaceReadResult>? GroupReads { get; init; }
+
+        public Action? OnGroupRead { get; init; }
+
+        public IReadOnlyList<CharacterCareerSkillGroupIdentity>? GroupReadIdentities { get; private set; }
+
+        public CancellationToken GroupReadToken { get; private set; }
+
+        public int GroupReadCount { get; private set; }
+
+        public int ReadCount { get; private set; }
+
+        public int LookupCount { get; private set; }
+
+        public int CommitCount { get; private set; }
+
+        public int OperationCount { get; private set; }
+
+        public bool OperationActive { get; private set; }
+
         public long Revision { get; private set; }
 
         public int ApplyCount { get; private set; }
@@ -275,18 +557,48 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
         public CharacterCareerSkillGroupWorkspaceReadResult Read(
             CharacterWorkspaceId workspaceId,
             CharacterCareerSkillGroupIdentity identity)
-            => workspaceId == WorkspaceId && identity == Identity
+        {
+            Assert.IsTrue(OperationActive);
+            ReadCount++;
+            CharacterCareerSkillGroupAdvanceInput? input = identity == Input.Identity
+                ? Input
+                : identity == OtherInput?.Identity ? OtherInput : null;
+            return workspaceId == WorkspaceId && input is not null
                 ? new(
                     CharacterCareerSkillGroupWorkspaceOutcome.Available,
                     Revision,
-                    Input)
+                    input)
                 : new(CharacterCareerSkillGroupWorkspaceOutcome.Missing);
+        }
+
+        public IReadOnlyList<CharacterCareerSkillGroupWorkspaceReadResult>? ReadGroups(
+            CharacterWorkspaceId workspaceId,
+            IReadOnlyList<CharacterCareerSkillGroupIdentity> identities,
+            CancellationToken token = default)
+        {
+            Assert.IsTrue(OperationActive);
+            Assert.AreEqual(WorkspaceId, workspaceId);
+            GroupReadCount++;
+            GroupReadIdentities = identities;
+            GroupReadToken = token;
+            OnGroupRead?.Invoke();
+            return GroupReads;
+        }
+
+        public IDisposable BeginSkillGroupOperation(CancellationToken cancellationToken)
+        {
+            Assert.IsFalse(OperationActive);
+            OperationCount++;
+            OperationActive = true;
+            return new Operation(this);
+        }
 
         public CharacterCareerSkillGroupWorkspaceLookupResult Lookup(
             CharacterWorkspaceId workspaceId,
             Guid transactionId,
             string commandDigest)
         {
+            LookupCount++;
             if (workspaceId != WorkspaceId)
             {
                 return new(CharacterCareerSkillGroupWorkspaceOutcome.Missing);
@@ -316,6 +628,7 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
         public CharacterCareerSkillGroupWorkspaceCommitResult Commit(
             CharacterCareerSkillGroupWorkspaceCommitRequest request)
         {
+            CommitCount++;
             CharacterCareerSkillGroupWorkspaceLookupResult replay = Lookup(
                 request.WorkspaceId,
                 request.Plan.TransactionId,
@@ -405,5 +718,10 @@ public sealed class CharacterCareerSkillGroupAdvanceServiceTests
             string CommandDigest,
             CharacterCareerSkillGroupAdvanceQuote ReviewedQuote,
             CharacterCareerSkillGroupAdvanceReceipt Receipt);
+
+        private sealed class Operation(AtomicWorkspace workspace) : IDisposable
+        {
+            public void Dispose() => workspace.OperationActive = false;
+        }
     }
 }
