@@ -34,7 +34,8 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
     internal static bool IsValidArchive(CharacterWorkspaceId workspaceId, long currentContentRevision,
         CharacterCreationFinalizationArchive archive, IReadOnlyList<CharacterCreationFinalizationReceiptLedgerEntry>? receipts,
         ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken,
-        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568)
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
+        WorkspaceDocument? currentDocument = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(archive);
@@ -45,7 +46,8 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
                && IsValidLedger(workspaceId, currentContentRevision, receipts)
                && CharacterCreationKarmaFinalizationTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt)
                && CharacterCreationLifeModuleFinalizationTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt)
-               && CharacterCreationCompletionTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt, recovery, null, cancellationToken, currentReview8568)
+               && CharacterCreationCompletionTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt, recovery, null,
+                   cancellationToken, currentReview8568, currentDocument, currentContentRevision)
                && IsValidStartingCashArchive(archive, receipts[0].Receipt)
                && string.Equals(archive.State.ComputeDigest(),
                    receipts[0].Receipt.PreviousAuxiliaryStateDigest, StringComparison.Ordinal);

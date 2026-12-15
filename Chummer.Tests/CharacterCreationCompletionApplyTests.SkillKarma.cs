@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Xml.Linq;
 using System.Text.Json;
@@ -558,11 +559,37 @@ public sealed partial class CharacterCreationCompletionApplyTests
         var replacement = before.Document with { State = before.Document.State with { Payload = xml.ToString(SaveOptions.DisableFormatting) } };
         var saved = store.ReplaceWorkspaceDocumentAndCheckpoint(before.Id, before.ContentRevision, replacement);
         Assert.IsTrue(saved.Success, saved.Error);
-        var cold = new FileWorkspaceStore(context.Directory).Get(before.Id);
+        // Archive admission and detached receipt-history validation each replay
+        // independently. The native identity check must reuse the first projection.
+        var cold = CompletionSelectedReplayWork(2, () => new FileWorkspaceStore(context.Directory).Get(before.Id));
         Assert.IsTrue(cold.Success, cold.Error);
         Assert.AreEqual(replacement.Content, cold.Value!.Document.Content);
         Assert.AreEqual(before.Document.AuxiliaryStateDigest, cold.Value.Document.AuxiliaryStateDigest);
         Assert.IsTrue(CharacterCreationCompletionTransaction.IsValidCurrentDocument(cold.Value.Document, cold.Value.ContentRevision));
+    }
+
+    private static T CompletionSelectedReplayWork<T>(int expected, Func<T> action)
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        int replays = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name ==
+                CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => ActivitySamplingResult.AllData,
+            ActivityStarted = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread || activity.OperationName != "SelectedReplay") return;
+                Assert.IsTrue(++replays <= expected,
+                    "Cold completion read exceeded the deterministic replay bound.");
+                Assert.AreEqual(0, activity.TagObjects.Count(), "Selected replay spans must be content-free.");
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        T result = action();
+        Assert.AreEqual(expected, replays, "Archive admission and detached history must each replay independently.");
+        return result;
     }
 
     [TestMethod]
