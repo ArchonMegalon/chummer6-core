@@ -447,7 +447,9 @@ public sealed partial class FileWorkspaceStore
                 }
                 ClearHistoricalCapture();
             }
+            using var importTiming = StartupActivities8910.StartActivity("record-capture-import");
             if (!TryImport(bytes, reference, out var capture)) throw RetainedRuleSourceRejected();
+            importTiming?.Stop();
             // This closed factory returns RuleSourceCapture or SourcebookCapture800.
             // Only the former has null SourcebookSelection: its retained inputs are
             // detached and its resolvers/accounting are fresh on every factory call.

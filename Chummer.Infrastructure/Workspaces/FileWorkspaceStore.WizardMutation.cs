@@ -74,7 +74,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // immediately before publication remain mandatory below.
             var read = ReadGearWorkspaceCoreUnderLease(expected.Owner, request.WorkspaceId, path, owners, lease, expected,
                 deferFreeSpriteReadObservation: false, out var ledger, out var environment,
-                completeReadObservation: true, cancellationToken: cancellationToken);
+                completeReadObservation: true, cancellationToken: cancellationToken,
+                // The nested read still reopens the private archive and compares
+                // every byte. Only this call can borrow the decoded current capture.
+                lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return WizardRefused();
             // Only a successfully admitted unbound observation can select the old
