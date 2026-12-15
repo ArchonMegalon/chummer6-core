@@ -151,7 +151,7 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
                 return;
             }
             var observed = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
-                (saved, resolver, runtime, _, current) =>
+                (saved, resolver, runtime, binding, current) =>
                 {
                     Assert.IsNull(current, "Native history must not be passed as imported Priority evidence.");
                     string before = JsonSerializer.Serialize(saved);
@@ -174,6 +174,17 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
                         Assert.AreEqual(track.Track == CharacterSr5HealingTrack.Stun
                             ? first.Condition.StunRecoveryPool : first.Condition.PhysicalRecoveryPool, track.Quote.DicePool);
                     }
+                    // The same private eligibility now serves the single session
+                    // Review. Its native quote must agree with a full public reread.
+                    var request = new Sr5RecoveryRequest(saved.Id, Guid.NewGuid(), Guid.NewGuid(),
+                        Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Stun, windows[0].Start, windows[0].Start);
+                    var review = Tx.Review(owners.Current, saved, request, resolver, runtime, binding, current);
+                    var uncached = new RecoveryResolver(resolver);
+                    var repeated = Tx.Review(owners.Current, saved, request, uncached, runtime, binding, current);
+                    Assert.AreEqual(JsonSerializer.Serialize(review), JsonSerializer.Serialize(repeated));
+                    Assert.AreSame(first.Condition, Tx.ReadAuthority(saved, resolver, current).Condition);
+                    Assert.AreNotSame(first.Condition, Tx.ReadAuthority(saved, uncached, current).Condition,
+                        "Wrapping the resolver must not inherit native sheet reuse.");
                     Assert.AreEqual(before, JsonSerializer.Serialize(saved));
                     return (Saved: saved, Resolver: resolver, first.Condition);
                 });

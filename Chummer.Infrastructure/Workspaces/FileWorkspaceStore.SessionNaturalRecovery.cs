@@ -264,8 +264,16 @@ public sealed partial class FileWorkspaceStore
             completeReadObservation: true);
         using var current = environment;
         var binding = RecoverySessionBinding(path, saved, current, stamp, project);
-        var review = Tx.Review(stamp.Owner, saved, request, RecoverySources(current, sources), RecoveryRuntime(current),
-            RecoveryBinding(path, stamp, saved, current), LearningContext5703(current, saved));
+        var resolution = current is null ? null : RecoveryResolution(current, readObservationValidated: false);
+        string runtime = RecoveryRuntime(current);
+        string sourceBinding = RecoveryBinding(path, stamp, saved, current);
+        var imported = LearningContext5703(current, saved);
+        Sr5RecoveryReview review;
+        // Only this synchronous quote may share its native sheet. Retire the
+        // carrier before the final live observation; commits admit their own reads.
+        using (var observation = NativeRecoveryReadObservation(saved, current, imported, resolution))
+            review = Tx.Review(stamp.Owner, saved, request, observation ?? resolution?.Resolver ?? sources,
+                runtime, sourceBinding, imported);
         current!.ValidateReadObservation(); RecoveryOwner(owners, lease, stamp);
         return new(review, binding);
     }

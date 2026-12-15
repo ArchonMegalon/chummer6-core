@@ -5,21 +5,98 @@ using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using Chummer.Application.Characters;
 using Chummer.Application.Owners;
 using Chummer.Application.Session;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Session;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Tx = Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction;
 using static Chummer.Application.Session.SessionPlayEncoding;
 
 namespace Chummer.Tests;
 
 public sealed partial class InitialEdgeTests
 {
+    [TestMethod]
+    [DataRow(Sr5RecoveryAction.Reserve, false)]
+    [DataRow(Sr5RecoveryAction.Reserve, true)]
+    [DataRow(Sr5RecoveryAction.Complete, false)]
+    [DataRow(Sr5RecoveryAction.Complete, true)]
+    public void Native_session_recovery_review_matches_uncached_quote_and_rechecks_owner(
+        Sr5RecoveryAction action, bool changeOwner)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true, native: true);
+        using var live = fixture.Open();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request(CharacterSr5HealingTrack.Stun);
+        if (action == Sr5RecoveryAction.Complete)
+        {
+            var reserved = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
+            Assert.IsNull(reserved.Failure, reserved.Failure?.Code);
+            var start = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start };
+            var started = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(start), true, live.Canonical);
+            Assert.IsNull(started.Failure, started.Failure?.Code);
+            var roll = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Roll,
+                GameTimeUtc = started.Payload!.Operation.Activity.Started!.EligibleCompletionUtc };
+            var rolled = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(roll), true, live.Canonical);
+            Assert.IsNull(rolled.Failure, rolled.Failure?.Code);
+            request = roll with { OperationId = Guid.NewGuid(), Action = action };
+        }
+        var reference = live.Workspace.ReadNaturalRecovery(live.Owners, live.Lease,
+            fixture.Context.WorkspaceId, fixture.Context.Resolver, (_, sources, runtime, binding, current) =>
+            {
+                Assert.IsNull(current, "Native history must not be passed as imported Priority evidence.");
+                Assert.IsInstanceOfType<Tx.NativeReadObservation>(sources,
+                    "This fixture must exercise the shared native eligibility, not the legacy fallback.");
+                return (Runtime: runtime, Binding: binding);
+            });
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+            new ReadbackProfiles1601(), fixture.Context.Resolver);
+        Sr5RecoveryReview? uncached = null;
+        string before = fixture.PersistedBytes();
+        int dice = fixture.Dice;
+        var owners = new ReviewOwnerProbe(live.Owners);
+        SessionNaturalRecoveryCanonicalReview Read() => live.Workspace.ReviewSessionNaturalRecovery5472(
+            owners, live.Lease, request, fixture.Context.Resolver, (saved, sources, environment, current) =>
+            {
+                Assert.IsNull(current);
+                Assert.IsFalse(sources is Tx.NativeReadObservation,
+                    "The session authority projection must stay outside the quote's native observation.");
+                var authority = resolver.ResolveObserved5262(owner, fixture.Id, saved, sources, true, environment, current);
+                uncached = Tx.Review(owner, saved, request, sources, reference.Runtime, reference.Binding, current);
+                owners.AfterProjection();
+                if (changeOwner) live.Owners.Generation++;
+                return authority;
+            });
+        if (changeOwner)
+            Assert.ThrowsExactly<IOException>(() => Read(),
+                "The session must still validate its live observation after authority projection.");
+        else
+        {
+            var actual = Read();
+            Assert.IsNotNull(uncached);
+            Assert.AreEqual(Digest(uncached), Digest(actual.Recovery));
+            Assert.AreEqual(Digest(actual), Digest(Read()), "A new quote must independently admit the same saved state.");
+
+            // Expire the original lease only on the last owner check observed on
+            // the successful path. Both storage checks, before the quote and
+            // after its disposal, must succeed before the final refusal.
+            Assert.IsTrue(owners.CapturesAfterProjection >= 3);
+            owners.ExpireAt = owners.CapturesAfterProjection;
+            var failure = Assert.ThrowsExactly<IOException>(() => Read());
+            Assert.AreEqual("recovery_owner_changed", failure.Message);
+        }
+        Assert.AreEqual(before, fixture.PersistedBytes(), "A quote must not change the runner or its journal.");
+        Assert.AreEqual(dice, fixture.Dice, "A quote must not draw or replay recovery dice.");
+    }
+
     [TestMethod]
     [DataRow(CharacterSr5HealingTrack.Stun)]
     [DataRow(CharacterSr5HealingTrack.Physical)]
@@ -894,14 +971,34 @@ public sealed partial class InitialEdgeTests
         Assert.IsFalse(fixture.Stored().Last().IsTerminal);
     }
 
+    private sealed class ReviewOwnerProbe(ReadbackOwners1414 inner) : IOwnerContextLeaseAccessor
+    {
+        internal int CapturesAfterProjection { get; private set; } = -1;
+        internal int? ExpireAt { get; set; }
+        internal void AfterProjection() => CapturesAfterProjection = 0;
+        public OwnerScope Current => inner.Current;
+        public OwnerContextStamp Capture()
+        {
+            if (CapturesAfterProjection >= 0 && ++CapturesAfterProjection == ExpireAt)
+                inner.Generation++;
+            return inner.Capture();
+        }
+        public bool TryAcquire(OwnerContextStamp expected,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
+            => inner.TryAcquire(expected, out lease);
+    }
+
     private sealed class ReservationResolutionFixture : IDisposable
     {
         internal readonly CharacterCreationFinalizationServiceTests.ReadyContext Context;
-        internal ReservationResolutionFixture(bool stun = false)
+        internal ReservationResolutionFixture(bool stun = false, bool native = false)
         {
             Context = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true,
                 beforeDrafts: xml =>
                 {
+                    if (native)
+                        xml.SetElementValue(CharacterCreationLifestyleMechanicsRules.CapabilityElement,
+                            CharacterCreationLifestyleMechanicsRules.Capability);
                     xml.SetElementValue("physicalcmfilled", "3");
                     xml.SetElementValue("stuncmfilled", stun ? "3" : "0");
                     // March 21, 2078 is Monday of week 12. The reservation must
@@ -912,6 +1009,17 @@ public sealed partial class InitialEdgeTests
                         new XElement("notes", ""), new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
                 });
             InitialEdgeTests.Finalize(Context);
+            if (native)
+            {
+                var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+                var store = FileWorkspaceStore.CreateWithRetainedRuleSources(Context.Directory, Context.Queries);
+                var bridge = new WorkspaceRoamingRuleEnvironmentBridge(store, owners, Context.Resolver, Context.Queries);
+                using var exported = bridge.Export(owners.Capture(), Context.WorkspaceId);
+                using var review = bridge.ReviewLocalCapture(owners.Capture(), exported);
+                Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome);
+                Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied,
+                    bridge.ConfirmLocalCapture(review).Outcome);
+            }
         }
         internal readonly ReservationPublicationFault Fault = new();
         private byte[] plannedRunner = [];
