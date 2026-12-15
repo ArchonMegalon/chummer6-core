@@ -62,14 +62,16 @@ public sealed partial class InitialEdgeTests
         Sr5RecoveryReview? uncached = null;
         string before = fixture.PersistedBytes();
         int dice = fixture.Dice;
+        var owners = new ReviewOwnerProbe(live.Owners);
         SessionNaturalRecoveryCanonicalReview Read() => live.Workspace.ReviewSessionNaturalRecovery5472(
-            live.Owners, live.Lease, request, fixture.Context.Resolver, (saved, sources, environment, current) =>
+            owners, live.Lease, request, fixture.Context.Resolver, (saved, sources, environment, current) =>
             {
                 Assert.IsNull(current);
                 Assert.IsFalse(sources is Tx.NativeReadObservation,
                     "The session authority projection must stay outside the quote's native observation.");
                 var authority = resolver.ResolveObserved5262(owner, fixture.Id, saved, sources, true, environment, current);
                 uncached = Tx.Review(owner, saved, request, sources, reference.Runtime, reference.Binding, current);
+                owners.AfterProjection();
                 if (changeOwner) live.Owners.Generation++;
                 return authority;
             });
@@ -82,6 +84,14 @@ public sealed partial class InitialEdgeTests
             Assert.IsNotNull(uncached);
             Assert.AreEqual(Digest(uncached), Digest(actual.Recovery));
             Assert.AreEqual(Digest(actual), Digest(Read()), "A new quote must independently admit the same saved state.");
+
+            // Expire the original lease only on the last owner check observed on
+            // the successful path. Both storage checks, before the quote and
+            // after its disposal, must succeed before the final refusal.
+            Assert.IsTrue(owners.CapturesAfterProjection >= 3);
+            owners.ExpireAt = owners.CapturesAfterProjection;
+            var failure = Assert.ThrowsExactly<IOException>(() => Read());
+            Assert.AreEqual("recovery_owner_changed", failure.Message);
         }
         Assert.AreEqual(before, fixture.PersistedBytes(), "A quote must not change the runner or its journal.");
         Assert.AreEqual(dice, fixture.Dice, "A quote must not draw or replay recovery dice.");
@@ -959,6 +969,23 @@ public sealed partial class InitialEdgeTests
         Assert.AreEqual(runner, File.ReadAllText(fixture.RunnerPath));
         Assert.AreEqual(journal, fixture.JournalBytes());
         Assert.IsFalse(fixture.Stored().Last().IsTerminal);
+    }
+
+    private sealed class ReviewOwnerProbe(ReadbackOwners1414 inner) : IOwnerContextLeaseAccessor
+    {
+        internal int CapturesAfterProjection { get; private set; } = -1;
+        internal int? ExpireAt { get; set; }
+        internal void AfterProjection() => CapturesAfterProjection = 0;
+        public OwnerScope Current => inner.Current;
+        public OwnerContextStamp Capture()
+        {
+            if (CapturesAfterProjection >= 0 && ++CapturesAfterProjection == ExpireAt)
+                inner.Generation++;
+            return inner.Capture();
+        }
+        public bool TryAcquire(OwnerContextStamp expected,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
+            => inner.TryAcquire(expected, out lease);
     }
 
     private sealed class ReservationResolutionFixture : IDisposable
