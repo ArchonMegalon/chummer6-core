@@ -35,8 +35,8 @@ public sealed record Sr5RecoveryActivity(CharacterSr5HealingQuote Quote,
     CharacterSr5HealingCancellationQuote? Cancellation = null,
     CharacterSr5HealingCancellationReceipt? Cancelled = null);
 
-// An unresolved Roll entry is written and flushed BEFORE drawing dice. It is a
-// permanent no-replay fence if the process dies before the receipt is published.
+// New rolls publish the original dice and result together. An unresolved
+// operation retained from an older writer still prohibits another draw.
 public sealed record Sr5RecoveryOperation(Sr5RecoveryCommand Command, string CommandDigest,
     Sr5RecoveryActivity Activity, long RecordedRevision, string PayloadDigest,
     string PreviousDigest, string Digest);

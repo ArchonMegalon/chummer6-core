@@ -44,8 +44,9 @@ public sealed partial class FileSessionLedgerStore
                 if (receipt is not null)
                 {
                     SessionNaturalRecoveryRules.ValidateReceipt(receipt, intent);
-                    Conflict(receipt.Operation.Activity.Phase != Sr5RecoveryPhase.RollUnresolved
-                        && (intent.Command.Request.Action != Sr5RecoveryAction.Roll || fence is not null), "recovery-terminal-invalid");
+                    // A legacy fence can precede a receipt. Atomic rolls have only the
+                    // validated final receipt, and a fence alone is never a result.
+                    Conflict(receipt.Operation.Activity.Phase != Sr5RecoveryPhase.RollUnresolved, "recovery-terminal-invalid");
                 }
                 Conflict(receipt is not null || noEffect is not null || i == files.Length - 1, "recovery-pending-predecessor");
                 list.Add(new(i + 1, intent, fence, receipt) { NoEffect = noEffect });
@@ -79,7 +80,7 @@ public sealed partial class FileSessionLedgerStore
             bool fence = receipt.Operation.Activity.Phase == Sr5RecoveryPhase.RollUnresolved;
             var prior = fence ? current!.Unresolved : current!.Receipt;
             if (prior is not null) { Conflict(Digest(prior) == Digest(receipt), "recovery-original-result-changed"); return; }
-            Conflict(current!.Receipt is null && (fence || original.Intent.Command.Request.Action != Sr5RecoveryAction.Roll || current.Unresolved is not null), "recovery-fence-missing");
+            Conflict(current!.Receipt is null, "recovery-already-acknowledged");
             Write(original.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + (fence ? ".recovery-fence.json" : ".recovery-ack.json"), receipt, 0, false);
         }
         public void ResolveNaturalRecoveryNoEffect(SessionNaturalRecoveryStored original, SessionNaturalRecoveryNoEffect result)
@@ -117,7 +118,7 @@ public sealed partial class FileSessionLedgerStore
                     SessionNaturalRecoveryRules.ValidateNoEffect(terminal!.Payload, record!.Payload);
                 }
                 int remaining = acknowledged || noEffect ? 0 : 1;
-                if (record!.Payload.Command.Request.Action == Sr5RecoveryAction.Roll
+                if (!acknowledged && record!.Payload.Command.Request.Action == Sr5RecoveryAction.Roll
                     && !File.Exists(f.Replace(".recovery-intent.json", ".recovery-fence.json", StringComparison.Ordinal))) remaining++;
                 return remaining;
             });

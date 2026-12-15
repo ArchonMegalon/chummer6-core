@@ -65,6 +65,19 @@ public static class SessionNaturalRecoveryRules
             Sr5RecoveryAction.Complete => Sr5RecoveryPhase.Completed, Sr5RecoveryAction.Cancel => Sr5RecoveryPhase.Cancelled,
             _ => throw new InvalidOperationException("Recovery action is invalid.") };
         Conflict(op.Activity.Phase == expectedPhase && receipt.Condition == CanonicalCondition(after), "recovery-phase-divergence");
+        if (expectedPhase == Sr5RecoveryPhase.Rolled)
+        {
+            // Validate the original dice against the reviewed interval even when
+            // there is no separate legacy RollUnresolved record in the journal.
+            var started = op.Activity with { Phase = Sr5RecoveryPhase.Started, Roll = null, Completion = null };
+            Conflict(CharacterSr5NaturalRecoveryTransaction.ValidActivity(op.Activity)
+                && op.Activity.Roll is { } roll && roll.RollId == command.Request.OperationId
+                && roll.CompletedAtUtc == command.Request.GameTimeUtc
+                && op.Activity.Quote.ActivityId == command.Request.ActivityId
+                && op.RecordedRevision == command.WorkspaceRevision
+                && CharacterSr5NaturalRecoveryTransaction.Digest(started) == command.ActivityDigest
+                && Digest(started) == Digest(intent.Review.Recovery.Activity), "recovery-roll-divergence");
+        }
         // Cancel acknowledges unchanged canonical condition, never a live healing checkpoint.
         var before = command.Request.Action == Sr5RecoveryAction.Cancel
             ? CanonicalCondition(intent.Review.Canonical.Authority) : intent.Review.Condition.Current;
