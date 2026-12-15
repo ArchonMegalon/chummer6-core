@@ -29,8 +29,11 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentSaveStoreCapab
             // This existing mutation admission holds the exact owner, record, slot and
             // retained capture. It refuses custody-only records and never retries ambient
             // reads after an active environment fails admission.
-            var read = ReadGearWorkspaceUnderLease(owner, id, path, owners, ownerLease, expectedOwner,
-                out var ledger, out var environment);
+            // Admit the complete original history once. Only the sealed query
+            // implementation can reuse this evaluation inside the current lease.
+            var read = ReadGearWorkspaceCoreUnderLease(owner, id, path, owners, ownerLease, expectedOwner,
+                deferFreeSpriteReadObservation: false, out var ledger, out var environment,
+                completeReadObservation: true, cancellationToken: cancellationToken);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved)
                 return CurrentSaveRefused(read.Outcome);
@@ -77,7 +80,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentSaveStoreCapab
                     || ReadContinuationSlotUnderLease(path) != slot
                     || CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)) != before)
                     throw new IOException("Workspace changed before its checkpoint could be saved.");
-                current?.ValidateFinalFence();
+                // Reopen the private record and source bytes at each fence.
+                // Reuse only sealed reports for the unchanged original. The
+                // writer still admits the proposed saved revision separately.
+                current?.ValidateFinalFence(reuseFrozenEvaluation: true, cancellationToken: cancellationToken);
             }
 
             ValidateOriginal();

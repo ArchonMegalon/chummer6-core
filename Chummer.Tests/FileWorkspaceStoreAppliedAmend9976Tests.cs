@@ -988,6 +988,121 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
     }
 
     [TestMethod]
+    public void AppliedAmend9976_SaveCurrent_unsaved_metadata_rejects_changed_callback_observation_then_reopens_exact_checkpoint()
+    {
+        using var f = new SavedRunner(false);
+        var original = f.Export();
+        f.StageAmend();
+        using (var review = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), original.Binding, f.Resolver()))
+        {
+            Assert.IsNotNull(review.UpdatePreview, string.Join(",", review.Result.Blockers ?? []));
+            var applied = f.Service.Confirm(review, true);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, applied.Outcome,
+                string.Join(",", applied.Blockers ?? []));
+        }
+        Assert.AreEqual(80m, f.Quote());
+        var before = f.ReadCurrent();
+        Assert.AreEqual(before.ContentRevision, before.SavedRevision);
+        // All subsequent metadata, receipt and reopen reads must use the retained amendments.
+        Directory.Delete(f.Sources, true);
+        var files = new CharacterFileService();
+        var codecs = new Chummer.Rulesets.Hosting.RulesetWorkspaceCodecResolver(
+            [new Chummer.Rulesets.Sr5.Sr5WorkspaceCodec(f.Queries,
+                new XmlCharacterSectionQueries(new CharacterSectionService()), new XmlCharacterMetadataCommands(files))]);
+        var stamp = f.Owners.Capture();
+        const string alias = "Unsaved checkpoint <&>9976";
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var metadataLease));
+        using (metadataLease)
+        {
+            var edited = f.Store.UpdateMetadataCurrent(f.Owners, stamp, metadataLease!, f.Id,
+                before.ContentRevision, new UpdateWorkspaceMetadata(null, alias, null), codecs);
+            Assert.IsTrue(edited.Success, edited.Error);
+            Assert.AreEqual(before.ContentRevision + 1, edited.Value!.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, edited.Value.SavedRevision);
+        }
+        var pending = f.ReadCurrent();
+        Assert.AreEqual(before.ContentRevision + 1, pending.ContentRevision);
+        Assert.AreEqual(before.SavedRevision, pending.SavedRevision);
+        Assert.AreNotEqual(pending.ContentRevision, pending.SavedRevision);
+        Assert.AreEqual(alias, XElement.Parse(pending.Document.Content).Element("alias")!.Value);
+        Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState),
+            JsonSerializer.Serialize(pending.Document.AuxiliaryState));
+        var pendingClosure = f.Export();
+        var pendingEnvironment = WorkspacePrivateRuleSourceClosure.DecodeForRestore(
+            pendingClosure.ExportPrivateBytes(), pendingClosure.Binding, f.Queries, default);
+        Assert.IsNotNull(pendingEnvironment.CurrentEnvironment);
+        string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] pendingBytes = File.ReadAllBytes(path);
+        var pendingWriteTime = File.GetLastWriteTimeUtc(path);
+        int receiptCalls = 0;
+        WorkspaceSaveReceipt BuildReceipt(WorkspaceStoredDocument saved, Chummer.Contracts.Api.DataExportBundle bundle)
+        {
+            receiptCalls++;
+            Assert.AreEqual(stamp, f.Owners.Capture());
+            Assert.AreEqual(1, f.Owners.ActiveLeases);
+            Assert.AreEqual(pending.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(pending.SavedRevision, saved.SavedRevision);
+            Assert.AreEqual(JsonSerializer.Serialize(pending.Document), JsonSerializer.Serialize(saved.Document));
+            Assert.AreEqual(alias, bundle.Profile!.Alias);
+            return new(f.Id, saved.Document.Content.Length, saved.Document.PayloadEnvelope.RulesetId,
+                ContentRevision: saved.ContentRevision, SavedRevision: saved.ContentRevision);
+        }
+        // Both attempts retain the caller's original lease; this fixture refuses nested acquisition.
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var saveLease));
+        using (saveLease)
+        {
+            try
+            {
+                var refused = f.Store.SaveCurrent(f.Owners, stamp, saveLease!, f.Id, pending.ContentRevision,
+                    codecs, (saved, bundle) =>
+                    {
+                        var receipt = BuildReceipt(saved, bundle);
+                        File.SetLastWriteTimeUtc(path, pendingWriteTime.AddMinutes(1));
+                        Assert.AreNotEqual(pendingWriteTime, File.GetLastWriteTimeUtc(path));
+                        return receipt;
+                    });
+                Assert.IsFalse(refused.Success);
+                Assert.IsNull(refused.Value);
+                Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, refused.OperationOutcome);
+                Assert.AreEqual(1, receiptCalls);
+                // Refusal must leave the unsaved revision, document and retained binding byte-for-byte intact.
+                CollectionAssert.AreEqual(pendingBytes, File.ReadAllBytes(path));
+            }
+            finally { File.SetLastWriteTimeUtc(path, pendingWriteTime); }
+            var committed = f.Store.SaveCurrent(f.Owners, stamp, saveLease!, f.Id, pending.ContentRevision,
+                codecs, BuildReceipt);
+            Assert.IsTrue(committed.Success, committed.Error);
+            Assert.AreEqual(WorkspaceOperationOutcome.Success, committed.OperationOutcome);
+            Assert.AreEqual(pending.ContentRevision, committed.Value!.ContentRevision);
+            Assert.AreEqual(pending.ContentRevision, committed.Value.SavedRevision);
+            Assert.AreEqual(2, receiptCalls);
+            Assert.AreEqual(stamp, f.Owners.Capture());
+            Assert.AreEqual(1, f.Owners.ActiveLeases);
+        }
+        Assert.AreEqual(0, f.Owners.ActiveLeases);
+        var checkpoint = f.ReadCurrent();
+        Assert.AreEqual(pending.ContentRevision, checkpoint.ContentRevision);
+        Assert.AreEqual(pending.ContentRevision, checkpoint.SavedRevision);
+        Assert.AreEqual(JsonSerializer.Serialize(pending.Document), JsonSerializer.Serialize(checkpoint.Document));
+        var savedClosure = f.Export();
+        var savedEnvironment = WorkspacePrivateRuleSourceClosure.DecodeForRestore(
+            savedClosure.ExportPrivateBytes(), savedClosure.Binding, f.Queries, default);
+        Assert.IsNotNull(savedEnvironment.CurrentEnvironment);
+        Assert.AreEqual(JsonSerializer.Serialize(pendingEnvironment.CurrentEnvironment! with { SavedRevision = pending.ContentRevision }),
+            JsonSerializer.Serialize(savedEnvironment.CurrentEnvironment));
+        CollectionAssert.AreEquivalent(pendingEnvironment.Captures.Keys.ToArray(), savedEnvironment.Captures.Keys.ToArray());
+        f.Reopen();
+        var reopened = f.ReadCurrent();
+        Assert.AreEqual(checkpoint.ContentRevision, reopened.ContentRevision);
+        Assert.AreEqual(checkpoint.SavedRevision, reopened.SavedRevision);
+        Assert.AreEqual(JsonSerializer.Serialize(checkpoint.Document), JsonSerializer.Serialize(reopened.Document));
+        Assert.AreEqual(savedClosure.Binding, f.Export().Binding);
+        CollectionAssert.AreEqual(savedClosure.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+        Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, f.Store.Get(f.Id).Outcome);
+        Assert.AreEqual(80m, f.Quote());
+    }
+
+    [TestMethod]
     public void AppliedAmend9976_Alias10141_Literal_metadata_checkpoints_and_preserves_history_offline()
     {
         using var f = new SavedRunner(false, authenticatedHistory: true);
