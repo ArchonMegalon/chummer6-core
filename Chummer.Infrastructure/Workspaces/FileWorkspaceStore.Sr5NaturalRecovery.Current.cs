@@ -51,7 +51,8 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         // and final observation fences still run. Writes keep fresh admission.
         var read = completeReadObservation
             ? ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
-                deferFreeSpriteReadObservation: false, out ledger, out current, completeReadObservation: true)
+                deferFreeSpriteReadObservation: false, out ledger, out current, completeReadObservation: true,
+                lendCurrentRecoveryCapture: true)
             : ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out ledger, out current);
         if (read.Success && read.Value is { } saved && Tx.IsValidHistory(saved)) return saved;
         current?.Dispose(); current = null;
@@ -300,7 +301,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                         capture, execution.ExecutionProfile, execution.ExecutionProfileFingerprint, []) } };
         }
         using var admission = new NaturalRecoveryWriteAdmission(this, path, record, current, proposed, readmission,
-            reuseFrozenEvaluation);
+            reuseFrozenEvaluation, reuseFrozenPreparationEvaluation: operation.Command.Request.Action == Sr5RecoveryAction.Complete);
         // All readmission/capacity checks precede intent. The publication plan and
         // workspace record contain the same complete original roll receipt.
         validateSource(); admission.ValidateFinalFence(record);
@@ -331,22 +332,31 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         private readonly WorkspaceStoredDocument _after;
         private readonly CharacterCurrentRuleEnvironmentReadmissionResult? _readmission;
         private readonly bool _reuseFrozenEvaluation;
+        private readonly bool _reuseFrozenPreparationEvaluation;
         internal NaturalRecoveryWriteAdmission(FileWorkspaceStore store, string path, PersistedWorkspaceRecord record,
             GearCurrentEnvironment? current, WorkspaceStoredDocument after, CharacterCurrentRuleEnvironmentReadmissionResult? readmission,
-            bool reuseFrozenEvaluation)
+            bool reuseFrozenEvaluation, bool reuseFrozenPreparationEvaluation)
         {
             Store = store; Path = System.IO.Path.GetFullPath(path); Current = current; _after = after; _readmission = readmission;
             _reuseFrozenEvaluation = reuseFrozenEvaluation;
+            _reuseFrozenPreparationEvaluation = reuseFrozenEvaluation || reuseFrozenPreparationEvaluation;
             _recordDigest = CharacterCreationFinalizationDigest.Compute(record);
             _previous = _naturalRecoveryAdmission; _naturalRecoveryAdmission = this;
         }
+        // Complete has already fully admitted this exact pair. Only repeated
+        // preparation may reuse native immutable reports; uncertain/custom and
+        // sourcebook contexts still reevaluate. Its final fence remains fresh.
+        internal void ValidatePreparation(PersistedWorkspaceRecord record)
+            => ValidateFence(record, _reuseFrozenPreparationEvaluation);
         internal void ValidateFinalFence(PersistedWorkspaceRecord record)
+            => ValidateFence(record, _reuseFrozenEvaluation);
+        private void ValidateFence(PersistedWorkspaceRecord record, bool reuseFrozenEvaluation)
         {
             if (CharacterCreationFinalizationDigest.Compute(record) != _recordDigest) throw new IOException("recovery_exact_record_changed");
             if (Current is null) return;
-            Current.ValidateFinalFence(reuseFrozenEvaluation: _reuseFrozenEvaluation);
+            Current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation);
             if (_readmission?.AfterCapture is not { } capture || _readmission.AfterExecution is not { } execution
-                || !(_reuseFrozenEvaluation
+                || !(reuseFrozenEvaluation
                     ? execution.RevalidateFrozenTransaction(_after, capture, Store._retainedCharacterQueries!)
                     : execution.Revalidate(_after, capture, Store._retainedCharacterQueries!)))
                 throw new IOException("recovery_proposed_environment_changed");

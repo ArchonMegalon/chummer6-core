@@ -372,6 +372,18 @@ public sealed partial class FileWorkspaceStore
             catch (Exception error) when (IsRetainedRuleSourceFailure(error)) { return false; }
         }
 
+        // A nested read reopens each file and matches the complete reference and
+        // live bytes. Lend only our selected portable capture. The evaluator owns
+        // its comparison copy and retiring it cannot invalidate this recovery.
+        internal void LendCurrentCaptureTo(PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read)
+        {
+            EnsureActive();
+            if (_decodedRead8168 is null && _displayCaptureDigest is not null
+                && _displayCaptureReference is { } reference && reference.CaptureDigest == _displayCaptureDigest
+                && _displayCaptureBytes is { } bytes && _displayCapture is { SourcebookSelection: null } capture)
+                read.RememberDecodedCapture8168(_owner.NormalizedValue, _id, _queries, reference, bytes, capture);
+        }
+
         private CharacterCreationRuleSourceCapture ReadCapture(CharacterCreationRetainedRuleSourceReference reference)
         {
             EnsureActive();
@@ -1223,7 +1235,7 @@ public sealed partial class FileWorkspaceStore
                 }
                 if (NaturalRecoveryAdmissionFor(path) is { Current: not null } recovery)
         {
-            recovery.ValidateFinalFence(record);
+            recovery.ValidatePreparation(record);
             if (!CharacterCareerGearEquipmentTransaction.Same(record.RetainedRuleSources!.ActivatedClosureBinding,
                     retained.ActivatedClosureBinding)
                 || !CharacterCareerGearEquipmentTransaction.Same(record.RetainedRuleSources.RestoreReceipts,

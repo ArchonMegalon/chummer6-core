@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Xml.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Chummer.Application.Characters;
 using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
@@ -260,6 +261,57 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
     }
 
     [TestMethod]
+    public void Nested_recovery_read_rechecks_unchanged_length_and_timestamp_before_projection()
+    {
+        using var fixture = ReadyRecovery();
+        string path = Directory.EnumerateFiles(fixture.Directory, fixture.WorkspaceId.Value + ".json",
+            SearchOption.AllDirectories).Single();
+        string digest = JsonNode.Parse(File.ReadAllBytes(path))!["RetainedRuleSources"]!["CurrentEnvironment"]!["CaptureDigest"]!.GetValue<string>();
+        string archive = Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(path)!,
+            ".retained-rule-sources", fixture.WorkspaceId.Value), digest[7..] + ".bin", SearchOption.AllDirectories).Single();
+        var original = File.ReadAllBytes(archive);
+        var timestamp = File.GetLastWriteTimeUtc(archive);
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+        Assert.IsTrue(store.CanReuseRecoveryObservation);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            int opens = 0, projections = 0, thread = Environment.CurrentManagedThreadId;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId != thread || activity.OperationName != "record-rule-sources"
+                        || ++opens != 2) return;
+                    byte[] changed = original.ToArray();
+                    changed[^1] ^= 1;
+                    File.WriteAllBytes(archive, changed);
+                    File.SetLastWriteTimeUtc(archive, timestamp);
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            WorkspaceStoredDocument Read() => store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, _, _, _) => { ++projections; return saved; });
+            try
+            {
+                Assert.ThrowsExactly<IOException>(() => Read());
+                Assert.AreEqual(2, opens);
+                Assert.AreEqual(0, projections);
+            }
+            finally
+            {
+                File.WriteAllBytes(archive, original);
+                File.SetLastWriteTimeUtc(archive, timestamp);
+            }
+            Read();
+            Assert.AreEqual(1, projections);
+        }
+    }
+
+    [TestMethod]
     public void Retained_start_reuses_frozen_evaluations_and_recovers_the_saved_interval_without_replay()
     {
         using var fixture = ReadyRecovery();
@@ -336,6 +388,161 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             Assert.AreEqual(JsonSerializer.Serialize(started.Result.Operation), JsonSerializer.Serialize(recovered.Operation));
             CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
             Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Read(reopened)));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("none")]
+    [DataRow("owner")]
+    [DataRow("revision")]
+    [DataRow("rollback")]
+    [DataRow("document")]
+    [DataRow("slot")]
+    [DataRow("archive")]
+    public void Retained_complete_reuses_only_preparation_and_preserves_final_fences(string change)
+    {
+        using var fixture = ReadyRecovery();
+        string path = Directory.EnumerateFiles(fixture.Directory, fixture.WorkspaceId.Value + ".json",
+            SearchOption.AllDirectories).Single();
+        var probe = new RecoveryPublicationProbe(path);
+        int dice = 0;
+        var store = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(fixture.Directory,
+            fixture.Queries, probe, () => { ++dice; return 6; });
+        Assert.IsTrue(store.CanReuseRecoveryObservation);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            int evaluations = 0, thread = Environment.CurrentManagedThreadId;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId == thread && activity.OperationName == "admission-evaluate")
+                        ++evaluations;
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            WorkspaceStoredDocument Read(FileWorkspaceStore reader) =>
+                reader.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                    (saved, _, _, _) => saved);
+            Sr5RecoveryCommand Review(Sr5RecoveryRequest request) =>
+                store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                    (saved, resolver, runtime, binding, current) =>
+                        Tx.Review(owners.Current, saved, request, resolver, runtime, binding, current).Command
+                            with { ExplicitlyConfirmed = true });
+            (Sr5RecoveryResult Result, int Evaluations, int AtFlush) Execute(Sr5RecoveryCommand command, Action? afterFlush = null)
+            {
+                evaluations = 0;
+                int atFlush = -1;
+                probe.AfterFlush = () => { atFlush = evaluations; afterFlush?.Invoke(); };
+                var result = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+                Assert.IsTrue(atFlush > 0, "The real retained write must reach its flushed temporary record.");
+                return (result, evaluations, atFlush);
+            }
+
+            var startsAt = new DateTimeOffset(2081, 3, 20, 0, 0, 0, TimeSpan.Zero);
+            var request = new Sr5RecoveryRequest(fixture.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
+                Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Stun, startsAt, startsAt);
+            var reserved = Execute(Review(request));
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, reserved.Result.Outcome);
+            var started = Execute(Review(request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start }));
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, started.Result.Outcome);
+            var roll = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Roll,
+                GameTimeUtc = started.Result.Operation!.Activity.Started!.EligibleCompletionUtc };
+            var rolled = Execute(Review(roll));
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, rolled.Result.Outcome);
+            Assert.IsTrue(rolled.Result.Operation!.Activity.Completion!.CanComplete);
+            int draws = dice;
+            Assert.IsTrue(draws >= 2);
+            var before = Read(store);
+            var command = Review(roll with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Complete });
+            byte[] expectedRunner = File.ReadAllBytes(path);
+            string? changedPath = null;
+            byte[]? changedBytes = null;
+            var completed = Execute(command, () =>
+            {
+                if (change == "owner") owners.Generation++;
+                if (change is "revision" or "rollback" or "document")
+                {
+                    var record = JsonNode.Parse(expectedRunner)!.AsObject();
+                    if (change == "document")
+                    {
+                        var xml = XElement.Parse(before.Document.Content);
+                        xml.SetElementValue("stuncmfilled", "1");
+                        string changed = xml.ToString(SaveOptions.DisableFormatting);
+                        Assert.AreNotEqual(before.Document.Content, changed);
+                        record["Envelope"]!["Payload"] = changed;
+                    }
+                    else
+                    {
+                        record["ContentRevision"] = before.ContentRevision + (change == "rollback" ? -1 : 1);
+                        record["SavedRevision"] = before.SavedRevision + (change == "rollback" ? -1 : 1);
+                    }
+                    File.WriteAllText(path, record.ToJsonString());
+                    expectedRunner = File.ReadAllBytes(path);
+                }
+                if (change == "slot")
+                {
+                    changedPath = path + ".slot";
+                    File.WriteAllText(changedPath, Guid.NewGuid().ToString("N"));
+                }
+                if (change == "archive")
+                {
+                    string capture = JsonNode.Parse(expectedRunner)!["RetainedRuleSources"]!["CurrentEnvironment"]!["CaptureDigest"]!.GetValue<string>();
+                    changedPath = Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(path)!,
+                        ".retained-rule-sources", fixture.WorkspaceId.Value), capture[7..] + ".bin", SearchOption.AllDirectories).Single();
+                    File.AppendAllText(changedPath, "changed retained source bytes");
+                }
+                if (changedPath is not null) changedBytes = File.ReadAllBytes(changedPath);
+            });
+            Assert.AreEqual(rolled.AtFlush - 2, completed.AtFlush,
+                "Only Complete's repeated preparation pair may omit full evaluation; Roll remains unchanged.");
+            Assert.AreEqual(draws, dice, "Complete must consume the retained roll without drawing again.");
+            if (change != "none")
+            {
+                Assert.AreEqual(Sr5RecoveryOutcome.Unknown, completed.Result.Outcome);
+                Assert.IsNull(completed.Result.Operation);
+                CollectionAssert.AreEqual(expectedRunner, File.ReadAllBytes(path), "A changed final fence must prevent replacement.");
+                if (changedPath is not null) CollectionAssert.AreEqual(changedBytes!, File.ReadAllBytes(changedPath));
+                return;
+            }
+
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, completed.Result.Outcome);
+            Assert.AreEqual(rolled.Evaluations - 2, completed.Evaluations);
+            Assert.AreEqual(3, completed.Evaluations - completed.AtFlush,
+                "Generic final admission and both before/after evaluations must remain fresh after the callback.");
+            Assert.AreEqual(Sr5RecoveryPhase.Completed, completed.Result.Operation!.Activity.Phase);
+            var saved = Read(store);
+            Assert.AreEqual(before.ContentRevision + 1, saved.ContentRevision);
+            Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+            Assert.AreEqual("0", XElement.Parse(saved.Document.Content).Element("stuncmfilled")!.Value);
+            var operations = saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations;
+            Assert.AreEqual(4, operations.Count);
+            Assert.AreEqual(rolled.Result.Operation.Digest, operations[2].Digest);
+            Assert.AreEqual(completed.Result.Operation.Digest, operations[3].Digest);
+            byte[] committed = File.ReadAllBytes(path);
+            var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var recovered = reopened.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+            Assert.AreEqual(Sr5RecoveryOutcome.Recovered, recovered.Outcome);
+            Assert.AreEqual(JsonSerializer.Serialize(completed.Result.Operation), JsonSerializer.Serialize(recovered.Operation));
+            Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Read(reopened)));
+            CollectionAssert.AreEqual(committed, File.ReadAllBytes(path));
+            Assert.AreEqual(draws, dice);
+        }
+    }
+
+    private sealed class RecoveryPublicationProbe(string path) : IFileWorkspaceStoreFaultInjector
+    {
+        internal Action? AfterFlush;
+        public void OnStage(FileWorkspaceStoreFaultStage stage, string targetPath, string tempPath)
+        {
+            if (stage != FileWorkspaceStoreFaultStage.AfterTempFileFlushed || targetPath != path) return;
+            var callback = AfterFlush;
+            AfterFlush = null;
+            callback?.Invoke();
         }
     }
 
