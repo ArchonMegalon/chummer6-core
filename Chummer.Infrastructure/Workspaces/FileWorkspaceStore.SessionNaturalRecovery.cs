@@ -189,7 +189,10 @@ public sealed partial class FileWorkspaceStore
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, request.WorkspaceId) ?? throw new IOException("recovery_workspace_unavailable");
         using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
-        var saved = ReadRecoveryUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment);
+        // The review can share one immutable rule evaluation with the private
+        // read of this exact document. A later commit reads its own record.
+        var saved = ReadRecoveryUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment,
+            completeReadObservation: true);
         using var current = environment;
         var binding = RecoverySessionBinding(path, saved, current, stamp, project);
         var review = Tx.Review(stamp.Owner, saved, request, RecoverySources(current, sources), RecoveryRuntime(current),
@@ -241,7 +244,11 @@ public sealed partial class FileWorkspaceStore
         var lookup = LookupRecoveryOriginal5472(path, id, stamp.Owner.NormalizedValue, intent.Command.Request.OperationId, Tx.Digest(intent.Command));
         if (lookup.Operation?.Digest != original.Digest) throw new IOException("recovery_original_changed");
         var plan = RequireRecoveryContinuationOriginal5472(path, intent, original);
-        var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out _, out var environment);
+        // Reopen the published record independently of the write. Share the
+        // evaluation only inside this read, then verify the receipt and live
+        // observation against the original plan before acknowledging it.
+        var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out _, out var environment,
+            completeReadObservation: true);
         using var current = environment;
         if (saved.Document.AuxiliaryState.Sr5NaturalRecovery?.Operations.LastOrDefault()?.Digest != original.Digest
             || saved.ContentRevision != original.RecordedRevision || Tx.Hash(saved.Document.Content) != original.PayloadDigest

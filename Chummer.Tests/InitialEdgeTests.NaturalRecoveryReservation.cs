@@ -43,6 +43,90 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
+    public void Live_reservation_review_and_reopened_canonical_read_preserve_the_original_receipt()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        var owner = OwnerScope.LocalSingleUser;
+        SessionNaturalRecoveryReceipt receipt;
+        OwnerContextStamp originalStamp;
+        string origin;
+        using (var live = fixture.Open())
+        {
+            originalStamp = live.Lease.Stamp;
+            var request = fixture.Request();
+            var displayed = live.Review(request);
+            var existing = fixture.Journal().Inspect(owner, fixture.Id, reader => reader!.ReadOrigin());
+            Assert.IsNotNull(existing);
+            origin = Digest(existing);
+            string beforeReview = fixture.PersistedBytes();
+            var reviewed = live.Play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical,
+                displayed.Canonical.SavedRevision);
+            Assert.IsNull(reviewed.Failure, reviewed.Failure?.Code);
+            Assert.AreEqual(displayed.Digest, reviewed.Payload!.Digest);
+            Assert.AreEqual(beforeReview, fixture.PersistedBytes(), "Review must leave the saved week and live origin unchanged.");
+            var committed = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, reviewed.Payload!, true, live.Canonical);
+            Assert.IsNull(committed.Failure, committed.Failure?.Code);
+            Assert.IsNotNull(committed.Payload);
+            receipt = committed.Payload!;
+            Assert.AreEqual(request.OperationId, receipt.Operation.Command.Request.OperationId);
+            Assert.AreEqual(Sr5RecoveryPhase.Reserved, receipt.Operation.Activity.Phase);
+            Assert.AreEqual(reviewed.Payload!.Condition.Current, receipt.Condition);
+        }
+        string persisted = fixture.PersistedBytes();
+        using (var cold = fixture.Open())
+        {
+            Assert.AreNotEqual(originalStamp, cold.Lease.Stamp, "Readback must use a fresh owner lease.");
+            var recovered = cold.Play.RecoverNaturalRecovery(owner, fixture.Id,
+                receipt.Operation.Command.Request.OperationId, cold.Canonical);
+            Assert.IsNull(recovered.Failure, recovered.Failure?.Code);
+            Assert.AreEqual(Digest(receipt), Digest(recovered.Payload));
+            // An acknowledged Reserve returns its journal receipt during recovery.
+            // Exercise the current canonical read separately, under the journal lease.
+            var exact = fixture.Journal().Inspect(owner, fixture.Id, reader => cold.Canonical.ReadCommitted(owner,
+                fixture.Id, reader!.ReadNaturalRecoveries().Single().Intent, receipt.Operation));
+            Assert.AreEqual(Digest(receipt), Digest(exact));
+            Assert.AreEqual(origin, Digest(fixture.Journal().Inspect(owner, fixture.Id, reader => reader!.ReadOrigin())));
+        }
+        var stored = fixture.Stored().Single();
+        Assert.AreEqual(Digest(receipt), Digest(stored.Receipt));
+        Assert.IsNull(stored.Unresolved);
+        Assert.IsNull(stored.NoEffect);
+        Assert.AreEqual(persisted, fixture.PersistedBytes(), "Receipt readback must preserve every persisted byte.");
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
+    public void Canonical_receipt_read_rejects_a_changed_slot_after_a_successful_read_on_the_same_lease()
+    {
+        using var fixture = new ReservationResolutionFixture();
+        using var live = fixture.Open();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request();
+        var displayed = live.Review(request);
+        var reviewed = live.Play.ReviewExistingNaturalRecovery(owner, fixture.Id, request, live.Canonical,
+            displayed.Canonical.SavedRevision);
+        Assert.IsNull(reviewed.Failure, reviewed.Failure?.Code);
+        var committed = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, reviewed.Payload!, true, live.Canonical);
+        Assert.IsNull(committed.Failure, committed.Failure?.Code);
+        Assert.IsNotNull(committed.Payload);
+        var receipt = committed.Payload!;
+        var exact = fixture.Journal().Inspect(owner, fixture.Id, reader => live.Canonical.ReadCommitted(owner,
+            fixture.Id, reader!.ReadNaturalRecoveries().Single().Intent, receipt.Operation));
+        Assert.AreEqual(Digest(receipt), Digest(exact));
+        fixture.ConflictCanonical("slot");
+        string changed = fixture.PersistedBytes();
+        Assert.ThrowsExactly<IOException>(() => fixture.Journal().Inspect(owner, fixture.Id,
+            reader => live.Canonical.ReadCommitted(owner, fixture.Id,
+                reader!.ReadNaturalRecoveries().Single().Intent, receipt.Operation)));
+        var historical = live.Play.InspectNaturalRecovery(owner, fixture.Id, request.OperationId);
+        Assert.IsNull(historical.Failure, historical.Failure?.Code);
+        Assert.AreEqual(Digest(receipt), Digest(historical.Payload));
+        Assert.AreEqual(1, fixture.Stored().Count);
+        Assert.AreEqual(changed, fixture.PersistedBytes(), "Rejecting changed custody must preserve the evidence and receipt.");
+        Assert.AreEqual(0, fixture.Dice);
+    }
+
+    [TestMethod]
     public void Recovery_cannot_start_without_a_reservation_and_does_not_record_an_intent()
     {
         using var fixture = new ReservationResolutionFixture();
@@ -549,6 +633,8 @@ public sealed partial class InitialEdgeTests
             File.WriteAllText(RunnerPath, record.ToJsonString());
         }
         internal string JournalBytes() => string.Join("|", Directory.EnumerateFiles(Path.GetDirectoryName(IntentPath)!)
+            .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
+        internal string PersistedBytes() => string.Join("|", Directory.EnumerateFiles(Context.Directory, "*", SearchOption.AllDirectories)
             .Order(StringComparer.Ordinal).Select(p => p + ":" + Convert.ToBase64String(File.ReadAllBytes(p))));
         // Preserve the typed receipt encoding when resealing a modified archive.
         // A JsonNode round trip can re-escape values inside unrelated receipts.
