@@ -76,11 +76,11 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
         using var fixture = new Fixture();
         var historical = fixture.Publish();
         File.AppendAllText(fixture.SettingsPath, "\n");
-        Assert.IsTrue(fixture.Resolver.TryCaptureRuleSources(Fixture.Character, out var changed));
+        // Current environment admission requires the compatibility profile and required package digest.
+        Assert.IsTrue(fixture.Resolver.TryCaptureChummer5aRuleSources(Fixture.Character, out var changed, out _));
         Assert.AreNotEqual(historical.CaptureDigest, changed!.IntegrityDigest);
         var queries = Queries();
-        var current = fixture.Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [historical],
-            scope => scope.PrepareAndPublish(new(changed, queries)).Reference);
+        var current = fixture.RetainCurrentForObservation(queries, historical, changed);
         FileWorkspaceStore.RetainedRuleSourceWorkspace Open(
             PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? read = null) => new(fixture.Store, Owner,
             WorkspaceId, historical.IncarnationId, queries, [historical, current],
@@ -132,11 +132,11 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
         using var fixture = new Fixture();
         var historical = fixture.Publish();
         File.AppendAllText(fixture.SettingsPath, "\n");
-        Assert.IsTrue(fixture.Resolver.TryCaptureRuleSources(Fixture.Character, out var changed));
+        // Current environment admission requires the compatibility profile and required package digest.
+        Assert.IsTrue(fixture.Resolver.TryCaptureChummer5aRuleSources(Fixture.Character, out var changed, out _));
         Assert.AreNotEqual(historical.CaptureDigest, changed!.IntegrityDigest);
         var queries = Queries();
-        var current = fixture.Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [historical],
-            scope => scope.PrepareAndPublish(new(changed, queries)).Reference);
+        var current = fixture.RetainCurrentForObservation(queries, historical, changed);
         FileWorkspaceStore.RetainedRuleSourceWorkspace Open(
             PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? read = null) => new(fixture.Store, Owner,
             WorkspaceId, historical.IncarnationId, queries, [historical, current],
@@ -556,6 +556,19 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
 
         internal void Recover(CharacterCreationRetainedRuleSourceReference reference)
             => AssertRecovered(Store, reference, PolicyDigest);
+
+        internal CharacterCreationRetainedRuleSourceReference RetainCurrentForObservation(
+            ICharacterFileQueries queries, CharacterCreationRetainedRuleSourceReference historical,
+            CharacterCreationRuleSourceCapture current)
+            => Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [historical], _ =>
+            {
+                // Use the display-only retention path used by private closure restore.
+                // Imported custom settings must never confer creation execution authority.
+                using var restored = new FileWorkspaceStore.RetainedRuleSourceWorkspace(Store, Owner, WorkspaceId,
+                    historical.IncarnationId, queries, [historical], observationOnly: true);
+                restored.RetainAdmittedCapture(new(current, queries), current.IntegrityDigest);
+                return restored.SnapshotReferences().Single(x => x.CaptureDigest == current.IntegrityDigest);
+            });
 
         internal PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation CreateCurrentRead(
             ICharacterFileQueries queries, CharacterCreationRuleSourceCapture current)
