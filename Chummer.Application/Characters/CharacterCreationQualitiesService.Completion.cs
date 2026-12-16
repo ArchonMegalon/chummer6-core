@@ -19,6 +19,16 @@ public sealed partial class CharacterCreationQualitiesService
             qualities.Binding, qualities.Authority, baseline.Selections.QualityOptionIds));
         var reviewed = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(
             workspace, inputs, baseline.Selections, CharacterCreationCompositeEditStage.None);
+        // The ordinary draft, if present, is historical. Bind the effective
+        // choices to the same full review that validated this saved build.
+        if (reviewed is { Outcome: CharacterCreationFoundationOutcomes.Success, Blockers.Count: 0, Value: { } accepted }
+            && CharacterCreationQualitiesRules.IsCanonicalDigest(accepted.ReviewDigest))
+        {
+            preview = preview with { CompositeReviewDigest = accepted.ReviewDigest };
+            preview = preview with { PreviewDigest = CharacterCreationQualitiesRules.ComputePreviewDigest(preview) };
+        }
+        else if (reviewed.Blockers.Count == 0)
+            return new(CharacterCreationFoundationOutcomes.Blocked, null, [CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
         var blockers = Normalize(preview.Blockers.Concat(reviewed.Blockers));
         if (_store is not IWorkspaceAuxiliaryStateAtomicCommitCapability { SupportsWorkspaceAuxiliaryStateAtomicCommit: true }
             || _store is not ICharacterCreationCompositeStageAtomicCommitCapability { SupportsCompositeStageAtomicCommit: true })
