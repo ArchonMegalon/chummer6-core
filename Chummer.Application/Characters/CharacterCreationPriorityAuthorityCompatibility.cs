@@ -3,13 +3,9 @@ using Chummer.Contracts.Characters;
 namespace Chummer.Application.Characters;
 
 /// <summary>
-/// Recognizes the exact former Human-only catalog and the immediate 80584eff
-/// baseline (Elf/Ork enabled, Dwarf disabled) from independently resolved
-/// current sources. This is not a source-drift exemption or a workspace
-/// rewrite. Only admission of the newly admitted standard Dwarf racial
-/// qualities (and the BaseBonuses field, which both earlier eras predate) is
-/// removed for the comparison; source/profile hashes, ranks, costs, talents
-/// and every other field remain.
+/// Rebuilds the exact earlier Priority catalogs from current source projections.
+/// Each comparison requires a valid current digest and the complete original
+/// catalog digest. Pending selections must have been enabled in that catalog.
 /// </summary>
 public static class CharacterCreationPriorityAuthorityCompatibility
 {
@@ -65,6 +61,51 @@ public static class CharacterCreationPriorityAuthorityCompatibility
                 && option.RacialQualitySources is { Count: > 0 });
     }
 
+    // Earlier Priority catalogs kept Troll and every variant disabled. A child
+    // without complete movement had no resolved IDs: the old reader did not
+    // inherit the parent's rates. The current reader records the exact inherited
+    // fields in the source anchors. Retain all XML digests, prices and ranges.
+    private static CharacterCreationPriorityHeritageOptionProjection BeforeVariants(
+        CharacterCreationPriorityHeritageOptionProjection option)
+    {
+        if (option.Kind == CharacterCreationPriorityChildKinds.Metatype)
+            return option is { MetatypeName: "Troll", IsEnabled: true, MetavariantSourceId: null }
+                ? Disabled(option) : option;
+
+        if (option.Kind != CharacterCreationPriorityChildKinds.Metavariant
+            || option.MetavariantSourceId is not { } variant
+            || option.SourceAnchorIds is not { Count: >= 3 } anchors)
+            return option;
+
+        string parent = $"metatypes.xml#metatype:{option.MetatypeSourceId}";
+        if (anchors[1] != parent || anchors[2] != $"{parent}/metavariant:{variant}"
+            || anchors.Skip(3).Any(field => field != $"{parent}/movement" && field != $"{parent}/walk"
+                && field != $"{parent}/run" && field != $"{parent}/sprint"))
+            return option;
+
+        var row = Disabled(option);
+        return anchors.Count == 3
+            ? row with { SourceAnchorIds = [anchors[0], $"{parent}:metavariant:{variant}"] }
+            : row with
+            {
+                MetatypeSourceId = string.Empty,
+                MetavariantSourceId = null,
+                Movement = CharacterCreationMetatypeMovementProjection.Unavailable,
+                SourceAnchorIds = [anchors[0], $"metatypes.xml#unresolved:{option.MetatypeName}"]
+            };
+    }
+
+    private static CharacterCreationPriorityHeritageOptionProjection Disabled(
+        CharacterCreationPriorityHeritageOptionProjection option)
+        => option with
+        {
+            IsEnabled = false,
+            RacialQualitySources = null,
+            RacialGrantMetatype = null,
+            BaseBonuses = null,
+            Blockers = [CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported]
+        };
+
     /// <summary>
     /// Shared comparison core: verifies the current authority is
     /// authoritative and self-consistent, applies the supplied downgrade
@@ -78,6 +119,7 @@ public static class CharacterCreationPriorityAuthorityCompatibility
     {
         if (string.IsNullOrWhiteSpace(digest)
             || current is null
+            || digest == current.AuthorityDigest
             || !current.IsAuthoritative
             || current.Blockers.Count != 0
             || !CharacterCreationPrerequisiteAuthorityDigest.IsCanonical(digest)
@@ -92,18 +134,8 @@ public static class CharacterCreationPriorityAuthorityCompatibility
         {
             Options = current.Options.Select(row => row with
             {
-                HeritageOptions = row.HeritageOptions.Select(option =>
-                    downgrade(option)
-                        ? option with
-                        {
-                            IsEnabled = false,
-                            RacialQualitySources = null,
-                            BaseBonuses = null,
-                            Blockers = [
-                                CharacterCreationPrerequisiteBlockers
-                                    .HeritageSelectionUnsupported]
-                        }
-                        : option).ToArray()
+                HeritageOptions = row.HeritageOptions.Select(BeforeVariants)
+                    .Select(option => downgrade(option) ? Disabled(option) : option).ToArray()
             }).ToArray()
         };
         if (!CharacterCreationPrerequisiteAuthorityDigest.EqualsFixedTime(
@@ -198,6 +230,12 @@ public static class CharacterCreationPriorityAuthorityCompatibility
         // the Human-only era, and matching Human/Elf/Ork drafts (Priority
         // and SumToTen) are preserved with their original persisted
         // identities.
+        if (TryReconstruct(draft.AuthorityDigest, authority, static _ => false, out var previous)
+            && SelectionAdmitted(previous, draft.HeritageSelection.SelectionId))
+        {
+            reconstructed = previous! with { AuthorityDigest = draft.AuthorityDigest };
+            return true;
+        }
         if (TryReconstructLegacyHumanCatalog(draft.AuthorityDigest, authority, out var human)
             && SelectionAdmitted(human, draft.HeritageSelection.SelectionId))
         {
@@ -241,8 +279,9 @@ public static class CharacterCreationPriorityAuthorityCompatibility
         CharacterCreationBootstrapBinding existing,
         CharacterCreationPrerequisiteAuthority prerequisiteAuthority)
     {
-        return MatchesLegacyHumanCatalog(
-            existing.PrerequisiteAuthorityDigest, prerequisiteAuthority)
+        return MatchesHistorical(existing.PrerequisiteAuthorityDigest, prerequisiteAuthority, static _ => false)
+            || MatchesLegacyHumanCatalog(
+                existing.PrerequisiteAuthorityDigest, prerequisiteAuthority)
             || MatchesLegacyElfOrkEnabledBaseline(
                 existing.PrerequisiteAuthorityDigest, prerequisiteAuthority);
     }

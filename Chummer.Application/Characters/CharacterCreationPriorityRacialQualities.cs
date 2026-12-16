@@ -11,12 +11,62 @@ namespace Chummer.Application.Characters;
 /// </summary>
 public static class CharacterCreationPriorityRacialQualities
 {
+    // Retain the source declaration for automatic grants which need the
+    // metatype-specific checks shared with Life Modules. An unsupported
+    // grant still fails projection even when its parent is recognized.
+    public static CharacterCreationMetatypeOptionProjection? VariantGrantContext(
+        CharacterCreationMetatypeOptionProjection option)
+        => option.ParentMetatypeLabel == "Dwarf"
+            || option is { ParentMetatypeLabel: "Troll", Label: "Cyclops" } ? option : null;
+
     // Read-only projection shared by current observation and Priority admission.
     // Resistance improvements are returned to the caller; only TryApply writes
     // them into the saved character.
     public static bool TryProjectCurrent(IReadOnlyList<CharacterCreationTalentQualitySource>? sources,
-        string seed, out XElement[] qualities, out XElement[] improvements)
-        => TryProjectCurrent(sources, seed, false, out qualities, out improvements);
+        string seed, out XElement[] qualities, out XElement[] improvements,
+        CharacterCreationMetatypeOptionProjection? variant = null)
+    {
+        if (variant is null) return TryProjectCurrent(sources, seed, false, out qualities, out improvements);
+        qualities = []; improvements = [];
+        if (VariantGrantContext(variant) is null || sources is null
+            || sources.Any(source => !CharacterCreationTalentQualitySourceRules.IsValidSource(source))
+            || variant.SourceAnchorIds is not { Count: > 0 }
+            || variant.GrantedQualities is not { Count: > 0 and <= 32 }
+            || variant.GrantedQualities.Any(grant => grant is null || grant.SourceAnchorIds is null)
+            || !CharacterCreationLifeModuleRacialGrants8590.TryProject(variant, sources, seed,
+                out var saved, out var effects)
+            // Include the exact Cyclopean Eye pair verified by
+            // TryValidateRacialDiceOutputs8582. Never drop unhandled effects.
+            || effects.Any(effect => effect.Element("addtorating")?.Value != "0"
+                || !(effect.Element("improvementttype")?.Value == "SkillCategory"
+                    && variant is { ParentMetatypeLabel: "Troll", Label: "Cyclops" })
+                && effect.Element("improvementttype")?.Value is not ("Skill"
+                    or "PathogenContactResist" or "PathogenIngestionResist" or "PathogenInhalationResist"
+                    or "PathogenInjectionResist" or "ToxinContactResist" or "ToxinIngestionResist"
+                    or "ToxinInhalationResist" or "ToxinInjectionResist"))) return false;
+        // Keep Priority's existing deterministic owners; only the grant grammar
+        // is shared with Life Modules. Original quality XML/digests stay intact.
+        for (int index = 0; index < sources.Count; index++)
+        {
+            string oldOwner = saved[index].Element("guid")!.Value;
+            string owner = CharacterCreationFinalizationProjector.StableGuid(
+                $"priority-racial:{seed}:{sources[index].SourceId}:{sources[index].SourceNodeDigest}").ToString("D");
+            saved[index].Element("guid")!.Value = owner;
+            foreach (var effect in effects.Where(effect => effect.Element("sourcename")?.Value == oldOwner))
+                effect.Element("sourcename")!.Value = owner;
+        }
+        qualities = saved; improvements = effects;
+        return true;
+    }
+
+    // This context is supplied only by the source projector, persisted in the
+    // draft, and compared to current authority by prerequisite integrity.
+    public static bool MatchesVariantGrantContext(CharacterCreationMetatypeOptionProjection? variant,
+        string parentId, string? variantId, string parentName, string? variantName)
+        => variant is null || variant is { IsEnabled: true, Blockers.Count: 0, Category: "Metavariant" }
+            && VariantGrantContext(variant) is not null && variant.ParentMetatypeLabel == parentName
+            && variant.OptionId == variantId && variant.Label == variantName
+            && variant.MetatypeIdentity == new CharacterCreationMetatypeSelectionIdentity(parentId, variantId);
 
     // Native Karma/Life Modules already price and materialize this literal cost
     // closure. Keep it separate from Priority's resistance-only observation.
@@ -126,15 +176,18 @@ public static class CharacterCreationPriorityRacialQualities
     }
 
     public static bool TryProject(IReadOnlyList<CharacterCreationTalentQualitySource>? sources,
-        string seed, out XElement[] qualities)
-        => TryProjectCurrent(sources, seed, out qualities, out _);
+        string seed, out XElement[] qualities, CharacterCreationMetatypeOptionProjection? variant = null)
+        => TryProjectCurrent(sources, seed, out qualities, out _, variant);
 
     internal static bool TryApply(XElement root, CharacterCreationPriorityHeritageSelection heritage,
         string seed, ICollection<CharacterCreationFinalizationDelta> deltas, ref int order)
     {
+        if (!MatchesVariantGrantContext(heritage.RacialGrantMetatype, heritage.MetatypeSourceId,
+            heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)) return false;
         if (heritage.RacialQualitySources is null)
             return heritage.MetatypeName == "Human" && heritage.MetavariantSourceId is null;
-        if (!TryProjectCurrent(heritage.RacialQualitySources, seed, out var qualities, out var improvements)) return false;
+        if (!TryProjectCurrent(heritage.RacialQualitySources, seed, out var qualities, out var improvements,
+            heritage.RacialGrantMetatype)) return false;
         var container = root.Element("qualities");
         if (container is null || qualities.Any(quality => container.Elements("quality").Any(existing =>
                 existing.Element("sourceid")?.Value == quality.Element("sourceid")?.Value))) return false;
@@ -143,8 +196,7 @@ public static class CharacterCreationPriorityRacialQualities
             var improvementContainers = root.Elements("improvements").ToArray();
             if (improvements.Length != 0 && improvementContainers.Length > 1) return false;
             foreach (var source in heritage.RacialQualitySources)
-                CharacterCreationAwakenedLegacyProjector.CheckRestrictions(XElement.Parse(source.CanonicalSourceXml),
-                    root, qualities, new HashSet<string>(StringComparer.Ordinal));
+                CheckRestrictions(heritage, source, root, qualities, new HashSet<string>(StringComparer.Ordinal));
             container.Add(qualities);
             if (improvements.Length != 0)
             {
@@ -159,5 +211,18 @@ public static class CharacterCreationPriorityRacialQualities
         }
         catch (Exception error) when (error is XmlException or ArgumentException or InvalidDataException
             or InvalidOperationException or OverflowException or FormatException) { return false; }
+    }
+
+    internal static void CheckRestrictions(CharacterCreationPriorityHeritageSelection heritage,
+        CharacterCreationTalentQualitySource source, XElement root, IReadOnlyList<XElement> granted,
+        IReadOnlySet<string> flags)
+    {
+        if (!MatchesVariantGrantContext(heritage.RacialGrantMetatype, heritage.MetatypeSourceId,
+            heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName))
+            throw new InvalidDataException("Unbound Priority racial grant.");
+        if (heritage.RacialGrantMetatype is { } variant)
+            CharacterCreationLifeModuleRacialGrants8590.CheckRestrictions(variant, source, root, granted, flags);
+        else CharacterCreationAwakenedLegacyProjector.CheckRestrictions(
+            XElement.Parse(source.CanonicalSourceXml), root, granted, flags);
     }
 }

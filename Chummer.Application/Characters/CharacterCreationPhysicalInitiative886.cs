@@ -10,7 +10,9 @@ internal static class CharacterCreationPhysicalInitiative886
 
     internal static bool Matches(CharacterCreationPhysicalInitiativeAuthority? authority, CharacterCreationPrerequisiteDraft draft)
         => authority is { RulesetId: "sr5", Semantics: CharacterCreationPhysicalInitiativeAuthority.SemanticsV1, Metatype: not null }
-            && draft.HeritageSelection is { MetavariantSourceId: null } heritage
+            && draft.HeritageSelection is { } heritage
+            && CharacterCreationHeritageGraph832.HasValidIdentity(heritage.Kind, heritage.MetatypeSourceId,
+                heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)
             && CharacterCreationFinalizationDigest.IsCanonical(authority.ProfileInputsDigest)
             && CharacterCreationFinalizationDigest.IsCanonical(authority.MetatypesInputsDigest)
             && CharacterCreationFinalizationDigest.IsCanonical(authority.MetatypeSourceNodeDigest)
@@ -40,7 +42,8 @@ internal static class CharacterCreationPhysicalInitiative886
         CharacterCreationPhysicalInitiativeAuthority authority,
         CharacterCreationLoadoutCompletionProjection? loadout = null, string? loadoutInstanceSeed = null,
         IReadOnlyList<XElement>? nonPhysicalEffects1249 = null,
-        CharacterCreationOriginalInventory3475? originalLoadout3478 = null)
+        CharacterCreationOriginalInventory3475? originalLoadout3478 = null,
+        CharacterCreationPrerequisiteDraft? racialDraft718 = null)
     {
         if (root.Name != "character" || authority.RulesetId != "sr5" || authority.Semantics != CharacterCreationPhysicalInitiativeAuthority.SemanticsV1
             || !bool.TryParse(Scalar(root, "created"), out bool created)
@@ -48,6 +51,8 @@ internal static class CharacterCreationPhysicalInitiative886
         var improvements = One(root, "improvements") ?? throw Invalid();
         if (improvements.HasAttributes || improvements.Elements().Any(n => n.Name != "improvement")) throw Invalid();
         if (!CharacterCreationAwakenedLegacyProjector.TryReadPhysicalTalent1279(root, out var talentRows1279)) throw Invalid();
+        if (racialDraft718 is not null && !Matches(authority, racialDraft718)) throw Invalid();
+        XElement[] racialEffects718 = racialDraft718 is null ? [] : MatchRacialEffects718(root, racialDraft718);
         var matrixEffects = CharacterCreationMatrixInitiative.ConsumedEffects(root, created);
         foreach (var row in improvements.Elements())
         {
@@ -61,6 +66,7 @@ internal static class CharacterCreationPhysicalInitiative886
                 && !CharacterCreationSkillKarmaModifierRules.IsSupportedType(type)
                 && !matrixEffects.Contains(row)
                 && !talentRows1279.Contains(row)
+                && !racialEffects718.Any(executed => XNode.DeepEquals(executed, row))
                 && nonPhysicalEffects1249?.Any(executed => XNode.DeepEquals(executed, row)) != true) throw Invalid();
         }
         foreach (string name in new[] { "cyberwares", "biowares", "drugs" })
@@ -83,6 +89,71 @@ internal static class CharacterCreationPhysicalInitiative886
             authority.BaseDice, reaction, intuition, wound, initiative, dice, additive, created,
             CharacterCreationFinalizationDigest.Compute(authority),
             CharacterCreationFinalizationDigest.Compute(improvements.ToString(SaveOptions.DisableFormatting)));
+    }
+
+    // Re-execute only the selected racial compilers. Reach, natural armor and
+    // the supported racial quality effects do not change physical initiative;
+    // their type names alone are never evidence that a saved row is harmless.
+    internal static XElement[] MatchRacialEffects718(XElement root, CharacterCreationPrerequisiteDraft draft)
+    {
+        if (draft.BuildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen)
+            || draft.HeritageSelection is not { } heritage
+            || !CharacterCreationFinalizationDigest.IsCanonical(draft.DraftDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(heritage.PriorityChildNodeDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(heritage.MetatypeSourceNodeDigest)
+            || !CharacterCreationHeritageGraph832.HasValidIdentity(heritage.Kind, heritage.MetatypeSourceId,
+                heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)
+            || !CharacterCreationPriorityRacialQualities.MatchesVariantGrantContext(heritage.RacialGrantMetatype,
+                heritage.MetatypeSourceId, heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)
+            || heritage.BaseBonuses is { ConditionOverflow5497: not null } or { InnateMagic9115: not null }
+                or { CritterTab9115: not null }) throw Invalid();
+        foreach (var (field, value) in new[]
+        {
+            ("metatype", heritage.MetatypeName), ("metavariant", heritage.MetavariantName ?? string.Empty),
+            ("metatypeguid", heritage.MetatypeSourceId), ("metatypeid", heritage.MetatypeSourceId),
+            ("metavariantguid", heritage.MetavariantSourceId ?? Guid.Empty.ToString("D")),
+            ("metavariantid", heritage.MetavariantSourceId ?? Guid.Empty.ToString("D"))
+        })
+        {
+            // Temporary selected-effects graphs predate persisted id aliases.
+            // Any alias present must still agree with the exact selected owner.
+            var saved = One(root, field);
+            if (saved is null && field is not ("metatype" or "metavariant")) continue;
+            if (saved is null || !XNode.DeepEquals(saved, new XElement(field, value))) throw Invalid();
+        }
+
+        XElement[] qualities = [], qualityEffects = [];
+        if (heritage.RacialQualitySources is null)
+        {
+            if (heritage.MetatypeName != "Human" || heritage.MetavariantSourceId is not null) throw Invalid();
+        }
+        else if (!CharacterCreationPriorityRacialQualities.TryProjectCurrent(heritage.RacialQualitySources,
+            draft.DraftDigest, out qualities, out qualityEffects, heritage.RacialGrantMetatype)) throw Invalid();
+        if (qualityEffects.Any(effect => effect.Element("addtorating")?.Value != "0"
+            || effect.Element("improvementttype")?.Value is not ("Skill"
+                or "PathogenContactResist" or "PathogenIngestionResist" or "PathogenInhalationResist"
+                or "PathogenInjectionResist" or "ToxinContactResist" or "ToxinIngestionResist"
+                or "ToxinInhalationResist" or "ToxinInjectionResist"))) throw Invalid();
+
+        var expected = new XElement("character");
+        int order = 0;
+        if (!CharacterCreationMetatypeBaseBonusMaterializer.TryApply(heritage, expected, [], ref order)) throw Invalid();
+        var effects = expected.Elements("improvements").Elements("improvement").Concat(qualityEffects).ToArray();
+        var savedQualities = One(root, "qualities") ?? throw Invalid();
+        var savedEffects = One(root, "improvements") ?? throw Invalid();
+        if (savedQualities.HasAttributes || savedQualities.Elements().Any(row => row.Name != "quality")
+            || savedEffects.HasAttributes || savedEffects.Elements().Any(row => row.Name != "improvement")) throw Invalid();
+        var owners = qualities.Select(row => Scalar(row, "guid")).Append(heritage.MetatypeSourceId)
+            .Concat(heritage.MetavariantSourceId is { } variantId ? [variantId] : []).ToHashSet(StringComparer.Ordinal);
+        var sourceIds = qualities.Select(row => Scalar(row, "sourceid")).ToHashSet(StringComparer.Ordinal);
+        var actualQualities = savedQualities.Elements().Where(row => Scalar(row, "qualitysource") is "Metatype" or "Metavariant"
+            || owners.Contains(Scalar(row, "guid")) || sourceIds.Contains(Scalar(row, "sourceid"))).ToArray();
+        var actualEffects = savedEffects.Elements().Where(row => Scalar(row, "improvementsource") is "Metatype" or "Metavariant"
+            || owners.Contains(Scalar(row, "sourcename"))).ToArray();
+        if (actualQualities.Length != qualities.Length || actualEffects.Length != effects.Length
+            || qualities.Any(row => actualQualities.Count(saved => XNode.DeepEquals(row, saved)) != 1)
+            || effects.Any(row => actualEffects.Count(saved => XNode.DeepEquals(row, saved)) != 1)) throw Invalid();
+        return effects;
     }
 
     private static void ValidatePlainLoadoutArmor(XElement root,

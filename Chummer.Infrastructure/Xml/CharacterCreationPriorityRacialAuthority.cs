@@ -19,14 +19,28 @@ internal static class CharacterCreationPriorityRacialAuthority
         XDocument metatypes, XElement[] qualities, string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema = null)
     {
         if (!original.IsAuthoritative || original.Blockers.Count != 0) return original;
-        var sources = new Dictionary<string, CharacterCreationTalentQualitySource[]>(StringComparer.Ordinal);
-        var declarations = new Dictionary<string, CharacterCreationMetatypeOptionProjection>(StringComparer.Ordinal);
-        foreach (string name in new[] { "Elf", "Ork", "Dwarf" })
+        if (metatypes.Root?.Elements("metatypes").ToArray() is not [var container] || container.HasAttributes) return original;
+        var rows = container.Elements("metatype").ToArray();
+        var declarations = new Dictionary<(string Parent, string? Variant),
+            (CharacterCreationMetatypeOptionProjection Metatype, CharacterCreationTalentQualitySource[] Grants)>();
+        foreach (string name in new[] { "Human", "Elf", "Ork", "Dwarf", "Troll" })
         {
-            var matches = metatypes.Root?.Element("metatypes")?.Elements("metatype")
-                .Where(row => row.Element("name")?.Value == name).Take(2).ToArray() ?? [];
-            if (matches.Length != 1 || !CharacterCreationMetatypeCatalogProjector.TryProjectPriorityRacialOption(
-                    matches[0], books, out var metatype, sourceExecutionSchema)) continue;
+            var matches = rows.Where(row => row.Element("name")?.Value == name).Take(2).ToArray();
+            if (matches is not [var parent] || !Guid.TryParseExact(parent.Element("id")?.Value, "D", out var parentId)
+                || rows.Count(row => Guid.TryParseExact(row.Element("id")?.Value, "D", out var id) && id == parentId) != 1) continue;
+            if (CharacterCreationMetatypeCatalogProjector.TryProjectPriorityRacialOption(
+                parent, books, out var metatype, sourceExecutionSchema)) AddDeclaration(metatype, parentId.ToString("D"), null);
+            foreach (var child in parent.Element("metavariants")?.Elements("metavariant") ?? [])
+            {
+                string? variantId = child.Element("id")?.Value;
+                if (variantId is not null && CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(
+                    parent, variantId, books, out var variant, sourceExecutionSchema))
+                    AddDeclaration(variant, parentId.ToString("D"), variant.OptionId);
+            }
+        }
+
+        void AddDeclaration(CharacterCreationMetatypeOptionProjection metatype, string parentId, string? variantId)
+        {
             var blockers = new List<string>();
             var grants = CharacterCreationMagicResonanceAuthorityProjector.ResolveQualityReferences(
                 metatype.GrantedQualities.Select(item => (Reference: item.Name, Selection: string.Empty)).ToArray(),
@@ -37,31 +51,35 @@ internal static class CharacterCreationPriorityRacialAuthority
                     metatype.GrantedQualities[index].Polarity, StringComparison.OrdinalIgnoreCase)).Any()
                 // This projection validates effects only. Persisted instance IDs
                 // are derived later from the admitted finalization draft seed.
-                || !CharacterCreationPriorityRacialQualities.TryProject(grants, qualityDigest, out _)) continue;
-            sources.Add(name, grants);
-            declarations.Add(name, metatype);
+                || !CharacterCreationPriorityRacialQualities.TryProject(grants, qualityDigest, out _,
+                    CharacterCreationPriorityRacialQualities.VariantGrantContext(metatype))) return;
+            declarations.Add((parentId, variantId), (metatype, grants));
         }
-        if (sources.Count == 0) return original;
+        if (declarations.Count == 0) return original;
         var authority = original with
         {
             Options = original.Options.Select(priority => priority with
             {
                 HeritageOptions = priority.HeritageOptions.Select(option =>
                 {
-                    if (option.MetavariantSourceId is not null || option.MetavariantName is not null
-                        || option.Kind != CharacterCreationPriorityChildKinds.Metatype
-                        || option.KarmaCost < 0 || !sources.TryGetValue(option.MetatypeName, out var grants)
+                    bool variant = option.MetavariantSourceId is not null;
+                    // A variant's signed cost belongs to this priority child;
+                    // the catalog's Karma-method price must never replace it.
+                    if (option.Kind != (variant ? CharacterCreationPriorityChildKinds.Metavariant : CharacterCreationPriorityChildKinds.Metatype)
+                        // Retain the source cost. Never offer an unsupported credit as a purchase.
+                        || option.KarmaCost < 0 || !variant && option.MetavariantName is not null
+                        || !declarations.TryGetValue((option.MetatypeSourceId, option.MetavariantSourceId), out var declaration)
                         || option.Blockers.Count != 1
                         || option.Blockers[0] != CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported)
                         return option;
-                    var metatype = declarations[option.MetatypeName];
-                    if (option.MetatypeSourceId != metatype.OptionId || option.HalvesNormalAttributePoints
+                    var metatype = declaration.Metatype;
+                    if (option.MetatypeName != (variant ? metatype.ParentMetatypeLabel : metatype.Label)
+                        || variant && option.MetavariantName != metatype.Label || option.HalvesNormalAttributePoints
                         || !option.Attributes.SequenceEqual(metatype.Attributes) || option.Movement != metatype.Movement)
                         return option;
-                    return option with { IsEnabled = true, Blockers = [], RacialQualitySources = grants,
-                        BaseBonuses = metatype.BaseBonuses is { } bb
-                            && CharacterCreationMetatypeCatalogProjector.IsDwarfLifestyleSurcharge(bb)
-                            ? bb : null };
+                    return option with { IsEnabled = true, Blockers = [], RacialQualitySources = declaration.Grants,
+                        RacialGrantMetatype = CharacterCreationPriorityRacialQualities.VariantGrantContext(metatype),
+                        BaseBonuses = metatype.BaseBonuses };
                 }).ToArray()
             }).ToArray(),
             AuthorityDigest = string.Empty

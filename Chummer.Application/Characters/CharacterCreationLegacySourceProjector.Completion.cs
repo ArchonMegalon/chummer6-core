@@ -26,7 +26,16 @@ public static partial class CharacterCreationLegacySourceProjector
             || racialSources?.Any(source => !CharacterCreationTalentQualitySourceRules.IsValidSource(source)) == true)
             return false;
 
-        foreach (var source in racialSources ?? [])
+        if (heritage.RacialGrantMetatype is { } variant)
+        {
+            // The bound Priority variant compiler admits only resistance and
+            // skill dice, neither of which changes Contacts, CHA or Lifestyle.
+            if (!CharacterCreationPriorityRacialQualities.MatchesVariantGrantContext(variant,
+                    heritage.MetatypeSourceId, heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)
+                || !CharacterCreationPriorityRacialQualities.TryProject(racialSources,
+                    prerequisite.DraftDigest, out _, variant)) return false;
+        }
+        else foreach (var source in racialSources ?? [])
         {
             // PriorityRacialQualities rejects every generated improvement/flag.
             // No saved graph or placeholder source ID is needed to prove this.

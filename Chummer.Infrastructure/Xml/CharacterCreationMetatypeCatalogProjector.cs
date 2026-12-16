@@ -260,25 +260,18 @@ internal static partial class CharacterCreationMetatypeCatalogProjector
     {
         option = null!;
         string name = Read(entry, "name");
-        string id = name switch { "Elf" => ElfId, "Ork" => OrkId, "Dwarf" => DwarfId, _ => string.Empty };
-        // Attribute/modifier-bearing races and variants require their complete
-        // budget/write paths before admission. Share the strict source parser.
-        // Dwarf is admitted source-bound: its single bonus element must reduce
-        // to exactly the 20% lifestyle surcharge (no armor/reach semantics),
-        // parsed by the same strict TryReadBaseBonuses grammar the Karma/Life
-        // Module paths already use.
-        bool dwarfAdmission = id == DwarfId;
-        bool allowBonuses = dwarfAdmission;
-        if (id.Length != 0
-            && !entry.Elements().Any(element => element.Name.Namespace != XNamespace.None
-                || !SupportedBaseFields.Contains(element.Name.LocalName)
-                && !(sourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4 && element.Name == "initiativedice"))
-            && !entry.Elements().GroupBy(element => element.Name).Any(group => group.Count() != 1)
-            && TryProjectOption(entry, id, name, 1, 1, enabledSourcebooks, allowBonuses, out option, sourceExecutionSchema)
+        // Standard Dwarf and Troll must carry their complete source bonuses.
+        // The shared parser validates every field/effect before these ordinary
+        // racial shapes can be admitted to Priority or Sum-to-Ten.
+        if (name is "Elf" or "Ork" or "Dwarf" or "Troll"
+            && TryProjectCurrentOption(entry, 1, 1, enabledSourcebooks, out option, sourceExecutionSchema)
             && option.IsEnabled && option.Blockers.Count == 0
-            && (dwarfAdmission
-                ? option.BaseBonuses is { } baseBonuses && IsDwarfLifestyleSurcharge(baseBonuses)
-                : option.BaseBonuses is null))
+            && (name switch
+            {
+                "Dwarf" => option.BaseBonuses is { } bonuses && IsDwarfLifestyleSurcharge(bonuses),
+                "Troll" => option.BaseBonuses == new CharacterCreationMetatypeBaseBonuses(1, 1, 100),
+                _ => option.BaseBonuses is null
+            }))
         {
             return true;
         }

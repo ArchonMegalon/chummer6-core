@@ -5036,6 +5036,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     Attributes = heritage.Attributes.ToArray(),
                     Blockers = heritage.Blockers.ToArray(),
                     SourceAnchorIds = heritage.SourceAnchorIds.ToArray(),
+                    RacialGrantMetatype = heritage.RacialGrantMetatype is { } racialMetatype
+                        ? CopyMetatypeOption8582(racialMetatype) : null,
                     RacialQualitySources = heritage.RacialQualitySources?.Select(quality => quality with
                     {
                         SourceAnchorIds = quality.SourceAnchorIds.ToArray(),
@@ -10118,10 +10120,23 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         {
             if (_customDirectories.Count != 0 || _catalog.Overlays.Any(pack => pack.Enabled))
                 return TryEnumerateTargets("qualities.xml", ["qualities"], "quality", out qualities);
-            var references = (metatypes.Root?.Element("metatypes")?.Elements("metatype") ?? [])
-                .Where(row => row.Element("name")?.Value is "Elf" or "Ork" or "Dwarf")
+            var metatypeRows = (metatypes.Root?.Element("metatypes")?.Elements("metatype") ?? []).ToArray();
+            bool priority = _buildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen;
+            var references = metatypeRows
+                .Where(row => row.Element("name")?.Value is "Elf" or "Ork" or "Dwarf"
+                    || priority && row.Element("name")?.Value == "Troll")
                 .SelectMany(row => row.Elements("qualities").Elements().Elements("quality"))
                 .Select(row => row.Value.Trim()).ToHashSet(StringComparer.Ordinal);
+            if (priority)
+            {
+                var books = _enabledSourcebooks.ToArray();
+                foreach (var parent in metatypeRows)
+                    foreach (var child in parent.Elements("metavariants").Elements("metavariant"))
+                        if (CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(parent,
+                                child.Element("id")?.Value ?? string.Empty, books, out var variant,
+                                _sourceInputs.CreationSourceExecutionSchema))
+                            references.UnionWith(variant.GrantedQualities.Select(quality => quality.Name));
+            }
             if (!_sourceInputs.TryLoadQualityReferences(Path.Combine(_catalog.BaseDataPath, "qualities.xml"),
                 references, out qualities)) return false;
             // Required grants cannot silently disappear through the optimized reference path.

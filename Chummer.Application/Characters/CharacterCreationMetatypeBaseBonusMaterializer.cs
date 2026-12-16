@@ -6,7 +6,7 @@ namespace Chummer.Application.Characters;
 
 /// <summary>
 /// Single source-bound materializer for metatype base bonuses (Priority
-/// Dwarf admission: 20% lifestyle surcharge). Shared by the ordinary
+/// racial bonuses). Shared by the ordinary
 /// finalization projector and the completion/selected-graph execution so
 /// both paths produce the identical Metatype-owned improvement element and
 /// review delta from the same heritage projection. The source anchor always
@@ -26,6 +26,9 @@ internal static class CharacterCreationMetatypeBaseBonusMaterializer
             return true;
         if (bonuses.Armor < 0 || bonuses.Reach < 0 || bonuses.LifestyleCostPercent < 0)
             return false;
+        string sourceId = heritage.MetavariantSourceId ?? heritage.MetatypeSourceId;
+        string sourceAnchor = "metatypes.xml#metatype:" + heritage.MetatypeSourceId
+            + (heritage.MetavariantSourceId is null ? string.Empty : "/metavariant:" + heritage.MetavariantSourceId);
         var baseBonusImprovements = new List<XElement>();
         foreach (var (type, value, unique, sourceField) in new[]
         {
@@ -36,12 +39,12 @@ internal static class CharacterCreationMetatypeBaseBonusMaterializer
         {
             if (value == 0) continue;
             baseBonusImprovements.Add(CharacterCreationAwakenedLegacyProjector.Improvement(type, string.Empty,
-                heritage.MetatypeSourceId, "Metatype", value, unique));
+                sourceId, "Metatype", value, unique));
             CharacterCreationFinalizationProjector.AddDelta(deltas, ref order, "priority-metatype-bonus:" + type,
-                CharacterCreationFinalizationDeltaKinds.Metatype, heritage.MetatypeSourceId, "0",
+                CharacterCreationFinalizationDeltaKinds.Metatype, sourceId, "0",
                 value.ToString(CultureInfo.InvariantCulture), 0, 0,
-                ["metatypes.xml#metatype:" + heritage.MetatypeSourceId + "/bonus/" + sourceField],
-                heritage.MetatypeName);
+                [sourceAnchor + "/bonus/" + sourceField],
+                heritage.MetavariantName ?? heritage.MetatypeName);
         }
         if (baseBonusImprovements.Count > 0)
         {

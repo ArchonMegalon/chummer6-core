@@ -206,9 +206,7 @@ public static class CharacterCreationFinalizationProjector
                 ReadDirect(root, "metatype"), heritage.MetatypeName, heritage.KarmaCost, 0,
                 heritage.SourceAnchorIds, heritage.MetatypeName);
 
-            SetDirect(root, "metatypeguid", heritage.MetatypeSourceId);
-            SetDirect(root, "metatype", heritage.MetatypeName);
-            SetDirect(root, "metavariant", heritage.MetavariantName ?? string.Empty);
+            CharacterCreationHeritageGraph832.ApplyIdentity(root, heritage);
             SetDirect(root, "metatypebp", heritage.KarmaCost.ToString(CultureInfo.InvariantCulture));
             SetDirect(root, "buildmethod", prerequisite.BuildMethod);
             foreach (CharacterCreationPriorityAssignment assignment in prerequisite.Assignments
@@ -773,7 +771,7 @@ public static class CharacterCreationFinalizationProjector
         return nodes.SingleOrDefault()?.Value.Trim();
     }
 
-    private static void SetDirect(XElement root, string name, string value)
+    internal static void SetDirect(XElement root, string name, string value)
     {
         XElement[] nodes = root.Elements(name).Take(2).ToArray();
         if (nodes.Length > 1)

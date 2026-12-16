@@ -159,11 +159,38 @@ internal sealed partial class CharacterCreationPriorityGrantAuthority3563
             return false;
         current = executed;
         qualities = talent.GrantedQualitySources!;
+        // The Play journal binds the entire Priority catalog, including choices
+        // this runner never picked. Only after today's selection and grants have
+        // passed every check above, reproduce the saved source proof using its
+        // exact catalog and a second execution of the original selection.
+        var evidenceSelection = current;
+        var evidenceAuthority = authority;
+        string magicDigest = magic.AuthorityDigest;
+        if (prerequisite.AuthorityDigest != authority.AuthorityDigest
+            && CharacterCreationPriorityAuthorityCompatibility.TryReconstructLegacyPendingDraftAuthority(
+                prerequisite, authority, out var historical))
+        {
+            if (historical is null
+                || !CharacterCreationPrerequisiteService.TryExecuteSourceSelection718(
+                    historical, prerequisite, out var original)
+                || original is null)
+                return false;
+            // Magic embeds the same prerequisite fingerprint even for mundane
+            // runners. Preserve every other field from the validated authority.
+            if (magic.PrerequisiteAuthorityDigest != authority.AuthorityDigest) return false;
+            magicDigest = CharacterCreationMagicResonanceDigest.Compute(magic with
+            {
+                PrerequisiteAuthorityDigest = historical.AuthorityDigest,
+                AuthorityDigest = string.Empty
+            });
+            evidenceSelection = original;
+            evidenceAuthority = historical;
+        }
         digest = CharacterCreationFinalizationDigest.Compute(new
         {
             Semantics = "priority-skill-grant-source/v1", Workspace = workspaceId, Revision = revision, Raw = rawDigest,
-            Selection = current, PrerequisiteSource = authority, SkillsSource = catalog,
-            MagicSource = magic.AuthorityDigest, Talent = talent, Settings = settingsState
+            Selection = evidenceSelection, PrerequisiteSource = evidenceAuthority, SkillsSource = catalog,
+            MagicSource = magicDigest, Talent = talent, Settings = settingsState
         });
         return true;
     }
