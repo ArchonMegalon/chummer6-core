@@ -269,7 +269,11 @@ public sealed partial class FileWorkspaceStore
         using var current = environment;
         var binding = RecoverySessionBinding(path, saved, current, stamp, project,
             readObservationValidated: true);
-        var resolution = current is null ? null : RecoveryResolution(current, readObservationValidated: false);
+        // The authority callback can change the owner or the saved files. Check both
+        // before quoting, even when the opening read already validated immutable rules.
+        bool reuse = current is { Capture.SourcebookSelection: null } && CanReuseRecoveryObservation;
+        if (reuse) current!.ValidateStorageFence();
+        var resolution = current is null ? null : RecoveryResolution(current, readObservationValidated: reuse);
         string runtime = RecoveryRuntime(current);
         string sourceBinding = RecoveryBinding(path, stamp, saved, current);
         var imported = LearningContext5703(current, saved);

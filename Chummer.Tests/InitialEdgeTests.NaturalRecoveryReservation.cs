@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -100,6 +101,62 @@ public sealed partial class InitialEdgeTests
         }
         Assert.AreEqual(before, fixture.PersistedBytes(), "A quote must not change the runner or its journal.");
         Assert.AreEqual(dice, fixture.Dice, "A quote must not draw or replay recovery dice.");
+    }
+
+    [TestMethod]
+    [DataRow(Sr5RecoveryAction.Start)]
+    [DataRow(Sr5RecoveryAction.Roll)]
+    public void Reopened_rest_preview_reuses_immutable_rules_and_rechecks_storage(Sr5RecoveryAction action)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true, native: true);
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request(CharacterSr5HealingTrack.Stun);
+        using (var live = fixture.Open())
+        {
+            var reserved = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
+            Assert.IsNull(reserved.Failure, reserved.Failure?.Code);
+            request = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start };
+            if (action == Sr5RecoveryAction.Roll)
+            {
+                var started = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
+                Assert.IsNull(started.Failure, started.Failure?.Code);
+                request = request with { OperationId = Guid.NewGuid(), Action = action,
+                    GameTimeUtc = started.Payload!.Operation.Activity.Started!.EligibleCompletionUtc };
+            }
+        }
+
+        using var reopened = fixture.Open();
+        Assert.IsTrue(reopened.Workspace.CanReuseRecoveryObservation);
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+            new ReadbackProfiles1601(), fixture.Context.Resolver);
+        var owners = new ReviewOwnerProbe(reopened.Owners);
+        var before = fixture.PersistedBytes();
+        int dice = fixture.Dice, thread = Environment.CurrentManagedThreadId;
+        var stages = new List<string>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name is "Chummer.Startup.Shell8910" or "Chummer.Sr5.NaturalRecovery",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStarted = a =>
+            {
+                if (Environment.CurrentManagedThreadId == thread && owners.CapturesAfterProjection >= 0
+                    && a.OperationName is "native-sheet-projection" or "retained-read-revalidation")
+                    stages.Add(a.OperationName);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var review = reopened.Workspace.ReviewSessionNaturalRecovery5472(owners, reopened.Lease, request,
+            fixture.Context.Resolver, (saved, sources, environment, current) =>
+            {
+                var authority = resolver.ResolveObserved5262(owner, fixture.Id, saved, sources, true, environment, current);
+                owners.AfterProjection();
+                return authority;
+            });
+        Assert.IsFalse(review.Recovery.Command.ExplicitlyConfirmed);
+        CollectionAssert.AreEqual(new[] { "native-sheet-projection", "retained-read-revalidation" }, stages);
+        Assert.IsTrue(owners.CapturesAfterProjection >= 3, "Both storage fences and the final owner check must remain.");
+        Assert.AreEqual(before, fixture.PersistedBytes());
+        Assert.AreEqual(dice, fixture.Dice);
     }
 
     [TestMethod]
