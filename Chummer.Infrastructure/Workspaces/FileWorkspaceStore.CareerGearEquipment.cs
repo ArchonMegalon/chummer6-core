@@ -335,7 +335,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         bool deferFreeSpriteReadObservation,
         out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger, out GearCurrentEnvironment? current,
         bool completeReadObservation = false, CancellationToken cancellationToken = default,
-        PlayOperationRead1139? playOperation = null)
+        PlayOperationRead1139? playOperation = null, bool lendCurrentRecoveryCapture = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         current = null; ledger = [];
@@ -394,6 +394,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             currentRead: currentRead, borrowDecodedCaptureForRead: false);
         try
         {
+            // Keep the escaping recovery independent. Only its immediate nested
+            // read can borrow, never a durable Play or native preparation scope.
+            if (lendCurrentRecoveryCapture && completeRead is not null && localRead is not null
+                && playOperation is null && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null)
+                recovery?.LendCurrentCaptureTo(localRead);
             var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, privateClosureRead: true,
                 reuseCurrentCaptureForRead: true, currentRead: currentRead);
             if (!read.Success || read.Value is not { } stored || recovery is null
@@ -435,11 +440,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
                 : CharacterCareerGearEquipmentTransaction.TryReadCurrentEnvironment(owner, saved, current.Capture, current.Execution,
                     _retainedCharacterQueries!, CareerGearEquipmentRuntimeDigest, out catalog, slot, cancellationToken);
 
-    private void ValidateGearEquipmentWrite(string path, PersistedWorkspaceRecord record, WorkspaceWriteDisposition disposition)
+    private void ValidateGearEquipmentWrite(string path, PersistedWorkspaceRecord? previous, PersistedWorkspaceRecord record)
     {
         if (record.AuxiliaryState is { } proposedAuxiliary && !WorkspaceDocumentAuxiliaryState.HasSafeExtensionData(proposedAuxiliary))
             throw new IOException("Auxiliary extension data cannot shadow typed workspace state.");
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerGearEquipmentReceipts;
         var reservations = ReadGearOriginalArchiveForPath(path).Entries;
         var after = record.AuxiliaryState?.CharacterCareerGearEquipmentReceipts;

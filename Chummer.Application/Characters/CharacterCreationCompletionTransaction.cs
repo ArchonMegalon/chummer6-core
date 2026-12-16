@@ -272,6 +272,10 @@ public static class CharacterCreationCompletionTransaction
     /// order-bound native identities after Career edits. No live source read.</summary>
     public static bool IsValidCurrentDocument(WorkspaceDocument document, long contentRevision,
         ICharacterCreationRuleSourceRecovery? recovery = null)
+        => IsValidCurrentDocument(document, contentRevision, recovery, null);
+
+    private static bool IsValidCurrentDocument(WorkspaceDocument document, long contentRevision,
+        ICharacterCreationRuleSourceRecovery? recovery, CharacterCreationCompletionFinalizationProjection? projection)
     {
         var archive = document.AuxiliaryState.CharacterCreationFinalizationArchive;
         if (archive?.CompletionAuthority is not { } authority) return true;
@@ -286,8 +290,9 @@ public static class CharacterCreationCompletionTransaction
         if (authority.Schema != CharacterCreationCompletionAuthority.SchemaV4) return true;
         try
         {
-            return TryValidateArchive(receipt.WorkspaceId, archive, receipt, out var projection, recovery)
-                && projection?.SkillGroupOrderAuthority is not null
+            if (projection is null && !TryValidateArchive(receipt.WorkspaceId, archive, receipt, out projection, recovery))
+                return false;
+            return projection?.SkillGroupOrderAuthority is not null
                 && ReadNativeSkillIdentities(projection.CharacterXml).Overlaps(ReadNativeSkillIdentities(document.Content));
         }
         catch (Exception error) when (IsAdmissionFailure(error)) { return false; }
@@ -347,8 +352,21 @@ public static class CharacterCreationCompletionTransaction
     internal static bool IsValidArchive(CharacterWorkspaceId id, CharacterCreationFinalizationArchive archive,
         CharacterCreationFinalizationReceipt receipt, ICharacterCreationRuleSourceRecovery? recovery,
         CharacterCreationCampaignExecutionContext? campaign, CancellationToken cancellationToken,
-        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568)
-        => TryValidateArchive(id, archive, receipt, out _, recovery, campaign, cancellationToken, currentReview8568);
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
+        WorkspaceDocument? currentDocument = null, long currentContentRevision = 0)
+    {
+        if (!TryValidateArchive(id, archive, receipt, out var projection, recovery, campaign,
+                cancellationToken, currentReview8568)) return false;
+        if (currentDocument is null) return true;
+        // The projection never leaves this call. No caller can supply a prior
+        // validation or reuse it for another receipt, workspace or revision.
+        var state = currentDocument.AuxiliaryState;
+        return id == receipt.WorkspaceId
+            && ReferenceEquals(state.CharacterCreationFinalizationArchive, archive)
+            && state.CharacterCreationFinalizationReceipts is { Count: 1 } receipts
+            && ReferenceEquals(receipts[0].Receipt, receipt)
+            && IsValidCurrentDocument(currentDocument, currentContentRevision, recovery, projection);
+    }
 
     private static bool TryValidateArchive(CharacterWorkspaceId id, CharacterCreationFinalizationArchive archive,
         CharacterCreationFinalizationReceipt receipt, out CharacterCreationCompletionFinalizationProjection? validatedProjection,

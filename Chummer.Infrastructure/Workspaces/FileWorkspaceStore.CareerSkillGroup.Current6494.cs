@@ -40,8 +40,12 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSkillGroupCurre
     {
         var input = current.Execution.ReadCareerSkillGroupInput6494(saved, current.Capture, _retainedCharacterQueries!, id, token)
             ?? throw new InvalidOperationException("skill_group_current_projection_unavailable");
-        return input with { RawRuleState = input.RawRuleState + "\0skill-group-current6494\0" + authority };
+        return BindSkillGroupAuthority(input, authority);
     }
+
+    private static CharacterCareerSkillGroupAdvanceInput BindSkillGroupAuthority(
+        CharacterCareerSkillGroupAdvanceInput input, string authority)
+        => input with { RawRuleState = input.RawRuleState + "\0skill-group-current6494\0" + authority };
 
     public CharacterCareerSkillGroupWorkspaceReadResult ReadCurrentSkillGroup(IOwnerContextAccessor owners,
         OwnerContextStamp stamp, IOwnerContextLease lease, CharacterWorkspaceId id,
@@ -61,6 +65,54 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSkillGroupCurre
             }, cancellationToken);
         }
         catch (Exception e) when (SkillGroupFailure(e)) { return new(CharacterCareerSkillGroupWorkspaceOutcome.Unavailable, Error: "skill_group_current_unavailable"); }
+    }
+
+    public IReadOnlyList<CharacterCareerSkillGroupWorkspaceReadResult>? ReadCurrentSkillGroups(
+        IOwnerContextAccessor owners, OwnerContextStamp stamp, IOwnerContextLease lease, CharacterWorkspaceId id,
+        IReadOnlyList<CharacterCareerSkillGroupIdentity> identities, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var ids = identities.ToArray();
+        if (ids.Length == 0) return [];
+        if (ids.Any(identity => identity is null || identity.InternalId == Guid.Empty))
+            throw new ArgumentException("Each group must identify a saved entry.", nameof(identities));
+
+        try
+        {
+            return WithSkillGroupCurrent<IReadOnlyList<CharacterCareerSkillGroupWorkspaceReadResult>?>(
+                owners, stamp, lease, id, (saved, current, path, _) =>
+                {
+                    if (current is null) return null;
+                    if (!CareerLifestyleCurrentWriteGuardsInstalled)
+                        throw new InvalidOperationException("skill_group_current_write_admission_unavailable");
+                    CharacterCareerSkillGroupAdvancePersistence.ValidateHistory(saved);
+                    var authority = SkillGroupAuthority(saved, current, stamp, path);
+                    // The Career skills evaluator already projects every group. Discard its results
+                    // when this lease ends. Individual purchases still perform their own fresh read.
+                    var inputs = current.Execution.ReadCareerSkillGroupInputs6494(
+                        saved, current.Capture, _retainedCharacterQueries!, cancellationToken)
+                        ?? throw new InvalidOperationException("skill_group_current_projection_unavailable");
+                    var byId = inputs.ToDictionary(input => input.Identity.InternalId);
+                    var rows = new CharacterCareerSkillGroupWorkspaceReadResult[ids.Length];
+                    for (int i = 0; i < ids.Length; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        rows[i] = byId.TryGetValue(ids[i].InternalId, out var input)
+                            ? new(CharacterCareerSkillGroupWorkspaceOutcome.Available, saved.ContentRevision,
+                                BindSkillGroupAuthority(input, authority))
+                            : Unavailable();
+                    }
+                    return rows;
+                }, cancellationToken);
+        }
+        catch (Exception e) when (SkillGroupFailure(e))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Array.ConvertAll(ids, _ => Unavailable());
+        }
+
+        static CharacterCareerSkillGroupWorkspaceReadResult Unavailable()
+            => new(CharacterCareerSkillGroupWorkspaceOutcome.Unavailable, Error: "skill_group_current_unavailable");
     }
 
     public CharacterCareerSkillGroupWorkspaceLookupResult LookupCurrentSkillGroup(IOwnerContextAccessor owners,

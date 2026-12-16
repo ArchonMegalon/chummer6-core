@@ -944,15 +944,20 @@ public sealed partial class FileWorkspaceStore :
         ValidateAugmentationWrite(normalizedPath, record, disposition, admittedAugmentationReceipt);
         ValidateCreationAugmentationWrite(normalizedPath, record, disposition, admittedCreationAugmentationReceipt,
             logicalLastUpdatedUtc, continuationAdmission, closureAdmission);
-        ValidateImplantCommerceWrite(normalizedPath, record, disposition, admittedImplantCommerceReceipt);
-        ValidateSpiritFetteringWrite(normalizedPath, record, disposition, admittedSpiritFetteringReceipt);
-        ValidateFreeSpriteConversionWrite(normalizedPath, record, disposition, admittedFreeSpriteConversionReceipt);
-        ValidateFocusBondingWrite(normalizedPath, record, disposition, admittedFocusBondingReceipt);
-        ValidateMartialAcquisitionWrite(normalizedPath, record, disposition, admittedMartialAcquisitionReceipt);
-        ValidateGearEquipmentWrite(normalizedPath, record, disposition);
-        ValidateSustainedWrite(normalizedPath, record, disposition);
-        ValidateGearSaleWrite(normalizedPath, record, disposition);
-        ValidateSpecializationWrite(normalizedPath, record, disposition);
+        // These adjacent checks share only the private workspace original under this
+        // write lease. Keep independent archive/binding reads and final fences fresh;
+        // do not carry this original across source recovery or publication callbacks.
+        var careerOriginal = disposition == WorkspaceWriteDisposition.ReplaceExisting
+            ? ReadPrivateRecord(normalizedPath) : null;
+        ValidateImplantCommerceWrite(careerOriginal, record, admittedImplantCommerceReceipt);
+        ValidateSpiritFetteringWrite(careerOriginal, record, admittedSpiritFetteringReceipt);
+        ValidateFreeSpriteConversionWrite(careerOriginal, record, admittedFreeSpriteConversionReceipt);
+        ValidateFocusBondingWrite(careerOriginal, record, admittedFocusBondingReceipt);
+        ValidateMartialAcquisitionWrite(careerOriginal, record, admittedMartialAcquisitionReceipt);
+        ValidateGearEquipmentWrite(normalizedPath, careerOriginal, record);
+        ValidateSustainedWrite(normalizedPath, careerOriginal, record);
+        ValidateGearSaleWrite(normalizedPath, careerOriginal, record);
+        ValidateSpecializationWrite(normalizedPath, careerOriginal, record);
         using var recovery = OpenWriteRuleSources(normalizedPath, record, cancellation, rewardAdmission, wizardAdmission, closureAdmission?.NewWorkspaceStorageSemantics);
         bool campaignTagged = record.AuxiliaryState?.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null;
         ICharacterCreationRuleSourceRecovery? authorityRecovery = recovery;
@@ -1591,10 +1596,9 @@ public sealed partial class FileWorkspaceStore :
         // has no replay inputs and cannot stand in for that validation.
         if ((campaignTagged || recovery is not null || !HasReadValidation(validationKey))
             && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
-                || !IsValidAuxiliaryState(id, contentRevision, document.AuxiliaryState, authorityRecovery)
+                || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, authorityRecovery)
                 || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                 || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
-                || !CharacterCreationCompletionTransaction.IsValidCurrentDocument(document, contentRevision, authorityRecovery)
                 || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
         {
             return CorruptRead();
@@ -1910,6 +1914,14 @@ public sealed partial class FileWorkspaceStore :
             current.AuxiliaryStateDigest,
             replacement.AuxiliaryStateDigest,
             StringComparison.Ordinal);
+    }
+
+    private static bool IsValidAuxiliaryStateAndCompletion(CharacterWorkspaceId id, long revision,
+        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery)
+    {
+        using var auxiliaryTiming = StartupActivities8910.StartActivity("auxiliary-validation");
+        using var predecode8991 = CharacterCreationValidationTiming8991.Begin(auxiliaryTiming);
+        return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery);
     }
 
     private static bool IsValidAuxiliaryState(
@@ -3027,6 +3039,17 @@ public sealed partial class FileWorkspaceStore :
         {
             return null;
         }
+
+        // A migration lease creates a permanent lock file. Reject malformed paths and
+        // answer an empty lookup without allocating state for an unrelated owner.
+        // Observe the legacy source before the destination so a concurrent move
+        // cannot make both appear absent. Recheck under the lease before any use.
+        bool legacyMissing = !OwnerScopedStatePath.TryResolveContainedLegacyOwnerDirectory(
+                _stateDirectory, owner, out string legacyOwner)
+            || PathComparer.Equals(legacyOwner, ownerDirectory)
+            || IsConfirmedMissingInventoryDirectory(Path.Combine(legacyOwner, "workspaces"));
+        if (IsConfirmedMissingInventoryDirectory(ownerDirectory) && legacyMissing)
+            return null;
 
         using WorkspaceOperationLease migration = AcquireOwnerMigrationOperation(owner, ownerDirectory,
             recoverStaleTempFiles: allowLegacyMigration && recoverStaleTempFiles);

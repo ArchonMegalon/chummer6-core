@@ -157,10 +157,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFreeSpriteConve
         return (result.Outcome == CharacterCareerFreeSpriteConversionOutcome.NotFound
             ? new(CharacterCareerFreeSpriteConversionOutcome.UnknownOutcome, CurrentWorkspaceRevision: observedCurrent.ContentRevision) : result, phase);
     }
-    private void ValidateFreeSpriteConversionWrite(string path, PersistedWorkspaceRecord record,
-        WorkspaceWriteDisposition disposition, CharacterCareerFreeSpriteConversionReceipt? admitted)
+    private static void ValidateFreeSpriteConversionWrite(PersistedWorkspaceRecord? previous,
+        PersistedWorkspaceRecord record, CharacterCareerFreeSpriteConversionReceipt? admitted)
     {
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerFreeSpriteConversionReceipts;
         var after = record.AuxiliaryState?.CharacterCareerFreeSpriteConversionReceipts;
         if (admitted is null)

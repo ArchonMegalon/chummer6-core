@@ -281,10 +281,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerMartialAcquisit
     private MartialAcquisitionWriteAdmission? MartialAcquisitionAdmissionFor(string path)
         => _martialAcquisitionAdmission is { } admission && ReferenceEquals(admission.Store, this)
             && PathComparer.Equals(admission.Path, System.IO.Path.GetFullPath(path)) ? admission : null;
-    private void ValidateMartialAcquisitionWrite(string path, PersistedWorkspaceRecord record,
-        WorkspaceWriteDisposition disposition, CharacterCareerMartialAcquisitionReceipt? admitted)
+    private static void ValidateMartialAcquisitionWrite(PersistedWorkspaceRecord? previous,
+        PersistedWorkspaceRecord record, CharacterCareerMartialAcquisitionReceipt? admitted)
     {
-        var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         var before = previous?.AuxiliaryState?.CharacterCareerMartialAcquisitionReceipts;
         var after = record.AuxiliaryState?.CharacterCareerMartialAcquisitionReceipts;
         if (admitted is null)

@@ -58,6 +58,11 @@ public interface ICharacterCareerSkillGroupAdvanceWorkspace
         CharacterWorkspaceId workspaceId,
         CharacterCareerSkillGroupIdentity identity);
 
+    // Null means the workspace needs individual reads. Unavailable groups are explicit rows.
+    IReadOnlyList<CharacterCareerSkillGroupWorkspaceReadResult>? ReadGroups(
+        CharacterWorkspaceId workspaceId, IReadOnlyList<CharacterCareerSkillGroupIdentity> identities,
+        CancellationToken token = default) => null;
+
     CharacterCareerSkillGroupWorkspaceLookupResult Lookup(
         CharacterWorkspaceId workspaceId,
         Guid transactionId,

@@ -323,6 +323,7 @@ public static class CharacterSr5NaturalRecoveryTransaction
     // history). This carrier grants reuse only to ReadAuthority above.
     internal sealed class NativeReadObservation : ICharacterSourceDataResolver, IDisposable
     {
+        private static readonly System.Diagnostics.ActivitySource Timings = new("Chummer.Sr5.NaturalRecovery");
         private readonly CharacterCurrentRuleEnvironmentContext current;
         private readonly ICharacterSourceDataResolver sources;
         private readonly IDisposable lifetime;
@@ -365,7 +366,12 @@ public static class CharacterSr5NaturalRecoveryTransaction
         internal CharacterSheetDerivedSection Project(WorkspaceStoredDocument saved)
         {
             Verify(saved);
-            var result = sheet ?? CharacterSheetDerivedQuery.Parse(saved, sources);
+            var result = sheet;
+            if (result is null)
+            {
+                using var timing = Timings.StartActivity("native-sheet-projection");
+                result = CharacterSheetDerivedQuery.Parse(saved, sources);
+            }
             Verify(saved);
             sheet = result;
             return result;

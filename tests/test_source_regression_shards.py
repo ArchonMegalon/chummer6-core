@@ -247,6 +247,19 @@ class SourceShardTests(unittest.TestCase):
             seen |= ids; methods |= fqns
         self.assertEqual({r['id'] for r in rows}, seen)
 
+    def test_completion_methods_run_separately_with_every_original_row(self):
+        fixture = 'Chummer.Tests.CharacterCreationCompletionApplyTests'
+        rows = [case(f'{m}-{i}', fixture, m, f'{m} ({i})')
+                for m in ('Completion_apply_native_atomic_faults_preserve_or_recover_one_exact_commit',
+                          'Composite89_stage_atomic_fault_preserves_history_and_exact_replay')
+                for i in range(4)]
+        batches = shards.partition(rows)
+        self.assertEqual(2, len(batches))
+        self.assertEqual(batches, shards.partition(list(reversed(rows))))
+        self.assertCountEqual(rows, [row for batch in batches for row in batch])
+        for batch in batches:
+            self.assertEqual(1, len({row['fqn'] for row in batch}))
+
     def test_slow_campaign_rows_run_with_their_original_ids_and_exact_names(self):
         fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
         method = 'Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List'

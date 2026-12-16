@@ -31,6 +31,20 @@ public static class WorkspaceAuxiliaryStateIntegrity
         WorkspaceDocumentAuxiliaryState state, ICharacterCreationRuleSourceRecovery? recovery,
         CancellationToken cancellationToken,
         CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568)
+        => ValidateShape(workspaceId, currentContentRevision, state, recovery, cancellationToken, currentReview8568, null);
+
+    // Check native completion identities against the archive replay for this
+    // exact document. Nested draft history keeps its own shape-only checks.
+    public static bool IsValidShapeAndCurrentCompletion(CharacterWorkspaceId workspaceId,
+        long currentContentRevision, WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery)
+        => ValidateShape(workspaceId, currentContentRevision, document.AuxiliaryState, recovery,
+            CancellationToken.None, null, document);
+
+    private static bool ValidateShape(CharacterWorkspaceId workspaceId, long currentContentRevision,
+        WorkspaceDocumentAuxiliaryState state, ICharacterCreationRuleSourceRecovery? recovery,
+        CancellationToken cancellationToken,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
+        WorkspaceDocument? currentDocument)
     {
         using var prelude8991 = CharacterCreationValidationTiming8991.BeginBucket(
             CharacterCreationValidationTiming8991.Bucket.IntegrityPrelude);
@@ -56,7 +70,7 @@ public static class WorkspaceAuxiliaryStateIntegrity
             return false;
         if (state.CharacterCreationFinalizationArchive is { } archive
             && (!CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidArchive(
-                    workspaceId, currentContentRevision, archive, state.CharacterCreationFinalizationReceipts, recovery, cancellationToken, currentReview8568)
+                    workspaceId, currentContentRevision, archive, state.CharacterCreationFinalizationReceipts, recovery, cancellationToken, currentReview8568, currentDocument)
                 || !IsValidShape(workspaceId,
                     state.CharacterCreationFinalizationReceipts![0].Receipt.PreviousContentRevision,
                     archive.State, recovery, cancellationToken)))

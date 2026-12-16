@@ -819,10 +819,17 @@ public sealed partial class CharacterCreationCompletionApplyTests
                 .Export(owners.Capture(), context.WorkspaceId);
             Assert.IsTrue(exported.Success, exported.Error);
             Assert.IsNotNull(exported.Value);
-            byte[] wire = WorkspaceContinuationCodec.Encode(exported.Value, maximumBytes);
+            // The transport can segment a large canonical history. Its complete
+            // wire envelope must still fit, and reconstruct the exact history.
+            byte[] wire = WorkspaceContinuationTransport.Encode(exported.Value, maximumBytes);
             Console.WriteLine($"Completion saved-history actual wire: bytes={wire.Length}, limit={maximumBytes}, knownPlayerChoices={knownPlayerChoices}.");
-            Assert.IsTrue(WorkspaceContinuationCodec.TryDecodeCandidate(wire, maximumBytes, out var decoded));
-            CollectionAssert.AreEqual(wire, WorkspaceContinuationCodec.Encode(decoded!, maximumBytes));
+            Assert.IsTrue(wire.Length <= maximumBytes);
+            Assert.IsTrue(WorkspaceContinuationTransport.TryDecodeCandidate(wire, maximumBytes, out var decoded));
+            CollectionAssert.AreEqual(wire, WorkspaceContinuationTransport.Encode(decoded!, maximumBytes));
+            Assert.AreEqual(exported.Value.SnapshotDigest, decoded!.SnapshotDigest);
+            CollectionAssert.AreEqual(
+                WorkspaceContinuationCodec.Encode(exported.Value, WorkspaceContinuationTransport.MaximumCanonicalBytes),
+                WorkspaceContinuationCodec.Encode(decoded, WorkspaceContinuationTransport.MaximumCanonicalBytes));
             Assert.AreEqual(after.Document.AuxiliaryStateDigest,
                 decoded!.Snapshot.Workspace.Document.AuxiliaryStateDigest);
             Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(chosenIds,
