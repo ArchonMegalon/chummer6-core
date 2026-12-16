@@ -411,15 +411,20 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
         string path = Directory.EnumerateFiles(fixture.Directory, fixture.WorkspaceId.Value + ".json",
             SearchOption.AllDirectories).Single();
         var probe = new RecoveryPublicationProbe(path);
-        int dice = 0;
+        int dice = 0, evaluations = 0, evaluationsBeforeDraw = -1;
         var store = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(fixture.Directory,
-            fixture.Queries, probe, () => { ++dice; return 6; });
+            fixture.Queries, probe, () =>
+            {
+                if (dice == 0) evaluationsBeforeDraw = evaluations;
+                ++dice;
+                return 6;
+            });
         Assert.IsTrue(store.CanReuseRecoveryObservation);
         var owners = new RecoveryOwners();
         Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
         using (lease)
         {
-            int evaluations = 0, thread = Environment.CurrentManagedThreadId;
+            int thread = Environment.CurrentManagedThreadId;
             using var listener = new ActivityListener
             {
                 ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
@@ -458,8 +463,14 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             Assert.AreEqual(Sr5RecoveryOutcome.Applied, started.Result.Outcome);
             var roll = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Roll,
                 GameTimeUtc = started.Result.Operation!.Activity.Started!.EligibleCompletionUtc };
-            var rolled = Execute(Review(roll));
+            evaluations = 0;
+            var rollCommand = Review(roll);
+            int reviewEvaluations = evaluations;
+            var rolled = Execute(rollCommand);
             Assert.AreEqual(Sr5RecoveryOutcome.Applied, rolled.Result.Outcome);
+            Assert.IsTrue(reviewEvaluations > 0);
+            Assert.AreEqual(reviewEvaluations, evaluationsBeforeDraw,
+                "Roll must evaluate the opening document as often as one fresh review before drawing dice.");
             Assert.IsTrue(rolled.Result.Operation!.Activity.Completion!.CanComplete);
             int draws = dice;
             Assert.IsTrue(draws >= 2);
@@ -505,7 +516,7 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
                 if (changedPath is not null) changedBytes = File.ReadAllBytes(changedPath);
             });
             Assert.AreEqual(rolled.AtFlush - 2, completed.AtFlush,
-                "Only Complete's repeated preparation pair may omit full evaluation; Roll remains unchanged.");
+                "Roll and Complete must share the same opening cost. Only Complete skips the repeated preparation pair.");
             Assert.AreEqual(draws, dice, "Complete must consume the retained roll without drawing again.");
             if (change != "none")
             {

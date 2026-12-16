@@ -46,10 +46,11 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         if (!TryMaterializeRecord(record, out _, out _, out _, out bool migration) || migration
             || record.RetainedRuleSources is { CurrentEnvironment: null })
             throw new IOException("recovery_current_source_admission_unavailable");
-        // Reserve and Start can reuse the immutable document evaluation inside
+        // The rest workflow can reuse the immutable document evaluation inside
         // this first leased read. Only screens may borrow the decoded capture.
         // The read scope ends before review, application and fresh publication.
-        bool preparingRest = preparing is Sr5RecoveryAction.Reserve or Sr5RecoveryAction.Start;
+        bool preparingRest = preparing is Sr5RecoveryAction.Reserve or Sr5RecoveryAction.Start
+            or Sr5RecoveryAction.Roll or Sr5RecoveryAction.Complete;
         var read = completeReadObservation || (preparingRest && CanReuseRecoveryObservation)
             ? ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
                 deferFreeSpriteReadObservation: false, out ledger, out current, completeReadObservation: true,
