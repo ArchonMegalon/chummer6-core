@@ -110,8 +110,10 @@ public sealed partial class FileWorkspaceStore
                 }, cancellation: cancellationToken);
             CharacterCreationCompletionCost3340.Log.Checkpoint(857708);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException
-            or InvalidOperationException or OperationCanceledException)
+        // A local cancellation is observed before replacement only. Campaign
+        // callbacks can have uncertain outcomes which require exact receipt lookup.
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            || campaign is not null && error is OperationCanceledException)
         {
             // A failed acknowledgement is not permission to replay a mutation.
             // Resolve its outcome only from the already-written durable receipt.

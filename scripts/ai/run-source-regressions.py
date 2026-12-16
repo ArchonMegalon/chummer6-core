@@ -42,7 +42,12 @@ BATCH_SECONDS = 45 * 60
 # sharing four CPUs with three other hosts. A row is not a unit of runtime.
 # Isolate this fixture's methods, keeping every DataRow under its exact FQN.
 # This fixes pack granularity, not total capacity; deadlines still fail closed.
-METHOD_ISOLATED_FIXTURES = frozenset({"Chummer.Tests.CharacterCreationEffectivePolicyTests"})
+# Completion history and source revalidation also exceeded the session
+# budget when packed together (runs 49675662166 and 49692822770).
+METHOD_ISOLATED_FIXTURES = frozenset({
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests",
+    "Chummer.Tests.CharacterCreationCompletionApplyTests",
+})
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({

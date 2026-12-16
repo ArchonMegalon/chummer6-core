@@ -3040,6 +3040,17 @@ public sealed partial class FileWorkspaceStore :
             return null;
         }
 
+        // A migration lease creates a permanent lock file. Reject malformed paths and
+        // answer an empty lookup without allocating state for an unrelated owner.
+        // Observe the legacy source before the destination so a concurrent move
+        // cannot make both appear absent. Recheck under the lease before any use.
+        bool legacyMissing = !OwnerScopedStatePath.TryResolveContainedLegacyOwnerDirectory(
+                _stateDirectory, owner, out string legacyOwner)
+            || PathComparer.Equals(legacyOwner, ownerDirectory)
+            || IsConfirmedMissingInventoryDirectory(Path.Combine(legacyOwner, "workspaces"));
+        if (IsConfirmedMissingInventoryDirectory(ownerDirectory) && legacyMissing)
+            return null;
+
         using WorkspaceOperationLease migration = AcquireOwnerMigrationOperation(owner, ownerDirectory,
             recoverStaleTempFiles: allowLegacyMigration && recoverStaleTempFiles);
         if (allowLegacyMigration)
