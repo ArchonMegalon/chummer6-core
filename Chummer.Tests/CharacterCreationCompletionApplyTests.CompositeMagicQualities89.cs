@@ -62,6 +62,12 @@ public sealed partial class CharacterCreationCompletionApplyTests
         var qualityState = new OwnerBoundCharacterCreationQualitiesService(
             new FileWorkspaceStore(context.Directory), owners, context.Queries, context.Resolver)
             .Load(owners.Capture(), new(context.WorkspaceId)).Value!;
+        Assert.IsTrue(CharacterCreationQualitiesRules.IsCanonicalDigest(qualityState.Preview.CompositeReviewDigest));
+        Assert.AreEqual(CharacterCreationQualitiesRules.ComputePreviewDigest(qualityState.Preview),
+            qualityState.Preview.PreviewDigest);
+        Assert.AreNotEqual(CharacterCreationQualitiesRules.ComputePreviewDigest(
+            qualityState.Preview with { CompositeReviewDigest = null }), qualityState.Preview.PreviewDigest);
+        Assert.AreEqual(CharacterCreationQualitiesRules.ComputeStateDigest(qualityState), qualityState.SnapshotDigest);
         CollectionAssert.AreEquivalent(edit.Choices.QualityOptionIds.ToArray(),
             qualityState.Preview.Selections.Select(row => row.OptionId).ToArray());
         var service = Service(context, new FileWorkspaceStore(context.Directory), owners);
