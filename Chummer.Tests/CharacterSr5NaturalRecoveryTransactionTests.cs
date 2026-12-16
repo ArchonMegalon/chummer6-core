@@ -405,6 +405,14 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
     [DataRow("document")]
     [DataRow("slot")]
     [DataRow("archive")]
+    [DataRow("roll-owner")]
+    [DataRow("roll-revision")]
+    [DataRow("roll-rollback")]
+    [DataRow("roll-document")]
+    [DataRow("roll-slot")]
+    [DataRow("roll-archive")]
+    [DataRow("draw-owner")]
+    [DataRow("draw-archive")]
     public void Retained_complete_reuses_only_preparation_and_preserves_final_fences(string change)
     {
         using var fixture = ReadyRecovery();
@@ -412,10 +420,15 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             SearchOption.AllDirectories).Single();
         var probe = new RecoveryPublicationProbe(path);
         int dice = 0, evaluations = 0, evaluationsBeforeDraw = -1;
+        Action? duringDraw = null;
         var store = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(fixture.Directory,
             fixture.Queries, probe, () =>
             {
-                if (dice == 0) evaluationsBeforeDraw = evaluations;
+                if (dice == 0)
+                {
+                    evaluationsBeforeDraw = evaluations;
+                    duringDraw?.Invoke();
+                }
                 ++dice;
                 return 6;
             });
@@ -466,6 +479,13 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             evaluations = 0;
             var rollCommand = Review(roll);
             int reviewEvaluations = evaluations;
+            bool atEntropy = change.StartsWith("draw-", StringComparison.Ordinal);
+            if (atEntropy || change.StartsWith("roll-", StringComparison.Ordinal))
+            {
+                AssertRejected(rollCommand, Read(store), change[5..], atDraw: atEntropy);
+                Assert.AreEqual(started.Result.Operation!.Activity.Quote.DicePool, dice);
+                return;
+            }
             var rolled = Execute(rollCommand);
             Assert.AreEqual(Sr5RecoveryOutcome.Applied, rolled.Result.Outcome);
             Assert.IsTrue(reviewEvaluations > 0);
@@ -474,61 +494,35 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             Assert.IsTrue(rolled.Result.Operation!.Activity.Completion!.CanComplete);
             int draws = dice;
             Assert.IsTrue(draws >= 2);
+            Assert.AreEqual(rolled.Result.Operation.Activity.Quote.DicePool, draws);
+            Assert.AreEqual(3, rolled.Evaluations - rolled.AtFlush,
+                "The generic admission and both live evaluations must still run after Roll flushes.");
+            if (change == "none")
+            {
+                byte[] rolledBytes = File.ReadAllBytes(path);
+                var secondStore = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(fixture.Directory,
+                    fixture.Queries, new RecoveryPublicationProbe(path), () => { ++dice; return 1; });
+                var receipt = secondStore.ExecuteNaturalRecovery(owners, lease!, rollCommand, fixture.Resolver, CancellationToken.None);
+                Assert.AreEqual(Sr5RecoveryOutcome.Recovered, receipt.Outcome);
+                Assert.AreEqual(JsonSerializer.Serialize(rolled.Result.Operation), JsonSerializer.Serialize(receipt.Operation));
+                CollectionAssert.AreEqual(rolledBytes, File.ReadAllBytes(path));
+                Assert.AreEqual(draws, dice);
+            }
             var before = Read(store);
             var command = Review(roll with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Complete });
-            byte[] expectedRunner = File.ReadAllBytes(path);
-            string? changedPath = null;
-            byte[]? changedBytes = null;
-            var completed = Execute(command, () =>
-            {
-                if (change == "owner") owners.Generation++;
-                if (change is "revision" or "rollback" or "document")
-                {
-                    var record = JsonNode.Parse(expectedRunner)!.AsObject();
-                    if (change == "document")
-                    {
-                        var xml = XElement.Parse(before.Document.Content);
-                        xml.SetElementValue("stuncmfilled", "1");
-                        string changed = xml.ToString(SaveOptions.DisableFormatting);
-                        Assert.AreNotEqual(before.Document.Content, changed);
-                        record["Envelope"]!["Payload"] = changed;
-                    }
-                    else
-                    {
-                        record["ContentRevision"] = before.ContentRevision + (change == "rollback" ? -1 : 1);
-                        record["SavedRevision"] = before.SavedRevision + (change == "rollback" ? -1 : 1);
-                    }
-                    File.WriteAllText(path, record.ToJsonString());
-                    expectedRunner = File.ReadAllBytes(path);
-                }
-                if (change == "slot")
-                {
-                    changedPath = path + ".slot";
-                    File.WriteAllText(changedPath, Guid.NewGuid().ToString("N"));
-                }
-                if (change == "archive")
-                {
-                    string capture = JsonNode.Parse(expectedRunner)!["RetainedRuleSources"]!["CurrentEnvironment"]!["CaptureDigest"]!.GetValue<string>();
-                    changedPath = Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(path)!,
-                        ".retained-rule-sources", fixture.WorkspaceId.Value), capture[7..] + ".bin", SearchOption.AllDirectories).Single();
-                    File.AppendAllText(changedPath, "changed retained source bytes");
-                }
-                if (changedPath is not null) changedBytes = File.ReadAllBytes(changedPath);
-            });
-            Assert.AreEqual(rolled.AtFlush - 2, completed.AtFlush,
-                "Roll and Complete must share the same opening cost. Only Complete skips the repeated preparation pair.");
-            Assert.AreEqual(draws, dice, "Complete must consume the retained roll without drawing again.");
             if (change != "none")
             {
-                Assert.AreEqual(Sr5RecoveryOutcome.Unknown, completed.Result.Outcome);
-                Assert.IsNull(completed.Result.Operation);
-                CollectionAssert.AreEqual(expectedRunner, File.ReadAllBytes(path), "A changed final fence must prevent replacement.");
-                if (changedPath is not null) CollectionAssert.AreEqual(changedBytes!, File.ReadAllBytes(changedPath));
+                AssertRejected(command, before, change, expectedAtFlush: rolled.AtFlush);
+                Assert.AreEqual(draws, dice);
                 return;
             }
 
+            var completed = Execute(command);
+            Assert.AreEqual(rolled.AtFlush, completed.AtFlush,
+                "Roll and Complete must both skip only the duplicate preparation pair.");
+            Assert.AreEqual(draws, dice, "Complete must consume the retained roll without drawing again.");
             Assert.AreEqual(Sr5RecoveryOutcome.Applied, completed.Result.Outcome);
-            Assert.AreEqual(rolled.Evaluations - 2, completed.Evaluations);
+            Assert.AreEqual(rolled.Evaluations, completed.Evaluations);
             Assert.AreEqual(3, completed.Evaluations - completed.AtFlush,
                 "Generic final admission and both before/after evaluations must remain fresh after the callback.");
             Assert.AreEqual(Sr5RecoveryPhase.Completed, completed.Result.Operation!.Activity.Phase);
@@ -548,6 +542,71 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Read(reopened)));
             CollectionAssert.AreEqual(committed, File.ReadAllBytes(path));
             Assert.AreEqual(draws, dice);
+
+            void AssertRejected(Sr5RecoveryCommand original, WorkspaceStoredDocument snapshot,
+                string fault, bool atDraw = false, int? expectedAtFlush = null)
+            {
+                byte[] expectedRunner = File.ReadAllBytes(path);
+                string? changedPath = null;
+                byte[]? changedBytes = null;
+                bool injected = false;
+                void Mutate()
+                {
+                    Assert.IsFalse(injected);
+                    injected = true;
+                    if (fault == "owner") owners.Generation++;
+                    if (fault is "revision" or "rollback" or "document")
+                    {
+                        var record = JsonNode.Parse(expectedRunner)!.AsObject();
+                        if (fault == "document")
+                        {
+                            var xml = XElement.Parse(snapshot.Document.Content);
+                            xml.SetElementValue("stuncmfilled", "1");
+                            string changed = xml.ToString(SaveOptions.DisableFormatting);
+                            Assert.AreNotEqual(snapshot.Document.Content, changed);
+                            record["Envelope"]!["Payload"] = changed;
+                        }
+                        else
+                        {
+                            record["ContentRevision"] = snapshot.ContentRevision + (fault == "rollback" ? -1 : 1);
+                            record["SavedRevision"] = snapshot.SavedRevision + (fault == "rollback" ? -1 : 1);
+                        }
+                        File.WriteAllText(path, record.ToJsonString());
+                        expectedRunner = File.ReadAllBytes(path);
+                    }
+                    if (fault == "slot")
+                    {
+                        changedPath = path + ".slot";
+                        File.WriteAllText(changedPath, Guid.NewGuid().ToString("N"));
+                    }
+                    if (fault == "archive")
+                    {
+                        string capture = JsonNode.Parse(expectedRunner)!["RetainedRuleSources"]!["CurrentEnvironment"]!["CaptureDigest"]!.GetValue<string>();
+                        changedPath = Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(path)!,
+                            ".retained-rule-sources", fixture.WorkspaceId.Value), capture[7..] + ".bin", SearchOption.AllDirectories).Single();
+                        File.AppendAllText(changedPath, "changed retained source bytes");
+                    }
+                    if (changedPath is not null) changedBytes = File.ReadAllBytes(changedPath);
+                }
+
+                Sr5RecoveryResult rejected;
+                if (atDraw)
+                {
+                    duringDraw = Mutate;
+                    rejected = store.ExecuteNaturalRecovery(owners, lease!, original, fixture.Resolver, CancellationToken.None);
+                }
+                else
+                {
+                    var write = Execute(original, Mutate);
+                    if (expectedAtFlush.HasValue) Assert.AreEqual(expectedAtFlush.Value, write.AtFlush);
+                    rejected = write.Result;
+                }
+                Assert.IsTrue(injected, "The selected fault must run inside the write.");
+                Assert.AreEqual(Sr5RecoveryOutcome.Unknown, rejected.Outcome);
+                Assert.IsNull(rejected.Operation);
+                CollectionAssert.AreEqual(expectedRunner, File.ReadAllBytes(path), "A changed final fence must prevent replacement.");
+                if (changedPath is not null) CollectionAssert.AreEqual(changedBytes!, File.ReadAllBytes(changedPath));
+            }
         }
     }
 

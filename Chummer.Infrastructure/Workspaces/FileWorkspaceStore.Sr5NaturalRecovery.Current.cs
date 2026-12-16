@@ -313,7 +313,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                         capture, execution.ExecutionProfile, execution.ExecutionProfileFingerprint, []) } };
         }
         using var admission = new NaturalRecoveryWriteAdmission(this, path, record, current, proposed, readmission,
-            reuseFrozenEvaluation, reuseFrozenPreparationEvaluation: operation.Command.Request.Action == Sr5RecoveryAction.Complete);
+            reuseFrozenEvaluation, reuseFrozenPreparationEvaluation: operation.Command.Request.Action is Sr5RecoveryAction.Roll or Sr5RecoveryAction.Complete);
         // All readmission/capacity checks precede intent. The publication plan and
         // workspace record contain the same complete original roll receipt.
         validateSource(); admission.ValidateFinalFence(record);
@@ -355,9 +355,9 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             _recordDigest = CharacterCreationFinalizationDigest.Compute(record);
             _previous = _naturalRecoveryAdmission; _naturalRecoveryAdmission = this;
         }
-        // Complete has already fully admitted this exact pair. Only repeated
-        // preparation may reuse native immutable reports; uncertain/custom and
-        // sourcebook contexts still reevaluate. Its final fence remains fresh.
+        // Roll and Complete have already admitted this exact pair, including
+        // the actual dice for Roll. Reuse immutable reports only for repeated
+        // preparation. Proposed admission and both final checks stay fresh.
         internal void ValidatePreparation(PersistedWorkspaceRecord record)
             => ValidateFence(record, _reuseFrozenPreparationEvaluation);
         internal void ValidateFinalFence(PersistedWorkspaceRecord record)
