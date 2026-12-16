@@ -358,7 +358,8 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
                 Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Physical, startsAt, startsAt);
             var reserved = Execute(Review(request));
             Assert.AreEqual(Sr5RecoveryOutcome.Applied, reserved.Result.Outcome);
-            Assert.IsTrue(reserved.Evaluations >= 2, "Reserve must admit BEFORE and a fresh AFTER environment.");
+            Assert.AreEqual(4, reserved.Evaluations,
+                "Reserve must share the initial immutable read and keep the independent publication checks.");
             var before = Read(store);
 
             var command = Review(request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start });

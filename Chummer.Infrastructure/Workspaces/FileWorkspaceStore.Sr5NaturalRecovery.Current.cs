@@ -38,7 +38,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     private WorkspaceStoredDocument ReadRecoveryUnderLease(string path, CharacterWorkspaceId id,
         IOwnerContextLeaseAccessor owners, IOwnerContextLease lease, OwnerContextStamp stamp,
         out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger, out GearCurrentEnvironment? current,
-        bool completeReadObservation = false)
+        bool completeReadObservation = false, Sr5RecoveryAction? preparing = null)
     {
         RecoveryOwner(owners, lease, stamp);
         var record = ReadPrivateRecord(path);
@@ -46,13 +46,14 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         if (!TryMaterializeRecord(record, out _, out _, out _, out bool migration) || migration
             || record.RetainedRuleSources is { CurrentEnvironment: null })
             throw new IOException("recovery_current_source_admission_unavailable");
-        // A synchronous screen read can share the exact complete stored-document
-        // admission already used by the private read. Its owner, record, archive
-        // and final observation fences still run. Writes keep fresh admission.
-        var read = completeReadObservation
+        // Reserve and Start can reuse the immutable document evaluation inside
+        // this first leased read. Only screens may borrow the decoded capture.
+        // The read scope ends before review, application and fresh publication.
+        bool preparingRest = preparing is Sr5RecoveryAction.Reserve or Sr5RecoveryAction.Start;
+        var read = completeReadObservation || (preparingRest && CanReuseRecoveryObservation)
             ? ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
                 deferFreeSpriteReadObservation: false, out ledger, out current, completeReadObservation: true,
-                lendCurrentRecoveryCapture: true)
+                lendCurrentRecoveryCapture: completeReadObservation)
             : ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out ledger, out current);
         if (read.Success && read.Value is { } saved && Tx.IsValidHistory(saved)) return saved;
         current?.Dispose(); current = null;
@@ -200,7 +201,8 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
             (WorkspaceDocument Document, Sr5RecoveryOperation Operation) next;
             {
-                var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out var ledger, out var environment);
+                var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out var ledger, out var environment,
+                    preparing: command.Request.Action);
                 using var current = environment;
                 var prior = Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command));
                 if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
