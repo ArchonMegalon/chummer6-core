@@ -272,7 +272,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             Record = record; Stored = stored; Recovery = recovery; Capture = capture; Execution = execution;
             _recordDigest = CharacterCreationFinalizationDigest.Compute(record); _slot = FileWorkspaceStore.ReadContinuationSlotUnderLease(path);
         }
-        private void ValidateStorageFence()
+        internal void ValidateStorageFence()
         {
             if (!_ownerStamp.IsValid || _ownerLease.Stamp != _ownerStamp || _ownerContext.Capture() != _ownerStamp
                 || !PathComparer.Equals(_store.TryGetPath(_ownerStamp.Owner, Stored.Id), _path)
@@ -287,6 +287,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             // Pre-publication write fences always use ValidateFinalFence instead.
             cancellationToken.ThrowIfCancellationRequested();
             ValidateStorageFence();
+            using var timing = StartupActivities8910.StartActivity("retained-read-revalidation");
             bool unchanged = Capture.SourcebookSelection is null
                 ? Execution.RevalidateDisplayObservation(Stored, Capture, _store._retainedCharacterQueries!, cancellationToken)
                 : Execution.Revalidate(Stored, Capture, _store._retainedCharacterQueries!, cancellationToken);
