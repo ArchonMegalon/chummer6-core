@@ -27,6 +27,8 @@ public sealed partial class InitialEdgeTests
     [TestMethod]
     [DataRow(Sr5RecoveryAction.Reserve, false)]
     [DataRow(Sr5RecoveryAction.Reserve, true)]
+    [DataRow(Sr5RecoveryAction.Start, false)]
+    [DataRow(Sr5RecoveryAction.Start, true)]
     [DataRow(Sr5RecoveryAction.Complete, false)]
     [DataRow(Sr5RecoveryAction.Complete, true)]
     public void Native_session_recovery_review_matches_uncached_quote_and_rechecks_owner(
@@ -36,12 +38,15 @@ public sealed partial class InitialEdgeTests
         using var live = fixture.Open();
         var owner = OwnerScope.LocalSingleUser;
         var request = fixture.Request(CharacterSr5HealingTrack.Stun);
-        if (action == Sr5RecoveryAction.Complete)
+        if (action is Sr5RecoveryAction.Start or Sr5RecoveryAction.Complete)
         {
             var reserved = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
             Assert.IsNull(reserved.Failure, reserved.Failure?.Code);
-            var start = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start };
-            var started = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(start), true, live.Canonical);
+            request = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start };
+        }
+        if (action == Sr5RecoveryAction.Complete)
+        {
+            var started = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, live.Review(request), true, live.Canonical);
             Assert.IsNull(started.Failure, started.Failure?.Code);
             var roll = request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Roll,
                 GameTimeUtc = started.Payload!.Operation.Activity.Started!.EligibleCompletionUtc };

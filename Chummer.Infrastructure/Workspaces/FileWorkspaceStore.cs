@@ -1596,10 +1596,9 @@ public sealed partial class FileWorkspaceStore :
         // has no replay inputs and cannot stand in for that validation.
         if ((campaignTagged || recovery is not null || !HasReadValidation(validationKey))
             && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
-                || !IsValidAuxiliaryState(id, contentRevision, document.AuxiliaryState, authorityRecovery)
+                || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, authorityRecovery)
                 || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                 || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
-                || !CharacterCreationCompletionTransaction.IsValidCurrentDocument(document, contentRevision, authorityRecovery)
                 || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
         {
             return CorruptRead();
@@ -1915,6 +1914,14 @@ public sealed partial class FileWorkspaceStore :
             current.AuxiliaryStateDigest,
             replacement.AuxiliaryStateDigest,
             StringComparison.Ordinal);
+    }
+
+    private static bool IsValidAuxiliaryStateAndCompletion(CharacterWorkspaceId id, long revision,
+        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery)
+    {
+        using var auxiliaryTiming = StartupActivities8910.StartActivity("auxiliary-validation");
+        using var predecode8991 = CharacterCreationValidationTiming8991.Begin(auxiliaryTiming);
+        return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery);
     }
 
     private static bool IsValidAuxiliaryState(

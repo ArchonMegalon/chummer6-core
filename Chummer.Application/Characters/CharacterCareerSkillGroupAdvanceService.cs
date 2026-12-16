@@ -30,8 +30,46 @@ public sealed class CharacterCareerSkillGroupAdvanceService :
                 "invalid_quote_request");
         }
 
-        CharacterCareerSkillGroupWorkspaceReadResult read =
-            _workspace.Read(request.WorkspaceId, request.Identity);
+        return ProjectQuote(request, _workspace.Read(request.WorkspaceId, request.Identity));
+    }
+
+    public IReadOnlyList<CharacterCareerSkillGroupQuoteResult> QuoteGroups(
+        CharacterWorkspaceId workspaceId, IReadOnlyList<CharacterCareerSkillGroupIdentity> identities,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(identities);
+        token.ThrowIfCancellationRequested();
+        var ids = identities.ToArray();
+        if (ids.Length < 2 || ids.Any(id => !IsValidQuoteRequest(new(workspaceId, id))))
+            return ids.Select(id => Quote(new(workspaceId, id), token)).ToArray();
+
+        using var operation = (_workspace as ICharacterCareerSkillGroupOperationScope)?.BeginSkillGroupOperation(token);
+        var batch = _workspace.ReadGroups(workspaceId, Array.AsReadOnly(ids), token);
+        token.ThrowIfCancellationRequested();
+        if (batch is not null && batch.Count != ids.Length)
+            throw new InvalidOperationException("The saved skill group list is incomplete.");
+
+        long? revision = null;
+        var results = new CharacterCareerSkillGroupQuoteResult[ids.Length];
+        for (int i = 0; i < ids.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var row = batch is null ? _workspace.Read(workspaceId, ids[i]) : batch[i];
+            if (row.Outcome == CharacterCareerSkillGroupWorkspaceOutcome.Available)
+            {
+                revision ??= row.CurrentWorkspaceRevision;
+                if (revision != row.CurrentWorkspaceRevision)
+                    throw new InvalidOperationException("The saved skill groups changed during review.");
+            }
+            results[i] = ProjectQuote(new(workspaceId, ids[i]), row);
+        }
+        token.ThrowIfCancellationRequested();
+        return results;
+    }
+
+    private static CharacterCareerSkillGroupQuoteResult ProjectQuote(
+        CharacterCareerSkillGroupQuoteRequest request, CharacterCareerSkillGroupWorkspaceReadResult read)
+    {
         if (read.Outcome != CharacterCareerSkillGroupWorkspaceOutcome.Available
             || read.CurrentWorkspaceRevision <= 0
             || read.Input is null)

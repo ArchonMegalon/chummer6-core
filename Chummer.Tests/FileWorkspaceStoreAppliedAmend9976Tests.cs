@@ -1326,8 +1326,27 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
         using (lease)
         {
-            var preview = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+            int thread = Environment.CurrentManagedThreadId;
+            int imports = 0, admissions = 0;
+            WorkspaceWizardResult preview;
+            using (var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId != thread) return;
+                    if (activity.OperationName == "record-rule-sources") admissions++;
+                    if (activity.OperationName == "record-capture-import") imports++;
+                }
+            })
+            {
+                ActivitySource.AddActivityListener(listener);
+                preview = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+            }
             Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+            Assert.AreEqual(2, admissions, "Both retained read boundaries must still run.");
+            Assert.AreEqual(1, imports, "The same portable archive should be decoded once per preview.");
             Assert.IsNotNull(preview.Command);
             var path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
             byte[] unchanged = File.ReadAllBytes(path);

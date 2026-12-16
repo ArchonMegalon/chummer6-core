@@ -240,11 +240,15 @@ public sealed partial class FileWorkspaceStore
 
     private SessionConditionTransferBinding RecoverySessionBinding(string path, WorkspaceStoredDocument saved,
         GearCurrentEnvironment? current, OwnerContextStamp stamp,
-        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        bool readObservationValidated = false)
     {
         if (current is null || saved.ContentRevision != saved.SavedRevision || HasPendingGearEquipment(saved))
             throw new IOException("recovery_session_retained_source_required");
-        var authority = project(saved, RecoverySources(current, null!), ConditionEnvironmentDigest(current),
+        // Only a complete, immutable read can supply the opening observation.
+        // Sourcebook selection, writes and absence checks still validate afresh.
+        var sources = RecoverySources(current, null!, readObservationValidated && CanReuseRecoveryObservation);
+        var authority = project(saved, sources, ConditionEnvironmentDigest(current),
             LearningContext5703(current, saved));
         SessionPlayInitialConditionSource5412.Validate(authority);
         return new(authority, saved.ContentRevision, saved.SavedRevision, saved.LocalHistory!.IncarnationId,
@@ -263,7 +267,8 @@ public sealed partial class FileWorkspaceStore
         var saved = ReadRecoveryUnderLease(path, request.WorkspaceId, owners, lease, stamp, out _, out var environment,
             completeReadObservation: true);
         using var current = environment;
-        var binding = RecoverySessionBinding(path, saved, current, stamp, project);
+        var binding = RecoverySessionBinding(path, saved, current, stamp, project,
+            readObservationValidated: true);
         var resolution = current is null ? null : RecoveryResolution(current, readObservationValidated: false);
         string runtime = RecoveryRuntime(current);
         string sourceBinding = RecoveryBinding(path, stamp, saved, current);
@@ -332,7 +337,8 @@ public sealed partial class FileWorkspaceStore
             || saved.LocalHistory?.IncarnationId != intent.Review.Canonical.IncarnationId
             || ReadContinuationSlotUnderLease(path) != intent.Review.Canonical.SlotGeneration)
             throw new IOException("recovery_committed_state_changed");
-        var binding = RecoverySessionBinding(path, saved, current, stamp, project);
+        var binding = RecoverySessionBinding(path, saved, current, stamp, project,
+            readObservationValidated: true);
         var receipt = new SessionNaturalRecoveryReceipt(intent, original, binding.Authority,
             SessionNaturalRecoveryRules.CanonicalCondition(binding.Authority), "");
         receipt = receipt with { Digest = SessionPlayEncoding.Digest(receipt) };
