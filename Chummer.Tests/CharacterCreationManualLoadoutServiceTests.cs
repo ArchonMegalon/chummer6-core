@@ -165,16 +165,13 @@ public sealed class CharacterCreationManualLoadoutServiceTests
         using (var cancellation = new CancellationTokenSource())
         {
             writes.AfterFlush = cancellation.Cancel;
-            var returned = completion.Apply(owner, apply, cancellation.Token);
-            string applyDiagnostic = $"Apply returned Outcome={returned.Outcome}; Blockers=[{string.Join(",", returned.Blockers)}]; "
-                + $"HasReceipt={returned.Value is not null}.";
+            // The temporary file is flushed, but the saved runner has not been replaced.
+            var canceled = Assert.ThrowsExactly<OperationCanceledException>(
+                () => completion.Apply(owner, apply, cancellation.Token));
             Assert.IsTrue(cancellation.IsCancellationRequested,
-                $"Completion did not reach the AfterFlush cancellation hook (saveArmor={saveArmor}). {applyDiagnostic}");
-            // Completion reconciles canceled writes against the durable receipt before returning.
-            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, returned.Outcome, applyDiagnostic);
-            Assert.IsNull(returned.Value, applyDiagnostic);
-            CollectionAssert.AreEqual(new[] { CharacterCreationFinalizationBlockers.AtomicPersistenceRejected },
-                returned.Blockers.ToArray(), applyDiagnostic);
+                $"Completion did not reach the AfterFlush cancellation hook (saveArmor={saveArmor}).");
+            Assert.AreEqual(cancellation.Token, canceled.CancellationToken);
+            Assert.AreEqual(0, owners.ActiveLeases);
             Assert.AreEqual(manualWrites, writes.Replacements);
             AssertUnchanged(context, filesBeforeCompletion);
         }
