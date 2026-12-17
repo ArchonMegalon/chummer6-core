@@ -503,6 +503,147 @@ public sealed class CharacterCreationFinalizationServiceTests
     }
 
     [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", null, "A")]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Troll", null, "B")]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Ork", "Oni", "A")]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Ork", "Oni", "B")]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", "Cyclops", "A")]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", null, "B")]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Dwarf", "Menehune", "A")]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Dwarf", "Menehune", "B")]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Dwarf", "Hanuman", "A")]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Dwarf", "Hanuman", "B")]
+    public void Stock_heritage_preserves_cost_stats_grants_and_identity_after_cold_finalization(
+        string method, string metatype, string? variant, string rank)
+    {
+        var ranks = new Dictionary<string, string>
+        {
+            [CharacterCreationPriorityCategoryIds.Heritage] = rank,
+            [CharacterCreationPriorityCategoryIds.Talent] = "E",
+            [CharacterCreationPriorityCategoryIds.Attributes] = rank == "A" ? "B" : "A",
+            [CharacterCreationPriorityCategoryIds.Skills] = rank == "C" ? "B" : "C",
+            [CharacterCreationPriorityCategoryIds.Resources] = "D"
+        };
+        using var context = ReadyContext.Create(true, buildMethod: method, rankAssignments: ranks,
+            metatypeName: metatype, metavariantName: variant, amendSettings: variant is null ? null : profile =>
+            {
+                if (!profile.Element("books")!.Elements("book").Any(book => book.Value == "RF"))
+                    profile.Element("books")!.Add(new XElement("book", "RF"));
+            });
+        var before = context.Store.Get(context.WorkspaceId).Value!;
+        var prerequisite = before.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft!;
+        var heritage = prerequisite.HeritageSelection!;
+        var data = Path.Combine(ReadyContext.FindCoreRoot(), "Chummer", "data");
+        var parent = XDocument.Load(Path.Combine(data, "metatypes.xml")).Root!.Element("metatypes")!
+            .Elements("metatype").Single(node => node.Element("name")!.Value == metatype);
+        var source = variant is null ? parent : parent.Element("metavariants")!.Elements("metavariant")
+            .Single(node => node.Element("name")!.Value == variant);
+        var priority = XDocument.Load(Path.Combine(data, "priorities.xml")).Root!.Element("priorities")!
+            .Elements("priority").Single(node => node.Element("category")!.Value == "Heritage"
+                && node.Element("value")!.Value == rank).Element("metatypes")!.Elements("metatype")
+            .Single(node => node.Element("name")!.Value == metatype);
+        var choice = variant is null ? priority : priority.Element("metavariants")!.Elements("metavariant")
+            .Single(node => node.Element("name")!.Value == variant);
+        Assert.AreEqual(int.Parse(choice.Element("karma")!.Value), heritage.KarmaCost);
+        Assert.AreEqual(int.Parse(choice.Element("value")!.Value), heritage.SpecialAttributePoints);
+        Assert.AreEqual(heritage.KarmaCost, prerequisite.CreationKarmaUsed);
+        Assert.AreEqual(heritage.KarmaCost, before.Document.AuxiliaryState.CharacterCreationAttributesDraft!.CreationKarmaUsed);
+        Assert.AreEqual(parent.Element("id")!.Value, heritage.MetatypeSourceId);
+        Assert.AreEqual(variant is null ? null : source.Element("id")!.Value, heritage.MetavariantSourceId);
+        CollectionAssert.AreEqual(source.Element("qualities")!.Elements().Elements("quality").Select(node => node.Value).ToArray(),
+            heritage.RacialQualitySources!.Select(row => row.Reference).ToArray());
+
+        using var coldDraft = context.Restart();
+        var state = coldDraft.Finalizer.Load(new(context.WorkspaceId)).Value!;
+        var review = coldDraft.Finalizer.Review(new(state.Binding) { StartingCash = FixtureCashChoice(coldDraft) }).Value!;
+        Assert.IsTrue(review.CanConfirm, string.Join(",", review.Blockers));
+        var command = new CharacterCreationFinalizationConfirmRequest(state.Binding, review.PreviewDigest,
+            review.Plan!.PlanDigest, "stock-heritage-finalization", true) { StartingCash = review.Plan.StartingCash };
+        var applied = coldDraft.Finalizer.Confirm(command);
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied, applied.Outcome, string.Join(",", applied.Blockers));
+        using var cold = context.Restart();
+        var reopened = cold.Store.Get(context.WorkspaceId).Value!;
+        var root = XElement.Parse(reopened.Document.Content);
+        Assert.IsTrue(CharacterMetatypeIdentity.TryRead(root, out var savedName, out var savedId, out var savedVariant, out var savedVariantId));
+        Assert.AreEqual(metatype, savedName);
+        Assert.AreEqual(Guid.Parse(heritage.MetatypeSourceId), savedId);
+        Assert.AreEqual(variant ?? string.Empty, savedVariant);
+        Assert.AreEqual(Guid.Parse(heritage.MetavariantSourceId ?? Guid.Empty.ToString("D")), savedVariantId);
+        Assert.AreEqual(root.Element("metatypeguid")!.Value, root.Element("metatypeid")!.Value);
+        Assert.AreEqual(root.Element("metavariantguid")!.Value, root.Element("metavariantid")!.Value);
+        Assert.AreEqual(heritage.KarmaCost.ToString(), root.Element("metatypebp")!.Value);
+        foreach (var attribute in heritage.Attributes.Where(row => row.AttributeId is "BOD" or "AGI" or "REA" or "STR" or "CHA" or "INT" or "LOG" or "WIL"))
+        {
+            string prefix = attribute.AttributeId.ToLowerInvariant();
+            var saved = root.Element("attributes")!.Elements("attribute").Single(node => node.Element("name")!.Value == attribute.AttributeId);
+            Assert.AreEqual(source.Element(prefix + "min")!.Value, saved.Element("metatypemin")!.Value);
+            Assert.AreEqual(source.Element(prefix + "max")!.Value, saved.Element("metatypemax")!.Value);
+            Assert.AreEqual(source.Element(prefix + "aug")!.Value, saved.Element("metatypeaugmax")!.Value);
+        }
+        foreach (var racial in heritage.RacialQualitySources!)
+        {
+            var saved = root.Element("qualities")!.Elements("quality").Single(node => node.Element("sourceid")!.Value == racial.SourceId);
+            Assert.AreEqual("Metatype", saved.Element("qualitysource")!.Value);
+            Assert.AreEqual(racial.Name, saved.Element("name")!.Value);
+        }
+        foreach (var (field, type) in new[] { ("armor", "Armor"), ("reach", "Reach"), ("lifestylecost", "LifestyleCost") })
+        {
+            var expected = source.Element("bonus")?.Element(field);
+            var saved = root.Element("improvements")!.Elements("improvement")
+                .Where(node => node.Element("improvementsource")?.Value == "Metatype"
+                    && node.Element("improvementttype")?.Value == type).ToArray();
+            Assert.AreEqual(expected is null ? 0 : 1, saved.Length);
+            if (expected is not null)
+            {
+                Assert.AreEqual(expected.Value, saved[0].Element("val")!.Value);
+                Assert.AreEqual(heritage.MetavariantSourceId ?? heritage.MetatypeSourceId, saved[0].Element("sourcename")!.Value);
+            }
+        }
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Replayed, cold.Finalizer.Confirm(command).Outcome);
+        Assert.AreEqual(reopened.ContentRevision, cold.Store.Get(context.WorkspaceId).Value!.ContentRevision);
+        Assert.AreEqual(reopened.Document.Content, cold.Store.Get(context.WorkspaceId).Value!.Document.Content);
+    }
+
+    [TestMethod]
+    public void Confirmed_heritage_change_reconciles_both_aliases_and_rejects_conflicting_original_aliases()
+    {
+        using var context = ReadyContext.Create(true);
+        var draft = context.Store.Get(context.WorkspaceId).Value!.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft!;
+        var parent = XDocument.Load(Path.Combine(ReadyContext.FindCoreRoot(), "Chummer", "data", "metatypes.xml"))
+            .Root!.Element("metatypes")!.Elements("metatype").Single(node => node.Element("name")!.Value == "Ork");
+        var child = parent.Element("metavariants")!.Elements("metavariant").Single(node => node.Element("name")!.Value == "Oni");
+        var selected = draft.HeritageSelection! with { Kind = CharacterCreationPriorityChildKinds.Metavariant,
+            MetatypeSourceId = parent.Element("id")!.Value, MetatypeName = parent.Element("name")!.Value,
+            MetavariantSourceId = child.Element("id")!.Value, MetavariantName = child.Element("name")!.Value };
+        var root = new XElement("character", new XElement("metatype", draft.HeritageSelection!.MetatypeName),
+            new XElement("metatypeid", draft.HeritageSelection.MetatypeSourceId),
+            new XElement("metatypeguid", draft.HeritageSelection.MetatypeSourceId),
+            new XElement("metavariantid", Guid.Empty), new XElement("metavariantguid", Guid.Empty));
+        CharacterCreationCompletionFinalizationProjector.CompilePrerequisiteSelection(root, draft with { HeritageSelection = selected });
+        Assert.IsTrue(CharacterMetatypeIdentity.TryRead(root, out var name, out var id, out var variant, out var variantId));
+        Assert.AreEqual(selected.MetatypeName, name);
+        Assert.AreEqual(Guid.Parse(selected.MetatypeSourceId), id);
+        Assert.AreEqual(selected.MetavariantName, variant);
+        Assert.AreEqual(Guid.Parse(selected.MetavariantSourceId!), variantId);
+        CharacterCreationHeritageGraph832.ApplyIdentity(root, draft.HeritageSelection);
+        Assert.IsTrue(CharacterMetatypeIdentity.TryRead(root, out _, out _, out var clearedName, out var clearedId));
+        Assert.AreEqual(string.Empty, clearedName);
+        Assert.AreEqual(Guid.Empty, clearedId);
+        foreach (int index in Enumerable.Range(0, 5))
+        {
+            var bad = new XElement(root);
+            if (index == 0) bad.Element("metatypeid")!.Value = selected.MetatypeSourceId;
+            if (index == 1) bad.Element("metavariantid")!.Value = selected.MetavariantSourceId!;
+            if (index == 2) bad.Add(new XElement("metatypeid", draft.HeritageSelection.MetatypeSourceId));
+            if (index == 3) bad.Element("metavariantguid")!.Value = "not-a-guid";
+            if (index == 4) bad.Element("metatypeid")!.Name = XName.Get("metatypeid", "urn:lookalike");
+            string original = bad.ToString();
+            Assert.ThrowsExactly<InvalidDataException>(() => CharacterCreationHeritageGraph832.ApplyIdentity(bad, selected));
+            Assert.AreEqual(original, bad.ToString());
+        }
+    }
+
+    [TestMethod]
     public void Warm_file_reads_reject_same_length_archive_tampering_and_return_fresh_graphs()
     {
         using var context = ReadyContext.Create(true);
@@ -3012,7 +3153,8 @@ public sealed class CharacterCreationFinalizationServiceTests
             IReadOnlyList<string>? playerChosenAttributeIds = null,
             Action<string>? prepareSource = null,
             IReadOnlyList<string>? spellSourceIds = null,
-            OwnerScope? sourcebooksOwner800 = null)
+            OwnerScope? sourcebooksOwner800 = null,
+            string? metavariantName = null)
         {
             string directory = Path.Combine(
                 Path.GetTempPath(),
@@ -3061,7 +3203,8 @@ public sealed class CharacterCreationFinalizationServiceTests
                     includeGearReview,
                     includeNonEmptyPurchases,
                     replayChecks, talentValue, mysticPowerPoints, talentRank, talentGroupName, qualityName,
-                    rankAssignments, includeSkillPurchase, traditionName, metatypeName, playerChosenAttributeIds, spellSourceIds);
+                    rankAssignments, includeSkillPurchase, traditionName, metatypeName, playerChosenAttributeIds, spellSourceIds,
+                    metavariantName);
                 if (sourcebooksOwner800 is null) FinishSourcebooks800(store);
                 else
                 {
@@ -3213,7 +3356,8 @@ public sealed class CharacterCreationFinalizationServiceTests
             string traditionName = "Hermetic",
             string metatypeName = "Human",
             IReadOnlyList<string>? playerChosenAttributeIds = null,
-            IReadOnlyList<string>? spellSourceIds = null)
+            IReadOnlyList<string>? spellSourceIds = null,
+            string? metavariantName = null)
         {
             var prerequisites = new CharacterCreationPrerequisiteService(store, queries, resolver);
             CharacterCreationPrerequisiteState prerequisite = prerequisites.Load(new(workspaceId)).Value!;
@@ -3231,7 +3375,7 @@ public sealed class CharacterCreationFinalizationServiceTests
                           && option.Rank == ranks[CharacterCreationPriorityCategoryIds.Heritage]);
             CharacterCreationPriorityHeritageOptionProjection heritage = heritageRank.HeritageOptions.First(
                 option => option.IsEnabled
-                                 && option.MetavariantSourceId is null
+                                 && option.MetavariantName == metavariantName
                                  && option.MetatypeName == metatypeName);
             CharacterCreationPriorityOptionProjection talentRank = prerequisite.Authority.Options.Single(
                 option => option.CategoryId == CharacterCreationPriorityCategoryIds.Talent
@@ -3508,7 +3652,7 @@ public sealed class CharacterCreationFinalizationServiceTests
                 new CharacterCreationGearService(store, resolver), resolver);
         }
 
-        private static string FindCoreRoot()
+        internal static string FindCoreRoot()
         {
             DirectoryInfo? current = new(AppDomain.CurrentDomain.BaseDirectory);
             while (current is not null)

@@ -170,6 +170,11 @@ public sealed record CharacterCreationPriorityHeritageOptionProjection(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterCreationTalentQualitySource>? RacialQualitySources { get; init; }
 
+    // Exact nested declaration for automatic variant grants. Null retains the
+    // canonical bytes of older drafts that use the resistance-only compiler.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationMetatypeOptionProjection? RacialGrantMetatype { get; init; }
+
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationMetatypeBaseBonuses? BaseBonuses { get; init; }
 }
@@ -608,6 +613,9 @@ public sealed record CharacterCreationPriorityHeritageSelection(
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterCreationTalentQualitySource>? RacialQualitySources { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterCreationMetatypeOptionProjection? RacialGrantMetatype { get; init; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterCreationMetatypeBaseBonuses? BaseBonuses { get; init; }

@@ -14,8 +14,7 @@ public static partial class CharacterCreationCompletionFinalizationProjector
         bool selectedEffectsV1 = false)
     {
         var heritage = prerequisite.HeritageSelection!;
-        SetDirect(root, "metatype", heritage.MetatypeName);
-        SetDirect(root, "metavariant", heritage.MetavariantName ?? string.Empty);
+        CharacterCreationHeritageGraph832.ApplyIdentity(root, heritage);
         if (selectedEffectsV1)
         {
             SetDirect(root, "buildmethod", prerequisite.BuildMethod);

@@ -8,6 +8,60 @@ namespace Chummer.Application.Characters;
 // admitted separately; merely holding the draft is never execution evidence.
 internal static class CharacterCreationHeritageGraph832
 {
+    internal static bool HasValidIdentity(string kind, string parentId, string? variantId,
+        string parentName, string? variantName)
+    {
+        if (!CanonicalId(parentId) || string.IsNullOrWhiteSpace(parentName)
+            || parentName != parentName.Trim()) return false;
+        return kind == CharacterCreationPriorityChildKinds.Metatype
+            ? variantId is null && variantName is null
+            : kind == CharacterCreationPriorityChildKinds.Metavariant
+                && CanonicalId(variantId) && variantId != parentId
+                && !string.IsNullOrWhiteSpace(variantName) && variantName == variantName.Trim();
+    }
+
+    private static bool CanonicalId(string? value) => Guid.TryParseExact(value, "D", out var id)
+        && id != Guid.Empty && value == id.ToString("D");
+
+    internal static void ApplyIdentity(XElement root, CharacterCreationPriorityHeritageSelection heritage)
+    {
+        if (!HasValidIdentity(heritage.Kind, heritage.MetatypeSourceId, heritage.MetavariantSourceId,
+                heritage.MetatypeName, heritage.MetavariantName))
+            throw new InvalidDataException("Invalid selected heritage identity.");
+        // A confirmed change owns both saved aliases. Validate the original pair
+        // before replacing it; conflicting, duplicate or malformed aliases cannot
+        // be repaired into apparently authoritative source evidence.
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string field in new[] { "metatype", "metavariant", "metatypeguid", "metatypeid", "metavariantguid", "metavariantid" })
+        {
+            var nodes = root.Elements().Where(node => node.Name.LocalName == field).Take(2).ToArray();
+            if (nodes.Length > 1 || nodes.Length == 1 && (nodes[0].Name != field
+                || nodes[0].HasAttributes || nodes[0].HasElements || nodes[0].Value != nodes[0].Value.Trim()))
+                throw new InvalidDataException("Invalid saved heritage identity.");
+            fields[field] = nodes.FirstOrDefault()?.Value ?? string.Empty;
+        }
+        foreach (string prefix in new[] { "metatype", "metavariant" })
+        {
+            Guid? identity = null;
+            foreach (string suffix in new[] { "guid", "id" })
+            {
+                string value = fields[prefix + suffix];
+                if (value.Length == 0) continue;
+                if (!Guid.TryParseExact(value, "D", out var parsed) || identity.HasValue && identity != parsed)
+                    throw new InvalidDataException("Contradictory saved heritage aliases.");
+                identity = parsed;
+            }
+        }
+        CharacterCreationFinalizationProjector.SetDirect(root, "metatype", heritage.MetatypeName);
+        CharacterCreationFinalizationProjector.SetDirect(root, "metavariant", heritage.MetavariantName ?? string.Empty);
+        foreach (string suffix in new[] { "guid", "id" })
+        {
+            CharacterCreationFinalizationProjector.SetDirect(root, "metatype" + suffix, heritage.MetatypeSourceId);
+            CharacterCreationFinalizationProjector.SetDirect(root, "metavariant" + suffix,
+                heritage.MetavariantSourceId ?? Guid.Empty.ToString("D"));
+        }
+    }
+
     internal static void ApplyMovement(XElement root, CharacterCreationPriorityHeritageSelection heritage)
     {
         if (heritage.Movement.IsSpecial) return;

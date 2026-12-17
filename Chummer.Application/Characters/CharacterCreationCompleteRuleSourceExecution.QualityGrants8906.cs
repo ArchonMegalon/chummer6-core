@@ -69,6 +69,8 @@ internal static class CharacterCreationQualityGrantExecution8906
             if (matches is not [var originalHeritage] || !originalHeritage.IsEnabled || originalHeritage.Blockers.Count != 0
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
                     originalHeritage.RacialQualitySources, heritage.RacialQualitySources)
+                || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    originalHeritage.RacialGrantMetatype, heritage.RacialGrantMetatype)
                 || heritage.RacialQualitySources is null && (heritage.MetatypeName != "Human" || heritage.MetavariantSourceId is not null))
                 return false;
             var racial = heritage.RacialQualitySources ?? [];
@@ -108,8 +110,10 @@ internal static class CharacterCreationQualityGrantExecution8906
             }
             if (racial.Count != 0)
             {
-                if (!CharacterCreationPriorityRacialQualities.TryProject(racial, prerequisite.DraftDigest, out var nodes)) return false;
+                if (!CharacterCreationPriorityRacialQualities.TryProjectCurrent(racial, prerequisite.DraftDigest,
+                    out var nodes, out var racialEffects, heritage.RacialGrantMetatype)) return false;
                 expectedQualities.AddRange(nodes);
+                expectedEffects.AddRange(racialEffects);
             }
             var qualityDeltas = deltas.Where(row => row.Kind == CharacterCreationFinalizationDeltaKinds.Quality).ToArray();
             if (qualityDeltas.Length != evaluated.Selections.Count + racial.Count + granted.Count

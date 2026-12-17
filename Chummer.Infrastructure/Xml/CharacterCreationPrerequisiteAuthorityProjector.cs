@@ -1196,7 +1196,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         {
             if (!heritageSources.TryGetValue(sourceNode, out source))
             {
-                source = ReadHeritageSource(sourceNode, sourceWriter);
+                source = ReadHeritageSource(sourceNode, sourceWriter, enabledSourcebooks);
                 heritageSources.Add(sourceNode, source);
             }
             sourceDigest = source.Digest;
@@ -1255,15 +1255,14 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
 
         string childDigest = RawDigest(sourceWriter.Serialize(priorityChild));
         string selectionId = $"{prioritySourceId}:heritage:{order}";
-        string[] anchors =
-        [
-            $"priorities.xml#priority:{prioritySourceId}:heritage:{order}",
+        string[] sourceAnchors = source?.VariantSourceAnchorIds ?? [
             string.IsNullOrEmpty(metatypeSourceId)
                 ? $"metatypes.xml#unresolved:{metatypeName}"
                 : metavariantSourceId is null
                     ? $"metatypes.xml#metatype:{metatypeSourceId}"
                     : $"metatypes.xml#metatype:{metatypeSourceId}:metavariant:{metavariantSourceId}"
         ];
+        string[] anchors = [$"priorities.xml#priority:{prioritySourceId}:heritage:{order}", .. sourceAnchors];
         string[] normalized = blockers.Distinct(StringComparer.Ordinal)
             .OrderBy(item => item, StringComparer.Ordinal)
             .ToArray();
@@ -1290,9 +1289,16 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         };
     }
 
-    private static HeritageSourceProjection ReadHeritageSource(XElement node, SourceXmlWriter writer)
+    private static HeritageSourceProjection ReadHeritageSource(XElement node, SourceXmlWriter writer,
+        IReadOnlyList<string> enabledSourcebooks)
     {
         string digest = RawDigest(writer.Serialize(node));
+        if (node.Name == "metavariant" && node.Parent?.Parent is { } parent
+            && TryReadNormalizedScalar(node, "id", out string variantId)
+            && CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(parent, variantId, enabledSourcebooks,
+                out var variant, writer.SourceExecutionSchema))
+            return new(digest, Guid.Parse(variant.OptionId), true, variant.Attributes.ToArray(), false, variant.Movement,
+                variant.SourceAnchorIds.ToArray());
         Guid sourceId = Guid.Empty;
         CharacterCreationMetatypeAttributeProjection[] attributes = [];
         bool halves = false;
@@ -1320,7 +1326,8 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         bool HasValidFields,
         CharacterCreationMetatypeAttributeProjection[] Attributes,
         bool Halves,
-        CharacterCreationMetatypeMovementProjection Movement);
+        CharacterCreationMetatypeMovementProjection Movement,
+        string[]? VariantSourceAnchorIds = null);
 
     private static bool TryProjectTalentOptions(
         XElement row,

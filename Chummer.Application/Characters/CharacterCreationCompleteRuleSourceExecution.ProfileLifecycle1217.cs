@@ -44,19 +44,35 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             add("nuyenperbpwftp", null, new { Operation = "creation-excludes-career-exchange", prerequisite,
                 Created = false, Rate = rate }, null);
 
-        if (draft.HeritageSelection is { MetavariantSourceId: null } heritage
+        if (draft.HeritageSelection is { } heritage
             && context.TryResolveCreationMetatypeCatalog(out var metatypes) && metatypes.IsAuthoritative
             && metatypes.SourceContext.SettingsProfileId == prerequisite.SettingsProfileId
             && metatypes.SourceContext.RawProfileInputsDigest == prerequisite.RawProfileInputsDigest
             && metatypes.SourceContext.MetatypeKarmaMultiplier is int multiplier
-            && metatypes.Options.Where(option => option.OptionId == heritage.MetatypeSourceId).ToArray() is [var selected]
-            && selected.IsEnabled && selected.Blockers.Count == 0)
+            && CharacterCreationHeritageGraph832.HasValidIdentity(heritage.Kind, heritage.MetatypeSourceId,
+                heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName))
         {
-            // The catalogue's real policy gate and checked BP * multiplier
-            // projection execute even for Priority. Do not call this inactive.
-            var calculation = new { metatypes.SourceContext, selected.OptionId, selected.BaseKarma, selected.KarmaCost };
-            add("metatypecostskarma", null, calculation, true);
-            add("metatypecostskarmamultiplier", null, calculation, multiplier);
+            if (heritage.MetavariantSourceId is null
+                && CharacterCreationMetatypeSelectionRules.Resolve(metatypes, heritage.MetatypeSourceId, null) is { } selected
+                && selected.Label == heritage.MetatypeName)
+            {
+                var calculation = new { metatypes.SourceContext, selected.OptionId, selected.BaseKarma, selected.KarmaCost };
+                add("metatypecostskarma", null, calculation, true);
+                add("metatypecostskarmamultiplier", null, calculation, multiplier);
+            }
+            else if (heritage.MetavariantSourceId is not null
+                && metatypes.SourceContext.RawMetatypesXmlDigest == prerequisite.RawMetatypesXmlDigest
+                && metatypes.SourceContext.EffectiveMetatypesInputsDigest == prerequisite.EffectiveMetatypesInputsDigest)
+            {
+                // The freshly executed prerequisite binds the exact nested
+                // occurrence. This is only a candidate capability: the retained
+                // source executor must resolve that child and execute its checked
+                // BP * multiplier; neither parent BP nor Priority Karma substitutes.
+                var candidate = new { metatypes.SourceContext, heritage.MetatypeSourceId,
+                    heritage.MetavariantSourceId, heritage.MetatypeSourceNodeDigest, draft.DraftDigest };
+                add("metatypecostskarma", null, candidate, true);
+                add("metatypecostskarmamultiplier", null, candidate, multiplier);
+            }
         }
 
         if (request.Selections.SkillKarmaPurchases is not null
