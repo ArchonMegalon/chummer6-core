@@ -15,6 +15,22 @@ public sealed partial class FileWorkspaceStore : ICharacterAugmentationPurchaseC
         CharacterAugmentationPurchaseCommand command,
         ICharacterAugmentationPurchaseAuthority authority,
         CancellationToken cancellationToken = default)
+        => CommitAugmentationUnderLease(owner, workspaceId, null, command, authority, cancellationToken);
+
+    public CharacterAugmentationPurchaseCommitResult CommitAugmentationPurchaseForIncarnation(
+        OwnerScope owner, CharacterWorkspaceId workspaceId, string expectedIncarnationId,
+        CharacterAugmentationPurchaseCommand command,
+        ICharacterAugmentationPurchaseAuthority authority,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(expectedIncarnationId);
+        return CommitAugmentationUnderLease(owner, workspaceId, expectedIncarnationId, command, authority, cancellationToken);
+    }
+
+    private CharacterAugmentationPurchaseCommitResult CommitAugmentationUnderLease(
+        OwnerScope owner, CharacterWorkspaceId workspaceId, string? expectedIncarnationId,
+        CharacterAugmentationPurchaseCommand command,
+        ICharacterAugmentationPurchaseAuthority authority, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(authority);
@@ -24,11 +40,22 @@ public sealed partial class FileWorkspaceStore : ICharacterAugmentationPurchaseC
             return new(true, "The purchase does not belong to this runner and owner.");
         string? path = TryGetPath(owner, workspaceId);
         if (path is null) throw new IOException("The saved runner is unavailable.");
-        using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path);
+        using WorkspaceOperationLease operation = AcquireWorkspaceOperation(owner, path, cancellationToken: cancellationToken);
         var read = ReadWorkspaceUnderLease(owner, workspaceId, path, out var delegatedEditLedger);
         if (!read.Success || read.Value is not { } saved)
             throw new IOException("The saved runner could not be verified.");
         cancellationToken.ThrowIfCancellationRequested();
+        if (expectedIncarnationId is not null && saved.LocalHistory?.IncarnationId != expectedIncarnationId)
+            return new(true, "This runner was replaced. Review the purchase again.");
+        // A corrupt decision must still prevent application. Contradictory purchase
+        // history cannot be presented as a definite rejection to the caller.
+        if (AugmentationNoEffectDecisionExists(AugmentationNoEffectDecisionPath(path, command.Binding.OperationId)))
+        {
+            if (!TryReadAugmentationLedger(saved.Document.Content, saved.ContentRevision, out var ledger, workspaceId.Value)
+                || ledger.ContainsKey(command.Binding.OperationId))
+                throw new IOException("The purchase records could not be reconciled.");
+            return new(true, "This purchase was closed and cannot be submitted again.");
+        }
         if (authority.LookupAugmentation(saved.Document.Content, command).AlreadyApplied)
             return new(false);
         if (saved.ContentRevision != command.ExpectedContentRevision
