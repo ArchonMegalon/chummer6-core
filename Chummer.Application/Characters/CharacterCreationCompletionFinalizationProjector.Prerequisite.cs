@@ -11,11 +11,14 @@ public static partial class CharacterCreationCompletionFinalizationProjector
     // private priority-grant/source evaluator. These are compiled facts, not a
     // replacement for its fresh source replay or permission to change the draft.
     internal static void CompilePrerequisiteSelection(XElement root, CharacterCreationPrerequisiteDraft prerequisite,
-        bool selectedEffectsV1 = false)
+        bool selectedEffectsV1 = false, string? ruleSourceExecutionSchema = null)
     {
         var heritage = prerequisite.HeritageSelection!;
-        SetDirect(root, "metatype", heritage.MetatypeName);
-        SetDirect(root, "metavariant", heritage.MetavariantName ?? string.Empty);
+        // Full V1 replay still compiles Priority, but shares the historical
+        // effects proof's absence of identity aliases that were never saved.
+        CharacterCreationHeritageGraph832.ApplyIdentity(root, heritage,
+            preserveMissingAliases: selectedEffectsV1
+                || ruleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1);
         if (selectedEffectsV1)
         {
             SetDirect(root, "buildmethod", prerequisite.BuildMethod);

@@ -678,7 +678,10 @@ public sealed partial class CharacterCreationPrerequisiteService :
             return null;
         }
         CharacterCreationPriorityHeritageOptionProjection selected = matches[0];
-        if (!selected.IsEnabled || selected.Blockers.Count != 0)
+        // Stock Ork C contains signed costs. Retain the source value in the
+        // catalog, but downstream quality bindings currently require nonnegative
+        // pre-quality Karma. Do not approve a draft that those contracts reject.
+        if (!selected.IsEnabled || selected.Blockers.Count != 0 || selected.KarmaCost < 0)
         {
             blockers.Add(CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported);
             foreach (string blocker in selected.Blockers)
@@ -703,6 +706,7 @@ public sealed partial class CharacterCreationPrerequisiteService :
         {
             Movement = selected.Movement,
             RacialQualitySources = selected.RacialQualitySources,
+            RacialGrantMetatype = selected.RacialGrantMetatype,
             BaseBonuses = selected.BaseBonuses
         };
     }
@@ -1182,7 +1186,8 @@ public sealed partial class CharacterCreationPrerequisiteService :
                         StringComparison.Ordinal)
                         ? option.TalentOptions.Count == 0 || option.HeritageOptions.Count != 0
                     : option.TalentOptions.Count != 0)
-                || option.HeritageOptions.Any(child => !IsValidHeritageOption(child))
+                || option.HeritageOptions.Any(child => !IsValidHeritageOption(child)
+                    || child.IsEnabled && (long)creationKarmaTotal - child.KarmaCost > int.MaxValue)
                 || option.TalentOptions.Any(child => !IsValidTalentOption(
                     child,
                     authority.EffectiveSkillsInputsDigest)))
@@ -1207,19 +1212,25 @@ public sealed partial class CharacterCreationPrerequisiteService :
                && option.SpecialAttributePoints >= 0
                && (option.KarmaCost >= 0
                    || option.Kind == CharacterCreationPriorityChildKinds.Metavariant
-                   && !option.IsEnabled
-                   && option.Blockers is { Count: > 0 })
+                   && ((!option.IsEnabled && option.Blockers is { Count: > 0 })
+                       // Preserve a source-bound signed row without making the
+                       // whole catalog unavailable. Selection remains blocked
+                       // until the complete budget pipeline supports credits.
+                       || option.IsEnabled && CharacterCreationPriorityRacialQualities.TryProject(
+                           option.RacialQualitySources, option.PriorityChildNodeDigest, out _, option.RacialGrantMetatype)))
                && option.Attributes is not null
                && IsValidMovement(option.Movement)
                && option.Blockers is not null
                && option.IsEnabled == (option.Blockers.Count == 0)
+               && CharacterCreationPriorityRacialQualities.MatchesVariantGrantContext(option.RacialGrantMetatype,
+                   option.MetatypeSourceId, option.MetavariantSourceId, option.MetatypeName, option.MetavariantName)
                && option.SourceAnchorIds is { Count: > 0 }
                && CharacterCreationPrerequisiteAuthorityDigest.IsCanonical(
                    option.PriorityChildNodeDigest)
                && (!option.IsEnabled
                    || option.Blockers.Count == 0
-                   && Guid.TryParseExact(option.MetatypeSourceId, "D", out Guid metatypeId)
-                   && metatypeId != Guid.Empty
+                   && CharacterCreationHeritageGraph832.HasValidIdentity(option.Kind, option.MetatypeSourceId,
+                       option.MetavariantSourceId, option.MetatypeName, option.MetavariantName)
                    && CharacterCreationPrerequisiteAuthorityDigest.IsCanonical(
                        option.MetatypeSourceNodeDigest)
                    && option.Attributes.Count == s_AttributeIds.Length

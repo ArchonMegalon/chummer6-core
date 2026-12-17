@@ -38,6 +38,12 @@ HOSTED_SHARDS = 16
 # Allow one bounded run of the full selection plus method startup overhead.
 BUDGET_SECONDS = 330 * 60
 BATCH_SECONDS = 45 * 60
+# Run 49992508444 exhausted a full session on this single committed-retry
+# case. Keep its transaction in one test host and within the shard deadline.
+SINGLE_CASE_SECONDS = {
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Initiative925_committed_v4_complete_retry_requires_genuine_complete_and_reconciles_before_refusal": 75 * 60,
+}
 # Run 48365289309: eight policy methods / 22 rows exceeded 2700s while
 # sharing four CPUs with three other hosts. A row is not a unit of runtime.
 # Isolate this fixture's methods, keeping every DataRow under its exact FQN.
@@ -353,8 +359,16 @@ def stop_children(active):
         log.close()
 
 
+def session_budget(rows, override=None):
+    if override is not None:
+        return override
+    if len(rows) == 1:
+        return SINGLE_CASE_SECONDS.get(rows[0]["fqn"], BATCH_SECONDS)
+    return BATCH_SECONDS
+
+
 def run_batches(batches, output, dotnet, seed, relative, workers,
-                budget=BUDGET_SECONDS, batch_budget=BATCH_SECONDS):
+                budget=BUDGET_SECONDS, batch_budget=None):
     start = time.monotonic()
     phases = retained_dependencies(batches)
     fixture_parent = output / 'retained-sources'
@@ -387,6 +401,7 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
                 if ready is None:
                     break
                 index, rows = pending.pop(ready)
+                timeout = session_budget(rows, batch_budget)
                 folder = output / f"batch-{index:04d}"
                 folder.mkdir()
                 work = folder / 'work'
@@ -403,7 +418,7 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
                 ET.SubElement(config, 'MaxCpuCount').text = '1'
                 ET.SubElement(config, 'TargetFrameworkVersion').text = '.NETCoreApp,Version=v10.0'
                 ET.SubElement(config, 'TestCaseFilter').text = test_filter(rows)
-                ET.SubElement(config, 'TestSessionTimeout').text = str(max(1, int(min(batch_budget, remaining_budget()) * 1000)))
+                ET.SubElement(config, 'TestSessionTimeout').text = str(max(1, int(min(timeout, remaining_budget()) * 1000)))
                 settings_path = folder / 'batch.runsettings'
                 ET.ElementTree(settings).write(settings_path, encoding='utf-8', xml_declaration=True)
                 write_json(folder / 'expected.json', rows)
@@ -417,17 +432,17 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
                 except BaseException:
                     log.close()
                     raise
-                active[index] = (process, log, time.monotonic(), folder, rows)
+                active[index] = (process, log, time.monotonic(), folder, rows, timeout)
                 print(f"batch {index}: started {len(rows)} rows; pid {process.pid}", flush=True)
                 # Preserve actual method identities in the bounded job log even
                 # if a timeout prevents VSTest from writing its original TRX.
                 print(f"batch {index}: methods " + json.dumps(dict(sorted(Counter(
                     row['fqn'] for row in rows).items()))), flush=True)
-            for index, (process, log, launched, folder, rows) in list(active.items()):
+            for index, (process, log, launched, folder, rows, timeout) in list(active.items()):
                 code = process.poll()
                 if code is None:
-                    if time.monotonic() - launched > batch_budget:
-                        raise TimeoutError(f"batch {index} exceeded {batch_budget}s")
+                    if time.monotonic() - launched > timeout:
+                        raise TimeoutError(f"batch {index} exceeded {timeout}s")
                     continue
                 if code:
                     raise RuntimeError(f"batch {index} VSTest exit {code}; see {folder / 'vstest.log'}")
@@ -457,7 +472,7 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
     finally:
         stop_children(active)
         if sys.exc_info()[0] is not None:
-            for index, (_, _, _, folder, _) in active.items():
+            for index, (_, _, _, folder, _, _) in active.items():
                 print(f"batch {index}: incomplete; last VSTest output follows", flush=True)
                 with (folder / 'vstest.log').open('rb') as stream:
                     stream.seek(max(0, stream.seek(0, 2) - 8192))
@@ -523,7 +538,8 @@ def load_hosted_bundle(root, bundle, plan_hash):
     if (plan['plan_only'] or plan['sdk'] != SDK or hosted['version'] != 1 or hosted['workers'] != 1
             or hosted['run'] != hosted_run() or plan['source_commit'] != os.environ.get('GITHUB_SHA')
             or plan['source_commit'] != checked(['git', 'rev-parse', 'HEAD'], cwd=root)
-            or plan['budget_seconds'] != BUDGET_SECONDS or plan['batch_budget_seconds'] != BATCH_SECONDS):
+            or plan['budget_seconds'] != BUDGET_SECONDS or plan['batch_budget_seconds'] != BATCH_SECONDS
+            or plan.get('single_case_seconds') != SINGLE_CASE_SECONDS):
         raise ValueError('hosted run/source/recipe mismatch')
     paths, old = source_selection(root)
     if platforms.strict_json((bundle / 'source-files.json').read_bytes()) != paths or old != plan['old_terms']:
@@ -682,6 +698,7 @@ def main():
             "historical_ids": sorted(previous), "old_terms": old, "batches": batches,
             "selected": selected, "linux_rows": len(local), "windows_required": windows,
             "budget_seconds": BUDGET_SECONDS, "batch_budget_seconds": BATCH_SECONDS,
+            "single_case_seconds": SINGLE_CASE_SECONDS,
             "plan_only": args.plan_only}
     write_json(output / 'plan.json', plan)
     print(f"plan: {len(previous)} original + {len(selected)-len(previous)} added = {len(selected)} rows; "

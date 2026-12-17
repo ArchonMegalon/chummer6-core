@@ -74,7 +74,10 @@ internal static class CharacterCreationTalentQualityGrants
             .Where(option => option.SelectionId == prerequisite.HeritageSelection.SelectionId).Take(2).ToArray();
         if (matches.Length != 1 || matches[0] is not { IsEnabled: true, Blockers.Count: 0 } heritage
             || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(heritage.RacialQualitySources, sources)
-            || !CharacterCreationPriorityRacialQualities.TryProject(sources, prerequisite.DraftDigest, out _)) return false;
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                heritage.RacialGrantMetatype, prerequisite.HeritageSelection.RacialGrantMetatype)
+            || !CharacterCreationPriorityRacialQualities.TryProject(sources, prerequisite.DraftDigest, out _,
+                heritage.RacialGrantMetatype)) return false;
         var grants = new List<CharacterCreationGrantedQuality>();
         foreach (var source in sources)
         {

@@ -138,7 +138,7 @@ public sealed class CharacterCreationPrerequisiteServiceTests
     }
 
     [TestMethod]
-    public void Signed_negative_heritage_cost_is_accepted_only_for_blocked_disabled_metavariant()
+    public void Unresolved_signed_negative_heritage_cost_remains_a_blocked_disabled_metavariant()
     {
         CharacterCreationPrerequisiteAuthority baseline =
             CreateAuthority(CharacterCreationBuildMethods.Priority, ["A", "B", "C", "D", "E"]);
@@ -237,6 +237,86 @@ public sealed class CharacterCreationPrerequisiteServiceTests
         {
             AssertAuthorityUnavailable(hostile);
         }
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Source_bound_signed_variant_cost_does_not_poison_catalog_or_approve_an_unsupported_budget(string method)
+    {
+        var authority = WithStockOniSources(AddNegativeOniProjection(CreateAuthority(method, ["A", "B", "C", "D", "E"])));
+        WithWorkspace(method, authority, (store, service, id) =>
+        {
+            var state = Load(service, id);
+            var oni = FindOni(authority);
+            Assert.IsTrue(oni.KarmaCost < 0);
+            CollectionAssert.DoesNotContain(state.Blockers.ToList(), CharacterCreationPrerequisiteBlockers.AuthorityUnavailable);
+            var before = store.Get(id).Value!;
+            var ranks = Assign("C", "E", "A", "B", "D");
+            var preview = service.Preview(new(state.Binding, ranks)
+                { HeritageSelectionId = oni.SelectionId, TalentSelectionId = "mundane" }).Value!;
+            Assert.IsFalse(preview.CanConfirm);
+            CollectionAssert.Contains(preview.Blockers.ToList(), CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported);
+            var confirmed = service.Confirm(new(preview.Binding, ranks, preview.PreviewDigest, ExplicitlyConfirmed: true)
+                { HeritageSelectionId = oni.SelectionId, TalentSelectionId = "mundane" });
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, confirmed.Outcome);
+            var saved = store.Get(id).Value!;
+            Assert.IsNull(saved.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft);
+            Assert.AreEqual(before.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(before.Document.Content, saved.Document.Content);
+            Assert.AreEqual(before.Document.AuxiliaryStateDigest, saved.Document.AuxiliaryStateDigest);
+            Assert.IsTrue(service.Preview(PreviewRequest(state.Binding, ranks)).Value!.CanConfirm);
+        });
+    }
+
+    [TestMethod]
+    public void Signed_variant_cost_rejects_missing_identity_unresolved_grants_and_overflow()
+    {
+        var authority = WithStockOniSources(AddNegativeOniProjection(
+            CreateAuthority(CharacterCreationBuildMethods.Priority, ["A", "B", "C", "D", "E"])));
+        foreach (var hostile in new[]
+        {
+            MutateOni(authority, row => row with { MetavariantSourceId = null }),
+            MutateOni(authority, row => row with { MetavariantSourceId = row.MetatypeSourceId }),
+            MutateOni(authority, row => row with { MetavariantName = null }),
+            MutateOni(authority, row => row with { Kind = CharacterCreationPriorityChildKinds.Metatype }),
+            MutateOni(authority, row => row with { RacialQualitySources = null }),
+            MutateOni(authority, row => row with { RacialQualitySources = [] }),
+            MutateOni(authority, row => row with { KarmaCost = int.MinValue }),
+            MutateOni(authority, row => row with { RacialQualitySources = row.RacialQualitySources!
+                .Select(source => source with { CanonicalSourceXmlDigest = Digest(99) }).ToArray() })
+        }) AssertAuthorityUnavailable(hostile);
+    }
+
+    private static CharacterCreationPrerequisiteAuthority WithStockOniSources(CharacterCreationPrerequisiteAuthority authority)
+    {
+        DirectoryInfo? root = new(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Chummer", "data", "metatypes.xml"))) root = root.Parent;
+        Assert.IsNotNull(root);
+        string directory = Path.Combine(root.FullName, "Chummer", "data");
+        var parent = XDocument.Load(Path.Combine(directory, "metatypes.xml")).Root!.Element("metatypes")!.Elements("metatype")
+            .Single(row => row.Element("name")!.Value == "Ork");
+        var variant = parent.Element("metavariants")!.Elements("metavariant").Single(row => row.Element("name")!.Value == "Oni");
+        var choice = XDocument.Load(Path.Combine(directory, "priorities.xml")).Root!.Element("priorities")!.Elements("priority")
+            .Single(row => row.Element("category")!.Value == "Heritage" && row.Element("value")!.Value == "C")
+            .Element("metatypes")!.Elements("metatype").Single(row => row.Element("name")!.Value == "Ork")
+            .Element("metavariants")!.Elements("metavariant").Single(row => row.Element("name")!.Value == "Oni");
+        string rawQualities = File.ReadAllText(Path.Combine(directory, "qualities.xml"));
+        string inputsDigest = CharacterCreationMagicResonanceDigest.ComputeUtf8(rawQualities);
+        var qualityRows = XDocument.Parse(rawQualities).Root!.Element("qualities")!.Elements("quality").ToArray();
+        var sources = variant.Element("qualities")!.Elements().Elements("quality").Select(reference =>
+        {
+            var source = qualityRows.Single(row => row.Element("name")!.Value == reference.Value);
+            string id = source.Element("id")!.Value;
+            string xml = source.ToString(SaveOptions.DisableFormatting);
+            return new CharacterCreationTalentQualitySource(reference.Value, string.Empty, id, reference.Value,
+                source.Element("source")!.Value, source.Element("page")!.Value, inputsDigest,
+                CharacterCreationTalentQualitySourceRules.ComputeSourceNodeDigest(inputsDigest, id, xml), xml,
+                CharacterCreationMagicResonanceDigest.ComputeUtf8(xml), ["qualities.xml#quality:" + id]);
+        }).ToArray();
+        return MutateOni(authority, row => row with { IsEnabled = true, Blockers = [],
+            MetatypeSourceId = parent.Element("id")!.Value, MetavariantSourceId = variant.Element("id")!.Value,
+            KarmaCost = int.Parse(choice.Element("karma")!.Value), RacialQualitySources = sources });
     }
 
     [TestMethod]

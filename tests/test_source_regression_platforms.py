@@ -368,6 +368,7 @@ class HostedBundleTests(unittest.TestCase):
                      'historical_ids': sorted(previous), 'old_terms': self.old,
                      'batches': shards.partition(linux), 'selected': selected, 'linux_rows': len(linux),
                      'windows_required': windows, 'budget_seconds': shards.BUDGET_SECONDS,
+                     'single_case_seconds': shards.SINGLE_CASE_SECONDS,
                      'batch_budget_seconds': shards.BATCH_SECONDS, 'plan_only': False, 'inputs': self.inputs}
         shards.write_json(self.path / 'source-files.json', ['Chummer.Tests/Fixture.cs'])
         shards.write_json(self.path / 'discovery.json', self.discovery)
@@ -427,6 +428,8 @@ class HostedBundleTests(unittest.TestCase):
         original = (self.path / 'plan.json').read_bytes()
         changes = [lambda p: p.update(plan_only=True),
                    lambda p: p.update(source_commit='0' * 40),
+                   lambda p: p.pop('single_case_seconds'),
+                   lambda p: p['single_case_seconds'].clear(),
                    lambda p: p['hosted']['run'].update(GITHUB_RUN_ATTEMPT='1'),
                    lambda p: p['hosted'].update(workers=4),
                    lambda p: p['hosted']['shards'][0].pop(),

@@ -550,12 +550,14 @@ public sealed partial class CharacterCreationAttributesService : ICharacterCreat
         CharacterCreationPriorityHeritageSelection? heritage = prerequisite.HeritageSelection;
         CharacterCreationPriorityTalentSelection? talent = prerequisite.TalentSelection;
         if (heritage is null
-            || heritage.Kind != CharacterCreationPriorityChildKinds.Metatype
-            || heritage.MetavariantSourceId is not null
-            || (heritage.MetatypeName != "Human"
-                && (heritage.MetatypeName is not ("Elf" or "Ork" or "Dwarf")
-                    || !CharacterCreationPriorityRacialQualities.TryProject(heritage.RacialQualitySources,
-                        prerequisite.DraftDigest, out _)))
+            || !CharacterCreationHeritageGraph832.HasValidIdentity(heritage.Kind, heritage.MetatypeSourceId,
+                heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)
+            || !CharacterCreationPriorityRacialQualities.MatchesVariantGrantContext(heritage.RacialGrantMetatype,
+                heritage.MetatypeSourceId, heritage.MetavariantSourceId, heritage.MetatypeName, heritage.MetavariantName)
+            || (heritage.RacialQualitySources is null
+                ? heritage.MetatypeName != "Human" || heritage.MetavariantSourceId is not null
+                : !CharacterCreationPriorityRacialQualities.TryProject(heritage.RacialQualitySources,
+                    prerequisite.DraftDigest, out _, heritage.RacialGrantMetatype))
             || heritage.Attributes.Count != 13
             || !heritage.Attributes.Select(item => item.AttributeId)
                 .SequenceEqual(s_NormalAttributeIds.Concat(s_SpecialAttributeIds), StringComparer.Ordinal)

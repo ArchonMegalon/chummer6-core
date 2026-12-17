@@ -158,7 +158,10 @@ internal static class CharacterCreationSelectedPrerequisiteConsumer
                 var saved = root.Element("qualities")!.Elements("quality")
                     .Where(row => row.Element("sourceid")?.Value == source.SourceId).ToArray();
                 if (saved.Length != 1 || saved[0].Element("name")?.Value != source.Name) return false;
-                CharacterCreationAwakenedLegacyProjector.CheckRestrictions(
+                if (origin == "racial")
+                    CharacterCreationPriorityRacialQualities.CheckRestrictions(
+                        prerequisite.HeritageSelection, source, root, [], flags);
+                else CharacterCreationAwakenedLegacyProjector.CheckRestrictions(
                     XElement.Parse(source.CanonicalSourceXml), root, [], flags);
                 result.Add(new(origin, source.SourceId, CharacterCreationFinalizationDigest.Compute(source)));
             }

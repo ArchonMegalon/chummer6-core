@@ -86,13 +86,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         {
             if (!Boolean1217(profile, "metatypecostskarma", out bool enabled) || !enabled
                 || !Integer1217(profile, "metatypecostskarmamultiplier", out int multiplier)
-                || draft.HeritageSelection is not { MetavariantSourceId: null } heritage
+                || draft.HeritageSelection is not { } heritage
                 || !TryResolveCreationMetatypeCatalog(out var catalog) || !catalog.IsAuthoritative
                 || catalog.SourceContext.SettingsProfileId != authority.SettingsProfileId
                 || catalog.SourceContext.RawProfileInputsDigest != authority.RawProfileInputsDigest
-                || catalog.SourceContext.MetatypeKarmaMultiplier != multiplier
-                || catalog.Options.Where(option => option.OptionId == heritage.MetatypeSourceId).ToArray() is not [var selected]
-                || !selected.IsEnabled || selected.Blockers.Count != 0 || _sourceInputs.HasSourceDrift) return;
+                || catalog.SourceContext.MetatypeKarmaMultiplier != multiplier || _sourceInputs.HasSourceDrift) return;
+            CharacterCreationMetatypeOptionProjection selected;
+            if (heritage.MetavariantSourceId is not null)
+            {
+                if (!TryResolveInitiativeMetatypeSource886(heritage.MetatypeSourceId, out var parent) || parent is null
+                    || !TryProjectPriorityHeritage718(parent, heritage, out _, out selected)) return;
+                try { selected = selected with { KarmaCost = checked(selected.BaseKarma * multiplier) }; }
+                catch (OverflowException) { return; }
+            }
+            else
+            {
+                if (heritage.MetavariantName is not null
+                    || catalog.Options.Where(option => option.OptionId == heritage.MetatypeSourceId).ToArray() is not [var standard]) return;
+                selected = standard;
+            }
+            if (!selected.IsEnabled || selected.Blockers.Count != 0 || _sourceInputs.HasSourceDrift) return;
             // ResolveMetatypeProfileAuthority validates the actual Karma-mode
             // gate; CharacterCreationMetatypeCatalogProjector.TryProjectOption computes
             // the selected source's checked BaseKarma * multiplier. Preserve the

@@ -1,6 +1,9 @@
+using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -12,11 +15,202 @@ namespace Chummer.Tests;
 public sealed class CharacterCreationAugmentationLockTests
 {
     [TestMethod]
-    [DataRow(null)]
-    [DataRow("Magician")]
-    public void Purchased_augmentation_exposes_read_only_admission_without_losing_saved_drafts_or_finalization(string? talent)
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Saved_Resources_allow_augmentation_before_equipment_and_reserve_shared_funds_once(string method)
     {
-        using var context = ReadyContext.Create(true, talentValue: talent, includeSkillPurchase: true);
+        using var context = ReadyContext.Create(includeGearReview: false, buildMethod: method);
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var service = new CharacterCreationAugmentationService(context.Store, owners, context.Resolver, Authority(context));
+        var before = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.IsNotNull(before.Document.AuxiliaryState.CharacterCreationResourcesDraft);
+        AssertNoEquipment(before);
+
+        var state = Success(service.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware));
+        Assert.IsTrue(state.Catalog.Exact);
+        Assert.IsNull(state.Draft);
+        Assert.AreEqual(0m, state.OtherPurchases);
+        Assert.AreEqual(state.TotalStartingNuyen, state.RemainingNuyen);
+        var preview = LegalPurchasePreview(service, owner, state);
+        foreach (var selection in new[]
+        {
+            preview.Request.Selection with { GradeId = Guid.NewGuid() },
+            preview.Request.Selection with { FreeCost = true },
+            preview.Request.Selection with { Quantity = 2 }
+        })
+            Assert.IsNull(service.Preview(owner, preview.Request with { Selection = selection }).Value);
+        Assert.IsFalse(bool.Parse(XElement.Parse(state.Catalog.CharacterXml).Element("created")!.Value));
+        Unchanged(before, context.Store.Get(context.WorkspaceId).Value!);
+
+        Assert.IsNull(service.Confirm(owner, new(preview, false)).Value);
+        Assert.IsNull(service.Confirm(owner, new(preview with { RemainingNuyen = preview.RemainingNuyen + 1m }, true)).Value);
+        Unchanged(before, context.Store.Get(context.WorkspaceId).Value!);
+        var receipt = Success(service.Confirm(owner, new(preview, true)));
+        var purchased = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.AreEqual(before.ContentRevision + 1, purchased.ContentRevision);
+        Assert.AreEqual(purchased.ContentRevision, purchased.SavedRevision);
+        Assert.AreEqual(before.Document.Content, purchased.Document.Content);
+        AssertNoEquipment(purchased);
+        Assert.AreEqual(1, purchased.Document.AuxiliaryState.CharacterCreationAugmentationReceipts!.Count);
+        Assert.AreEqual(preview.Quote.ChargedCost, receipt.Draft.PurchaseCost);
+        Assert.AreEqual(receipt.ReceiptDigest, Success(service.Confirm(owner, new(preview, true))).ReceiptDigest);
+        Unchanged(purchased, context.Store.Get(context.WorkspaceId).Value!);
+
+        using var cold = context.Restart();
+        service = new(cold.Store, owners, cold.Resolver, Authority(cold));
+        Assert.AreEqual(receipt.ReceiptDigest, Success(service.Recover(owner, context.WorkspaceId, receipt.OperationId)).ReceiptDigest);
+        var reloaded = Success(service.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware));
+        Assert.AreEqual(preview.Quote.ChargedCost, reloaded.ReservedAugmentations);
+        Assert.AreEqual(state.TotalStartingNuyen - preview.Quote.ChargedCost, reloaded.RemainingNuyen);
+        Unchanged(purchased, cold.Store.Get(context.WorkspaceId).Value!);
+
+        var finalization = cold.Finalizer.Load(new(context.WorkspaceId));
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Blocked, finalization.Outcome);
+        CollectionAssert.Contains(finalization.Blockers.ToArray(), CharacterCreationFinalizationBlockers.GearDraftRequired);
+        var contacts = new CharacterCreationContactsService(cold.Store, cold.Resolver).Load(new(context.WorkspaceId));
+        Assert.IsFalse(contacts.Value?.CanEdit == true);
+        CollectionAssert.Contains(contacts.Blockers.ToArray(), CharacterCreationContactsBlockers.BudgetAuthorityRequired);
+
+        var gearService = new CharacterCreationGearService(cold.Store, cold.Resolver);
+        var gear = gearService.Load(new(context.WorkspaceId)).Value!;
+        Assert.IsTrue(gear.CanEdit, string.Join("; ", gear.Blockers));
+        var stock = gear.Authority.Options.Single(row => row.IsSelectable
+            && row.SourceId == Guid.Parse("76aca45d-0d4f-45a3-a532-c47ac0b26b89"));
+        int quantity = checked((int)decimal.Floor(state.TotalStartingNuyen / stock.PackageCost));
+        Assert.IsTrue(quantity > 0 && quantity <= gear.Authority.MaximumQuantityPerLine);
+        var overspend = gearService.Preview(new(gear.Binding, [new(stock.OptionId, quantity)]));
+        Assert.IsFalse(overspend.Value?.CanConfirm == true, "Gear must not reuse augmentation funds.");
+        Unchanged(purchased, cold.Store.Get(context.WorkspaceId).Value!);
+
+        CharacterCreationGearSelection[] basket = [new(stock.OptionId, 1)];
+        var gearPreview = gearService.Preview(new(gear.Binding, basket)).Value!;
+        Assert.IsTrue(gearPreview.CanConfirm, string.Join("; ", gearPreview.Blockers));
+        Assert.IsNotNull(gearPreview.CumulativeBudgetAfter);
+        Assert.AreEqual(preview.Quote.ChargedCost + stock.PackageCost, gearPreview.CumulativeBudgetAfter.KnownPurchaseCost);
+        Assert.AreEqual(reloaded.RemainingNuyen - stock.PackageCost, gearPreview.CumulativeBudgetAfter.RemainingNuyen);
+        var gearReceipt = gearService.Confirm(new(gear.Binding, basket, gearPreview.PreviewDigest, "gear-after-augmentation-first", true));
+        Assert.AreEqual(CharacterCreationGearOutcomes.Applied, gearReceipt.Outcome, string.Join("; ", gearReceipt.Blockers));
+
+        var loadoutService = new CharacterCreationLoadoutService(cold.Store, cold.Resolver);
+        var loadout = Success(loadoutService.Prepare(context.WorkspaceId));
+        Assert.AreEqual(gearPreview.CumulativeBudgetAfter.RemainingNuyen, loadout.Budget.RemainingNuyen);
+        var weapon = loadout.Inputs.Authority.Options.Where(row => row.Kind == CharacterCreationLoadoutKinds.Weapon
+            && row.IsSelectable && row.PricingIsExact && row.AvailabilityIsExact && row.Blockers.Count == 0 && row.UnitCost > 0m)
+            .OrderBy(row => row.UnitCost).First();
+        var request = new CharacterCreationLoadoutPreviewRequest(loadout.Inputs.Binding, loadout.Inputs.SnapshotDigest,
+            new([new(weapon.OptionId, 1)], []));
+        var weaponPreview = Success(loadoutService.Preview(request));
+        var weaponReceipt = Success(loadoutService.Confirm(new(request, weaponPreview.PreviewDigest, "weapon-after-augmentation-first", true)));
+        reloaded = Success(service.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware));
+        Assert.AreEqual(stock.PackageCost + weaponReceipt.Draft.PurchaseCost, reloaded.OtherPurchases);
+        Assert.AreEqual(preview.Quote.ChargedCost, reloaded.ReservedAugmentations);
+        Assert.AreEqual(state.TotalStartingNuyen - reloaded.OtherPurchases - reloaded.ReservedAugmentations, reloaded.RemainingNuyen);
+
+        var afterEquipment = cold.Store.Get(context.WorkspaceId).Value!;
+        var history = afterEquipment.Document.AuxiliaryState;
+        foreach (var invalid in new[]
+        {
+            history with { CharacterCreationGearDraft = null },
+            history with { CharacterCreationGearDraft = history.CharacterCreationGearDraft! with { ResourcesDraftDigest = "changed" } },
+            history with { CharacterCreationLoadoutDraft = null },
+            history with { CharacterCreationAttributesDraft = history.CharacterCreationAttributesDraft! with { DraftDigest = "changed" } }
+        })
+        {
+            var observed = new CharacterCreationAugmentationService(new WorkspaceContinuationReadView(WithAuxiliary(afterEquipment, invalid)),
+                owners, cold.Resolver, Authority(cold));
+            Assert.IsNull(observed.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware).Value);
+        }
+        Unchanged(afterEquipment, cold.Store.Get(context.WorkspaceId).Value!);
+    }
+
+    [TestMethod]
+    public void Augmentation_without_equipment_still_rejects_missing_stale_and_unowned_inputs()
+    {
+        using var context = ReadyContext.Create(includeGearReview: false);
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var authority = Authority(context);
+        var service = new CharacterCreationAugmentationService(context.Store, owners, context.Resolver, authority);
+        var preview = LegalPurchasePreview(service, owner, Success(service.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware)));
+        var saved = context.Store.Get(context.WorkspaceId).Value!;
+        var state = saved.Document.AuxiliaryState;
+        var invalid = new Dictionary<string, WorkspaceStoredDocument>
+        {
+            ["unsaved"] = saved with { ContentRevision = saved.ContentRevision + 1 },
+            ["bootstrap"] = WithAuxiliary(saved, state with { CharacterCreationBootstrapBinding = null }),
+            ["prerequisite"] = WithAuxiliary(saved, state with { CharacterCreationPrerequisiteDraft = null }),
+            ["attributes"] = WithAuxiliary(saved, state with { CharacterCreationAttributesDraft = null }),
+            ["skills"] = WithAuxiliary(saved, state with { CharacterCreationSkillsDraft = null }),
+            ["qualities"] = WithAuxiliary(saved, state with { CharacterCreationQualitiesDraft = null }),
+            ["resources"] = WithAuxiliary(saved, state with { CharacterCreationResourcesDraft = null }),
+            ["resources receipt"] = WithAuxiliary(saved, state with { CharacterCreationResourcesReceipts = null }),
+            ["resources authority"] = WithAuxiliary(saved, state with
+                { CharacterCreationResourcesDraft = state.CharacterCreationResourcesDraft! with { AuthorityDigest = "changed" } }),
+            ["unsupported method"] = WithAuxiliary(saved, state with
+                { CharacterCreationPrerequisiteDraft = state.CharacterCreationPrerequisiteDraft! with { BuildMethod = "Karma" } }),
+            ["orphan Gear receipt"] = WithAuxiliary(saved, state with { CharacterCreationGearReceipts = [null!] }),
+            ["orphan loadout receipt"] = WithAuxiliary(saved, state with { CharacterCreationLoadoutReceipts = [null!] }),
+            ["orphan augmentation receipt"] = WithAuxiliary(saved, state with { CharacterCreationAugmentationReceipts = [null!] })
+        };
+        foreach (string container in new[] { "gears", "weapons", "armors", "cyberwares" })
+        {
+            var raw = XElement.Parse(saved.Document.Content);
+            raw.Element(container)?.Remove();
+            raw.Add(new XElement(container, new XElement("imported")));
+            invalid["imported " + container] = saved with { Document = saved.Document with
+                { State = saved.Document.State with { Payload = raw.ToString(SaveOptions.DisableFormatting) } } };
+        }
+        foreach (var item in invalid)
+        {
+            var observed = new CharacterCreationAugmentationService(new WorkspaceContinuationReadView(item.Value), owners, context.Resolver, authority);
+            var load = observed.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware);
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, load.Outcome, item.Key);
+            Assert.IsNull(load.Value, item.Key);
+            Assert.IsNull(observed.Preview(owner, preview.Request).Value, item.Key);
+        }
+        Unchanged(saved, context.Store.Get(context.WorkspaceId).Value!);
+    }
+
+    [TestMethod]
+    public void Augmentation_before_equipment_keeps_owner_workspace_and_revision_confirmation_binding()
+    {
+        using var context = ReadyContext.Create(includeGearReview: false);
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var service = new CharacterCreationAugmentationService(context.Store, owners, context.Resolver, Authority(context));
+        var state = Success(service.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware));
+        var preview = LegalPurchasePreview(service, owner, state);
+        var saved = context.Store.Get(context.WorkspaceId).Value!;
+        foreach (var binding in new[]
+        {
+            state.Binding with { OwnerId = "another-owner" },
+            state.Binding with { WorkspaceId = new(Guid.NewGuid().ToString("D")) },
+            state.Binding with { ContentRevision = state.Binding.ContentRevision + 1 },
+            state.Binding with { AuxiliaryDigest = CharacterCreationFinalizationDigest.ComputeUtf8("changed") }
+        })
+        {
+            var request = preview.Request with { Binding = binding };
+            Assert.IsNull(service.Preview(owner, request).Value);
+            Assert.IsNull(service.Confirm(owner, new(preview with { Request = request }, true)).Value);
+        }
+        owners.Set(new OwnerScope("another-owner"));
+        Assert.IsNull(service.Load(owner, context.WorkspaceId, CharacterAugmentationKind.Cyberware).Value);
+        Assert.IsNull(service.Preview(owner, preview.Request).Value);
+        Assert.IsNull(service.Confirm(owner, new(preview, true)).Value);
+        owners.Set(OwnerScope.LocalSingleUser);
+        Assert.IsNull(service.Confirm(owner, new(preview, true)).Value);
+        Unchanged(saved, context.Store.Get(context.WorkspaceId).Value!);
+    }
+
+    [TestMethod]
+    [DataRow(null, true)]
+    [DataRow("Magician", true)]
+    [DataRow(null, false)]
+    [DataRow("Magician", false)]
+    public void Purchased_augmentation_exposes_read_only_admission_without_losing_saved_drafts_or_finalization(string? talent, bool includeGearReview)
+    {
+        using var context = ReadyContext.Create(includeGearReview, talentValue: talent, includeSkillPurchase: true);
         var attributesService = new CharacterCreationAttributesService(context.Store, context.Resolver);
         var beforeAttributes = Success(attributesService.Load(new(context.WorkspaceId)));
         Assert.IsFalse(beforeAttributes.IsAugmentationContextLocked);
@@ -143,6 +337,17 @@ public sealed class CharacterCreationAugmentationLockTests
         Assert.AreEqual(purchased.Document.AuxiliaryState.CharacterCreationMagicResonanceDraft?.DraftDigest,
             archive.CharacterCreationMagicResonanceDraft?.DraftDigest);
     }
+
+    private static void AssertNoEquipment(WorkspaceStoredDocument saved)
+    {
+        Assert.IsNull(saved.Document.AuxiliaryState.CharacterCreationGearDraft);
+        Assert.IsNull(saved.Document.AuxiliaryState.CharacterCreationGearReceipts);
+        Assert.IsNull(saved.Document.AuxiliaryState.CharacterCreationLoadoutDraft);
+        Assert.IsNull(saved.Document.AuxiliaryState.CharacterCreationLoadoutReceipts);
+    }
+
+    private static WorkspaceStoredDocument WithAuxiliary(WorkspaceStoredDocument saved, WorkspaceDocumentAuxiliaryState state)
+        => saved with { Document = saved.Document with { State = saved.Document.State with { AuxiliaryState = state } } };
 
     private static (IReadOnlyList<CharacterCreationAttributeAllocation> Allocations, CharacterCreationAttributesPreview Preview)
         LegalAttributeEdit(CharacterCreationAttributesService service, CharacterCreationAttributesState state)

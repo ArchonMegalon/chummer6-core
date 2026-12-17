@@ -416,7 +416,7 @@ public static partial class CharacterCreationCompletionFinalizationProjector
             AddDelta(deltas, ref order, "metatype:selected", CharacterCreationFinalizationDeltaKinds.Metatype,
                 heritage.MetatypeSourceId, ReadDirect(root, "metatype"), heritage.MetatypeName,
                 heritage.KarmaCost, 0, heritage.SourceAnchorIds, heritage.MetatypeName);
-            CompilePrerequisiteSelection(root, prerequisite);
+            CompilePrerequisiteSelection(root, prerequisite, ruleSourceExecutionSchema: graph.RuleSourceExecutionSchema);
             foreach (var assignment in prerequisite.Assignments.OrderBy(value => value.Order))
             {
                 string value = string.Create(CultureInfo.InvariantCulture, $"{assignment.Rank},{assignment.SumToTenValue}");
@@ -548,7 +548,7 @@ public static partial class CharacterCreationCompletionFinalizationProjector
                             loadedStock3861 is null ? graph.Loadout : CharacterCreationCompleteRuleSourceExecution.EmptyPhysicalStockBasket3861(),
                             graph.OriginalReviewDigest,
                             graph.LifecycleResultSchema is null ? null : CharacterCreationInitiativeNonPhysical1249.Execute(root, prerequisite, graph.Awakened, graph.OriginalReviewDigest),
-                            loadedStock3861 ?? ownedGear1233?.OriginalLoadout3478) };
+                            loadedStock3861 ?? ownedGear1233?.OriginalLoadout3478, prerequisite) };
             projection = projection with { ProjectionDigest = CharacterCreationCompletionFinalizationRules.ComputeProjectionDigest(projection) };
             cancellationToken.ThrowIfCancellationRequested();
             return new(CharacterCreationFoundationOutcomes.Success, projection, []);
@@ -734,7 +734,7 @@ public static partial class CharacterCreationCompletionFinalizationProjector
             _ = CharacterCreationPhysicalInitiative886.Evaluate(root, graph.PhysicalInitiative886!,
                 graph.Loadout, graph.OriginalReviewDigest,
                 graph.LifecycleResultSchema is null ? null : CharacterCreationInitiativeNonPhysical1249.Execute(root, prerequisite, graph.Awakened, graph.OriginalReviewDigest),
-                graph.OwnedGear1233?.OriginalLoadout3478);
+                graph.OwnedGear1233?.OriginalLoadout3478, prerequisite);
         }
         else if (graph.PhysicalInitiative886 is not null) return CharacterCreationPhysicalInitiative886.Blocker;
         if (!ValidateEssenceFinalGraph1222(root, graph, deltas, ref order)) return graph.Essence1222?.EssenceFailureBlocker1222 ?? CharacterCreationFinalizationBlockers.DraftAuthorityInvalid;

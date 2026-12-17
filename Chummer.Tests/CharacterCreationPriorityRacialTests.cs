@@ -13,6 +13,324 @@ namespace Chummer.Tests;
 [TestClass]
 public sealed class CharacterCreationPriorityRacialTests
 {
+    // Independent historical oracle. Read movement directly from the original
+    // child XML rather than using the current projection's inheritance metadata.
+    private static CharacterCreationPrerequisiteAuthority PreVariantAuthority(
+        CharacterCreationPrerequisiteAuthority current)
+    {
+        var metatypes = LoadRacialData("metatypes.xml");
+        CharacterCreationPriorityHeritageOptionProjection Earlier(CharacterCreationPriorityHeritageOptionProjection row)
+        {
+            if (row.MetavariantName is null && row.MetatypeName != "Troll") return row;
+            var disabled = row with
+            {
+                IsEnabled = false, BaseBonuses = null, RacialGrantMetatype = null, RacialQualitySources = null,
+                Blockers = [CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported]
+            };
+            if (row.MetavariantSourceId is null) return disabled;
+            var child = FindRacialRow(metatypes, row.MetatypeName).Element("metavariants")!
+                .Elements("metavariant").Single(node => node.Element("id")?.Value == row.MetavariantSourceId);
+            if (child.Element("movement") is not null
+                || new[] { "walk", "run", "sprint" }.All(field => child.Element(field) is not null))
+                return disabled with { SourceAnchorIds = [row.SourceAnchorIds[0],
+                    $"metatypes.xml#metatype:{row.MetatypeSourceId}:metavariant:{row.MetavariantSourceId}"] };
+            return disabled with
+            {
+                MetatypeSourceId = "", MetavariantSourceId = null, Movement = CharacterCreationMetatypeMovementProjection.Unavailable,
+                SourceAnchorIds = [row.SourceAnchorIds[0], $"metatypes.xml#unresolved:{row.MetatypeName}"]
+            };
+        }
+
+        var prior = current with { Options = current.Options.Select(rank => rank with
+            { HeritageOptions = rank.HeritageOptions.Select(Earlier).ToArray() }).ToArray() };
+        return prior with { AuthorityDigest = CharacterCreationPrerequisiteAuthorityDigest.Compute(prior) };
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Priority_heritage_reopens_pre_variant_catalog_without_granting_new_choices(string method)
+    {
+        using var context = ReadyContext.Create(true, buildMethod: method);
+        var saved = context.Store.Get(context.WorkspaceId).Value!;
+        var source = context.Resolver.TryCreateContext(saved.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCreationPrerequisiteAuthority(out var current));
+        var prior = PreVariantAuthority(current);
+        Assert.AreNotEqual(current.AuthorityDigest, prior.AuthorityDigest);
+        var human = saved.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft! with { AuthorityDigest = prior.AuthorityDigest };
+        human = human with { DraftDigest = CharacterCreationPrerequisiteDraftIntegrity.ComputeDigest(human) };
+        Assert.IsTrue(CharacterCreationPriorityAuthorityCompatibility.TryReconstructLegacyPendingDraftAuthority(
+            human, current, out var restored));
+        Assert.AreEqual(prior.AuthorityDigest, CharacterCreationPrerequisiteAuthorityDigest.Compute(restored!));
+        var troll = current.Options.SelectMany(row => row.HeritageOptions)
+            .First(option => option.IsEnabled && option.MetatypeName == "Troll" && option.MetavariantName is null);
+        var forged = human with { HeritageSelection = human.HeritageSelection! with
+            { SelectionId = troll.SelectionId, MetatypeName = troll.MetatypeName, MetatypeSourceId = troll.MetatypeSourceId } };
+        forged = forged with { DraftDigest = CharacterCreationPrerequisiteDraftIntegrity.ComputeDigest(forged) };
+        Assert.IsFalse(CharacterCreationPriorityAuthorityCompatibility.MatchesLegacyPendingDraftAuthority(forged, current));
+        var changed = current with { RawMetatypesXmlDigest = CharacterCreationMagicResonanceDigest.ComputeUtf8("changed") };
+        changed = changed with { AuthorityDigest = CharacterCreationPrerequisiteAuthorityDigest.Compute(changed) };
+        Assert.IsFalse(CharacterCreationPriorityAuthorityCompatibility.MatchesLegacyPendingDraftAuthority(human, changed));
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Priority_heritage_admits_complete_troll_and_source_priced_oni(string method)
+    {
+        var metatypes = LoadRacialData("metatypes.xml");
+        var priorities = LoadRacialData("priorities.xml");
+        var qualities = LoadRacialData("qualities.xml");
+        var authority = ProjectRacialData(method, priorities, metatypes, qualities);
+        Assert.IsTrue(authority.IsAuthoritative, string.Join(",", authority.Blockers));
+        var troll = FindRacialRow(metatypes, "Troll");
+        var ork = FindRacialRow(metatypes, "Ork");
+        var oni = ork.Element("metavariants")!.Elements("metavariant").Single(row => row.Element("name")!.Value == "Oni");
+        foreach (var rank in authority.Options.Where(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Heritage))
+        {
+            var sourceRank = priorities.Root!.Element("priorities")!.Elements("priority")
+                .Single(row => row.Element("category")!.Value == "Heritage" && row.Element("value")!.Value == rank.Rank
+                    && row.Element("prioritytable") is null);
+            foreach (var option in rank.HeritageOptions.Where(option => option.MetatypeName == "Troll" && option.MetavariantName is null
+                || option.MetatypeName == "Ork" && option.MetavariantName == "Oni" && rank.Rank != "C"))
+            {
+                Assert.IsTrue(option.IsEnabled, $"{method}/{rank.Rank}/{option.MetatypeName}: {string.Join(",", option.Blockers)}");
+                var source = option.MetavariantName is null ? troll : oni;
+                var sourceChoice = sourceRank.Element("metatypes")!.Elements("metatype")
+                    .Single(row => row.Element("name")!.Value == option.MetatypeName);
+                if (option.MetavariantName is not null)
+                    sourceChoice = sourceChoice.Element("metavariants")!.Elements("metavariant")
+                        .Single(row => row.Element("name")!.Value == "Oni");
+                Assert.AreEqual(int.Parse(sourceChoice.Element("value")!.Value), option.SpecialAttributePoints);
+                Assert.AreEqual(int.Parse(sourceChoice.Element("karma")!.Value), option.KarmaCost);
+                Assert.AreEqual((option.MetavariantName is null ? troll : ork).Element("id")!.Value, option.MetatypeSourceId);
+                Assert.AreEqual(option.MetavariantName is null ? null : oni.Element("id")!.Value, option.MetavariantSourceId);
+                AssertRacialAttributes(source, option.Attributes);
+                var grants = option.RacialQualitySources!;
+                CollectionAssert.AreEqual(source.Element("qualities")!.Descendants("quality").Select(row => row.Value).ToArray(),
+                    grants.Select(row => row.Name).ToArray());
+                Assert.IsTrue(grants.All(CharacterCreationTalentQualitySourceRules.IsValidSource));
+                foreach (var grant in grants)
+                    Assert.AreEqual(qualities.Root!.Element("qualities")!.Elements("quality")
+                        .Single(row => row.Element("name")!.Value == grant.Name).Element("id")!.Value, grant.SourceId);
+                Assert.AreEqual(option.MetavariantName is null ? new CharacterCreationMetatypeBaseBonuses(1, 1, 100) : null, option.BaseBonuses);
+                Assert.IsFalse(option.HalvesNormalAttributePoints);
+            }
+        }
+        Assert.AreEqual(2, authority.Options.SelectMany(row => row.HeritageOptions)
+            .Count(option => option.IsEnabled && option.MetatypeName == "Troll" && option.MetavariantName is null));
+        foreach (var rank in authority.Options.Where(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Heritage))
+        {
+            var dwarf = rank.HeritageOptions.Where(option => option.MetatypeName == "Dwarf").ToArray();
+            if (rank.Rank is "D" or "E")
+            {
+                Assert.AreEqual(0, dwarf.Length);
+                Assert.IsFalse(rank.HeritageOptions.Any(row => row.MetatypeName == "Troll"));
+                continue;
+            }
+            int points = rank.Rank switch { "A" => 7, "B" => 4, _ => 1 };
+            foreach (var (name, karma) in new (string? Name, int Karma)[] { (null, 0), ("Menehune", 2), ("Hanuman", 5) })
+            {
+                var choice = dwarf.Single(row => row.MetavariantName == name);
+                Assert.IsTrue(choice.IsEnabled && choice.Blockers.Count == 0, $"{method}/{rank.Rank}/Dwarf/{name}");
+                Assert.AreEqual(points, choice.SpecialAttributePoints);
+                Assert.AreEqual(karma, choice.KarmaCost);
+                Assert.IsTrue(choice.RacialQualitySources is { Count: > 0 });
+            }
+        }
+        var oniC = authority.Options.Single(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Heritage && row.Rank == "C")
+            .HeritageOptions.Single(option => option.MetatypeName == "Ork" && option.MetavariantName == "Oni");
+        Assert.IsFalse(oniC.IsEnabled);
+        CollectionAssert.Contains(oniC.Blockers.ToArray(), CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported);
+        Assert.AreEqual(-4, oniC.KarmaCost);
+        string parentAnchor = $"metatypes.xml#metatype:{ork.Element("id")!.Value}";
+        CollectionAssert.Contains(oniC.SourceAnchorIds.ToArray(), parentAnchor);
+        CollectionAssert.Contains(oniC.SourceAnchorIds.ToArray(), $"{parentAnchor}/metavariant:{oni.Element("id")!.Value}");
+        CollectionAssert.Contains(oniC.SourceAnchorIds.ToArray(), $"{parentAnchor}/walk");
+
+        // Rank costs and points come from the selected priority child, not from
+        // the variant's Karma-method price or an inventory of stock grants.
+        var changedChoice = priorities.Root!.Element("priorities")!.Elements("priority")
+            .Single(row => row.Element("category")!.Value == "Heritage" && row.Element("value")!.Value == "C"
+                && row.Element("prioritytable") is null).Element("metatypes")!.Elements("metatype")
+            .Single(row => row.Element("name")!.Value == "Ork").Element("metavariants")!.Elements("metavariant")
+            .Single(row => row.Element("name")!.Value == "Oni");
+        changedChoice.Element("karma")!.Value = "-7";
+        changedChoice.Element("value")!.Value = "2";
+        var changed = ProjectRacialData(method, priorities, metatypes, qualities);
+        var changedOni = changed.Options.Single(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Heritage && row.Rank == "C")
+            .HeritageOptions.Single(option => option.MetatypeName == "Ork" && option.MetavariantName == "Oni");
+        Assert.IsFalse(changedOni.IsEnabled);
+        Assert.AreEqual(-7, changedOni.KarmaCost);
+        Assert.AreEqual(2, changedOni.SpecialAttributePoints);
+        Assert.AreNotEqual(oniC.PriorityChildNodeDigest, changedOni.PriorityChildNodeDigest);
+        Assert.AreNotEqual(authority.AuthorityDigest, changed.AuthorityDigest);
+        Assert.AreEqual(changed.AuthorityDigest, CharacterCreationPrerequisiteAuthorityDigest.Compute(changed));
+    }
+
+    [TestMethod]
+    [DataRow("Human", "Nartaki")]
+    [DataRow("Elf", "Dryad")]
+    [DataRow("Ork", "Oni")]
+    [DataRow("Ork", "Satyr")]
+    [DataRow("Dwarf", "Menehune")]
+    [DataRow("Troll", "Cyclops")]
+    public void Priority_variant_projection_reuses_child_effects_and_movement_fallback(string parentName, string variantName)
+    {
+        var document = LoadRacialData("metatypes.xml");
+        var parent = FindRacialRow(document, parentName);
+        var child = parent.Element("metavariants")!.Elements("metavariant").Single(row => row.Element("name")!.Value == variantName);
+        string parentId = parent.Element("id")!.Value, childId = child.Element("id")!.Value;
+        Assert.IsTrue(CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(parent, childId, ["SR5", "RF"], out var option));
+        Assert.AreEqual(new CharacterCreationMetatypeSelectionIdentity(parentId, childId), option.MetatypeIdentity);
+        Assert.AreEqual(parentName, option.ParentMetatypeLabel);
+        Assert.AreEqual(variantName, option.Label);
+        Assert.AreEqual(int.Parse(child.Element("karma")!.Value), option.BaseKarma);
+        AssertRacialAttributes(child, option.Attributes);
+        Assert.AreEqual(int.Parse(child.Element("inimin")!.Value), option.Initiative.Minimum);
+        Assert.AreEqual(int.Parse(child.Element("inimax")!.Value), option.Initiative.Maximum);
+        Assert.AreEqual(int.Parse(child.Element("iniaug")!.Value), option.Initiative.AugmentedMaximum);
+        foreach (var (field, rate) in new[] { ("walk", option.Movement.Walk), ("run", option.Movement.Run), ("sprint", option.Movement.Sprint) })
+        {
+            var values = (child.Element(field) ?? parent.Element(field))!.Value.Split('/');
+            Assert.AreEqual(decimal.Parse(values[0]), rate.Ground);
+            Assert.AreEqual(decimal.Parse(values[1]), rate.Swim);
+            Assert.AreEqual(decimal.Parse(values[2]), rate.Fly);
+        }
+        if (parentName == "Troll") Assert.AreEqual(new CharacterCreationMetatypeBaseBonuses(0, 1, 100), option.BaseBonuses);
+        else Assert.IsNull(option.BaseBonuses, "Absent/empty child bonuses must not inherit parent effects.");
+        string anchor = $"metatypes.xml#metatype:{parentId}/metavariant:{childId}";
+        Assert.IsTrue(option.GrantedQualities.All(quality => quality.SourceAnchorIds.All(value => value.StartsWith(anchor + "/", StringComparison.Ordinal))));
+        var context = CharacterCreationMetatypeSourceContextAuthority.Unavailable with
+        {
+            IsAuthoritative = true, Blockers = [], EnabledSourcebooks = ["SR5", "RF"],
+            MetatypeKarmaMultiplier = 1, MinimumInitiativeDiceFallback = 1
+        };
+        var catalog = CharacterCreationMetatypeCatalogProjector.Project(document, context, includeKarmaBaseBonuses: true);
+        var lifeModules = CharacterCreationMetatypeCatalogProjector.ProjectLifeModuleVariants(document, catalog, null)
+            .MetavariantOptions!.Single(variant => variant.OptionId == childId);
+        Assert.IsTrue(lifeModules.IsEnabled, string.Join(",", lifeModules.Blockers));
+        Assert.AreEqual(option.BaseBonuses, lifeModules.BaseBonuses);
+        Assert.AreEqual(option.Movement, lifeModules.Movement);
+        CollectionAssert.AreEqual(option.SourceAnchorIds.ToArray(), lifeModules.SourceAnchorIds.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("missing-quality")]
+    [DataRow("duplicate-quality")]
+    [DataRow("polarity")]
+    [DataRow("quality-book")]
+    [DataRow("quality-effect")]
+    [DataRow("parent-book")]
+    [DataRow("child-book")]
+    [DataRow("parent-id")]
+    [DataRow("duplicate-parent-id")]
+    [DataRow("duplicate-child-id")]
+    [DataRow("duplicate-child-name")]
+    [DataRow("duplicate-container")]
+    [DataRow("child-effect")]
+    [DataRow("child-selector")]
+    [DataRow("child-range")]
+    [DataRow("child-movement")]
+    public void Priority_variant_admission_rejects_incomplete_ambiguous_or_unsupported_sources(string change)
+    {
+        var document = LoadRacialData("metatypes.xml");
+        var qualities = LoadRacialData("qualities.xml");
+        var parent = FindRacialRow(document, "Ork");
+        var child = parent.Element("metavariants")!.Elements("metavariant").Single(row => row.Element("name")!.Value == "Oni");
+        var quality = qualities.Root!.Element("qualities")!.Elements("quality")
+            .Single(row => row.Element("name")!.Value == "Striking Skin Pigmentation");
+        switch (change)
+        {
+            case "missing-quality": quality.Remove(); break;
+            case "duplicate-quality": quality.AddAfterSelf(new XElement(quality)); break;
+            case "polarity": quality.Element("category")!.Value = "Positive"; break;
+            case "quality-book": quality.Element("source")!.Value = "disabled-book"; break;
+            case "quality-effect": quality.Element("bonus")!.Add(new XElement("unknown-effect")); break;
+            case "parent-book": parent.Element("source")!.Value = "disabled-book"; break;
+            case "child-book": child.Element("source")!.Value = "disabled-book"; break;
+            case "parent-id": parent.Element("id")!.Value = "11111111-2222-3333-4444-555555555555"; break;
+            case "duplicate-parent-id": FindRacialRow(document, "Human").Element("id")!.Value = parent.Element("id")!.Value; break;
+            case "duplicate-child-id":
+                var duplicateId = new XElement(child);
+                duplicateId.Element("name")!.Value = "Ambiguous Oni";
+                child.AddAfterSelf(duplicateId);
+                break;
+            case "duplicate-child-name":
+                var duplicateName = new XElement(child);
+                duplicateName.Element("id")!.Value = "11111111-2222-3333-4444-555555555555";
+                child.AddAfterSelf(duplicateName);
+                break;
+            case "duplicate-container": parent.Add(new XElement(parent.Element("metavariants")!)); break;
+            case "child-effect": child.Element("bonus")!.Add(new XElement("unknown-effect")); break;
+            case "child-selector": child.Element("qualities")!.Descendants("quality").First().SetAttributeValue("select", "unresolved"); break;
+            case "child-range": child.Element("bodmax")!.Value = "0"; break;
+            case "child-movement": child.Add(new XElement("walk", "invalid")); break;
+        }
+        var authority = ProjectRacialData(CharacterCreationBuildMethods.Priority, LoadRacialData("priorities.xml"), document, qualities);
+        var choices = authority.Options.SelectMany(row => row.HeritageOptions).Where(option => option.MetavariantName == "Oni").ToArray();
+        Assert.IsTrue(choices.Length > 0);
+        Assert.IsTrue(choices.All(option => !option.IsEnabled && option.RacialQualitySources is null), change);
+        Assert.AreEqual(authority.AuthorityDigest, CharacterCreationPrerequisiteAuthorityDigest.Compute(authority));
+    }
+
+    [TestMethod]
+    public void Priority_heritage_keeps_unsupported_grants_and_incomplete_troll_bonuses_disabled()
+    {
+        var document = LoadRacialData("metatypes.xml");
+        var troll = FindRacialRow(document, "Troll");
+        foreach (var effect in troll.Element("bonus")!.Elements())
+        {
+            var changed = new XElement(troll);
+            changed.Element("bonus")!.Element(effect.Name)!.Remove();
+            Assert.IsFalse(CharacterCreationMetatypeCatalogProjector.TryProjectPriorityRacialOption(changed, ["SR5"], out _), effect.Name.ToString());
+        }
+        var oni = FindRacialRow(document, "Ork").Element("metavariants")!.Elements("metavariant")
+            .Single(row => row.Element("name")!.Value == "Oni");
+        Assert.IsFalse(CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(troll, oni.Element("id")!.Value, ["SR5", "RF"], out _));
+        var authority = ProjectRacialData(CharacterCreationBuildMethods.Priority, LoadRacialData("priorities.xml"), document, LoadRacialData("qualities.xml"));
+        foreach (string name in new[] { "Nocturna", "Gnome" })
+        {
+            var choices = authority.Options.SelectMany(row => row.HeritageOptions).Where(option => option.MetavariantName == name).ToArray();
+            Assert.IsTrue(choices.Length > 0, name);
+            Assert.IsTrue(choices.All(option => !option.IsEnabled && option.RacialQualitySources is null), name);
+        }
+    }
+
+    private static XDocument LoadRacialData(string name) => XDocument.Load(Path.Combine(FindCoreRoot(), "Chummer", "data", name));
+
+    private static XElement FindRacialRow(XDocument document, string name) => document.Root!.Element("metatypes")!
+        .Elements("metatype").Single(row => row.Element("name")!.Value == name);
+
+    private static void AssertRacialAttributes(XElement row, IReadOnlyList<CharacterCreationMetatypeAttributeProjection> attributes)
+    {
+        Assert.AreEqual(13, attributes.Count);
+        foreach (var attribute in attributes)
+        {
+            string prefix = attribute.AttributeId.ToLowerInvariant();
+            Assert.AreEqual(int.Parse(row.Element(prefix + "min")!.Value), attribute.Minimum);
+            Assert.AreEqual(int.Parse(row.Element(prefix + "max")!.Value), attribute.Maximum);
+            Assert.AreEqual(int.Parse(row.Element(prefix + "aug")!.Value), attribute.AugmentedMaximum);
+        }
+    }
+
+    private static CharacterCreationPrerequisiteAuthority ProjectRacialData(string method, XDocument priorities,
+        XDocument metatypes, XDocument qualities)
+    {
+        var skills = LoadRacialData("skills.xml");
+        string Digest(XDocument document) => CharacterCreationMagicResonanceDigest.ComputeUtf8(document.ToString(SaveOptions.DisableFormatting));
+        string profileDigest = CharacterCreationMagicResonanceDigest.ComputeUtf8("racial projection profile");
+        string[] books = ["SR5", "RF"];
+        var context = new CharacterCreationPrerequisiteProjectionContext(
+            "racial-test", method, 25, ["A", "B", "C", "D", "E"], "Standard", method == CharacterCreationBuildMethods.SumToTen ? 10 : null,
+            profileDigest, Digest(priorities), Digest(priorities), profileDigest, profileDigest,
+            Digest(metatypes), Digest(metatypes), Digest(skills), Digest(skills), books, 1, 5, false, false, [], [],
+            CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4);
+        return CharacterCreationPrerequisiteAuthorityProjector.Project(priorities, metatypes, skills, context,
+            authority => CharacterCreationPriorityRacialAuthority.BindOptions(authority, metatypes,
+                qualities.Root!.Element("qualities")!.Elements("quality").ToArray(), Digest(qualities), books, context.SourceExecutionSchema));
+    }
+
     [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority)]
     [DataRow(CharacterCreationBuildMethods.SumToTen)]
@@ -298,6 +616,7 @@ public sealed class CharacterCreationPriorityRacialTests
     /// </summary>
     internal static CharacterCreationPrerequisiteAuthority HumanOnlyLegacyAuthority(CharacterCreationPrerequisiteAuthority current)
     {
+        current = PreVariantAuthority(current);
         var baseline = current with { Options = current.Options.Select(row => row with
         { HeritageOptions = row.HeritageOptions.Select(option => option.RacialQualitySources is null ? option
             : option with { RacialQualitySources = null, BaseBonuses = null, IsEnabled = false,
@@ -307,6 +626,7 @@ public sealed class CharacterCreationPriorityRacialTests
 
     internal static CharacterCreationPrerequisiteAuthority LegacyAuthority(CharacterCreationPrerequisiteAuthority current)
     {
+        current = PreVariantAuthority(current);
         // Reproduce the exact 80584eff baseline, not a relaxed validator:
         // Elf/Ork stay enabled WITH racial sources, only the newly admitted
         // standard Dwarf rows are downgraded, and no row carries BaseBonuses
@@ -324,7 +644,7 @@ public sealed class CharacterCreationPriorityRacialTests
         return baseline with { AuthorityDigest = CharacterCreationPrerequisiteAuthorityDigest.Compute(baseline) };
     }
 
-    private sealed class LegacyResolver(ICharacterSourceDataResolver inner) : ICharacterSourceDataResolver
+    private sealed class LegacyResolver(ICharacterSourceDataResolver inner, bool beforeVariants = false) : ICharacterSourceDataResolver
     {
         public ICharacterSourceDataContext? TryCreateContext(string characterXml)
         {
@@ -332,6 +652,7 @@ public sealed class CharacterCreationPriorityRacialTests
             if (source is null) return null;
             var proxy = DispatchProxy.Create<ICharacterSourceDataContext, LegacyContext>();
             ((LegacyContext)proxy).Inner = source;
+            ((LegacyContext)proxy).BeforeVariants = beforeVariants;
             return proxy;
         }
     }
@@ -339,13 +660,26 @@ public sealed class CharacterCreationPriorityRacialTests
     public class LegacyContext : DispatchProxy
     {
         public ICharacterSourceDataContext Inner { get; set; } = null!;
+        public bool BeforeVariants { get; set; }
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
             if (method!.Name == nameof(ICharacterSourceDataContext.TryResolveCreationPrerequisiteAuthority))
             {
                 bool resolved = Inner.TryResolveCreationPrerequisiteAuthority(out var authority);
-                args![0] = LegacyAuthority(authority);
+                args![0] = BeforeVariants ? PreVariantAuthority(authority) : LegacyAuthority(authority);
                 return resolved;
+            }
+            if (BeforeVariants && method.Name == nameof(ICharacterSourceDataContext.TryResolveCreationMagicResonanceAuthority))
+            {
+                if (!Inner.TryResolveCreationPrerequisiteAuthority(out var priorities)
+                    || !Inner.TryResolveCreationMagicResonanceAuthority(out var magic)) return false;
+                var earlier = magic with
+                {
+                    PrerequisiteAuthorityDigest = PreVariantAuthority(priorities).AuthorityDigest,
+                    AuthorityDigest = string.Empty
+                };
+                args![0] = earlier with { AuthorityDigest = CharacterCreationMagicResonanceDigest.Compute(earlier) };
+                return true;
             }
             return method.Invoke(Inner, args);
         }
@@ -400,6 +734,38 @@ public sealed class CharacterCreationPriorityRacialTests
         var coldFinalizer = ReadyContext.BuildFinalizer(coldStore, context.Queries, currentResolver);
         Assert.AreEqual(CharacterCreationFinalizationOutcomes.Replayed, coldFinalizer.Confirm(command).Outcome);
         Assert.AreEqual(metatype, XElement.Parse(coldStore.Get(context.WorkspaceId).Value!.Document.Content).Element("metatype")!.Value);
+    }
+
+    [TestMethod]
+    public void Priority_heritage_reopens_finalized_play_with_original_grant_digest()
+    {
+        ICharacterSourceDataResolver current = null!;
+        using var context = ReadyContext.Create(true, wrapResolver: inner =>
+        {
+            current = inner;
+            return new LegacyResolver(inner, beforeVariants: true);
+        });
+        var id = context.WorkspaceId;
+        var state = context.Finalizer.Load(new(id)).Value!;
+        var source = context.Resolver.TryCreateContext(context.Store.Get(id).Value!.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCreationDefaultStartingNuyen(out var cash));
+        var review = context.Finalizer.Review(new(state.Binding)
+            { StartingCash = new(cash!.AuthorityDigest, cash.Dice) }).Value!;
+        Assert.IsTrue(review.CanConfirm, string.Join(",", review.Blockers));
+        var command = new CharacterCreationFinalizationConfirmRequest(state.Binding, review.PreviewDigest,
+            review.Plan!.PlanDigest, "pre-variant-play", true) { StartingCash = review.Plan.StartingCash };
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied, context.Finalizer.Confirm(command).Outcome);
+
+        var stored = new FileWorkspaceStore(context.Directory).Get(id).Value!;
+        string GrantDigest(ICharacterSourceDataResolver resolver)
+        {
+            var reader = resolver.TryCreateContext(stored.Document.Content)!;
+            var proof = CharacterCreationPriorityGrantAuthority3563.Capture(stored, reader);
+            Assert.IsNotNull(proof);
+            Assert.IsTrue(proof.TryResolve(XElement.Parse(stored.Document.Content), reader, out _, out _, out var digest));
+            return digest;
+        }
+        Assert.AreEqual(GrantDigest(context.Resolver), GrantDigest(current));
     }
 
     [TestMethod]
@@ -507,6 +873,7 @@ public sealed class CharacterCreationPriorityRacialTests
     private static CharacterCreationPrerequisiteAuthority Oracle80584Baseline(
         CharacterCreationPrerequisiteAuthority current)
     {
+        current = PreVariantAuthority(current);
         var options = current.Options
             .Select(row => row with
             {

@@ -57,7 +57,9 @@ public static class CharacterCreationTalentQualitySourceRules
             || source.CanonicalSourceXml != row.ToString(SaveOptions.DisableFormatting)
             || !HasSourceIdentity(row, id) || !HasScalar(row, "name", source.Name)
             || !HasScalar(row, "source", source.SourceBook) || !HasScalar(row, "page", source.Page)
-            || !MatchesQualityGear(source.CanonicalSourceXml, source.GrantedGearSources)
+            // Check gear against the same detached XML already authenticated above.
+            || !TryReadGearReferences(row, out var references)
+            || !MatchesQualityGear(references, source.GrantedGearSources)
             || source.SourceAnchorIds is null
             || !source.SourceAnchorIds.SequenceEqual(new[] { "qualities.xml#quality:" + source.SourceId }
                 .Concat((source.GrantedGearSources ?? []).SelectMany(item => item.SourceAnchorIds))
@@ -89,6 +91,12 @@ public static class CharacterCreationTalentQualitySourceRules
         references = [];
         if (!TryParse(qualityXml, "quality", out var quality) || quality is null)
             return false;
+        return TryReadGearReferences(quality, out references);
+    }
+
+    private static bool TryReadGearReferences(XElement quality, out (string Name, string Category)[] references)
+    {
+        references = [];
         XElement[] bonuses = quality.Elements("bonus").Take(2).ToArray();
         if (bonuses.Length == 0) return true;
         if (bonuses.Length != 1) return false;
@@ -127,7 +135,12 @@ public static class CharacterCreationTalentQualitySourceRules
 
     public static bool MatchesQualityGear(string qualityXml, IReadOnlyList<CharacterCreationTalentGearSource>? sources)
     {
-        if (!TryReadGearReferences(qualityXml, out var references)) return false;
+        return TryReadGearReferences(qualityXml, out var references) && MatchesQualityGear(references, sources);
+    }
+
+    private static bool MatchesQualityGear((string Name, string Category)[] references,
+        IReadOnlyList<CharacterCreationTalentGearSource>? sources)
+    {
         if (sources is null) return references.Length == 0;
         return sources.Count == references.Length && sources.All(IsValidGearSource)
             && sources.Select(item => item.SourceId).Distinct(StringComparer.Ordinal).Count() == sources.Count

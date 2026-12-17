@@ -50,7 +50,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                     request.LifecycleResultSchema is null ? null : CharacterCreationInitiativeNonPhysical1249.Execute(graph, Inputs.Skills.PrerequisiteDraft,
                         Inputs.Magic.SelectedTalent.GrantedQualitySources ?? [],
                         CharacterCreationSelectedEffectsConsumer.CompilationSeed(authority)),
-                    effects.OriginalLoadout3511(authority, graph, physicalLoadout3511)) : null,
+                    effects.OriginalLoadout3511(authority, graph, physicalLoadout3511), Inputs.Skills.PrerequisiteDraft) : null,
             NativeMagic1430 = effects.NativeMagic1430(authority),
             AstralInitiative1249 = effects.AstralInitiative1249(authority),
             MatrixInitiative = effects.MatrixInitiative(authority),
@@ -67,6 +67,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             StartingLifestyleId718 = lifestyles?.SourceStartingLifestyleId718,
             WorkspaceId718 = Inputs.OriginalCharacter?.WorkspaceId
         };
+        if (invocation.SourceExecution832) invocation.BindRacialDeclaration718(graph, Inputs.Skills.PrerequisiteDraft);
         invocation.BindNativeMagic1430(effects, authority);
         invocation.BindAstralInitiative1249(effects, authority);
         invocation.BindMatrixInitiative(effects, authority);
@@ -88,5 +89,22 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         BindProfileMetadata1209(invocation, authority, graph);
         BindProfileLoadout1215(invocation, authority, graph, funding);
         return invocation;
+    }
+}
+
+public sealed partial class CharacterCreationRuleSourceScopeInvocation
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? CompiledRacialDeclaration718 { get; private set; }
+
+    internal void BindRacialDeclaration718(XElement graph, CharacterCreationPrerequisiteDraft draft)
+    {
+        if (CharacterCreationFinalizationDigest.Compute(graph.ToString(SaveOptions.DisableFormatting)) != GraphDigest)
+            throw new InvalidDataException("racial-declaration-graph-unresolved");
+        _ = CharacterCreationPhysicalInitiative886.MatchRacialEffects718(graph, draft);
+        CompiledRacialDeclaration718 = CharacterCreationFinalizationDigest.Compute(new
+        {
+            draft.DraftDigest, Heritage = draft.HeritageSelection, GraphDigest
+        });
     }
 }

@@ -168,6 +168,7 @@ internal static class CharacterCreationPrerequisiteDraftIntegrity
                 {
                     Movement = heritageMatches[0].Movement,
                     RacialQualitySources = heritageMatches[0].RacialQualitySources,
+                    RacialGrantMetatype = heritageMatches[0].RacialGrantMetatype,
                     BaseBonuses = heritageMatches[0].BaseBonuses
                 })
             || draft.CreationKarmaUsed != heritageMatches[0].KarmaCost

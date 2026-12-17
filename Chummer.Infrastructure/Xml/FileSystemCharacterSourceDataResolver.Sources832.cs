@@ -10,9 +10,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 {
     private sealed partial class SourceDataContext
     {
-        private static void ExecuteMetatypeGraph832(XElement row, CharacterCreationPriorityHeritageSelection heritage,
-            CharacterCreationRuleSourceScopeInvocation invocation, SourceScopeLedger ledger)
+        private static void ExecuteMetatypeGraph832(XElement row, CharacterCreationPrerequisiteDraft executed,
+            CharacterCreationRuleSourceScopeInvocation invocation, SourceScopeLedger ledger, XElement? parent = null)
         {
+            var heritage = executed.HeritageSelection!;
             // Caller has already matched the full selected source node digest.
             if (invocation.CompiledMovement832 is { } movement && movement == heritage.Movement)
             {
@@ -20,15 +21,100 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 {
                     string value = string.Join('/', rate.Ground.ToString(CultureInfo.InvariantCulture),
                         rate.Swim.ToString(CultureInfo.InvariantCulture), rate.Fly.ToString(CultureInfo.InvariantCulture));
-                    Scalar718(ledger, row, field, value, "CompileSelectedGraph-movement", movement);
+                    var source = !row.Elements(field).Any() && parent is not null ? parent : row;
+                    Scalar718(ledger, source, field, value, "CompileSelectedGraph-movement", movement);
                 }
             }
             // An empty effect container has no selected gameplay instruction.
-            // A nonempty/attributed/duplicate container remains unconsumed.
+            // Nonempty content needs the separate exact racial proof below.
             if (row.Elements("bonus").ToArray() is [var bonus] && !bonus.HasAttributes
                 && !bonus.HasElements && !HasDirectScopeText(bonus) && !bonus.Nodes().OfType<XProcessingInstruction>().Any())
                 ledger.Node(bonus, D.Structural, "empty-selected-metatype-bonus");
+            ExecuteRacialDeclaration832(row, executed, invocation, ledger);
         }
+
+        private static void ExecuteRacialDeclaration832(XElement row, CharacterCreationPrerequisiteDraft executed,
+            CharacterCreationRuleSourceScopeInvocation invocation, SourceScopeLedger ledger)
+        {
+            var heritage = executed.HeritageSelection!;
+            if (invocation.CompiledRacialDeclaration718 is not { } proof
+                || proof != CharacterCreationFinalizationDigest.Compute(new
+                {
+                    executed.DraftDigest, Heritage = heritage, invocation.GraphDigest
+                })
+                || RawSource718(row) != heritage.MetatypeSourceNodeDigest
+                || row.Element("id")?.Value != (heritage.MetavariantSourceId ?? heritage.MetatypeSourceId)
+                || row.Element("name")?.Value != (heritage.MetavariantName ?? heritage.MetatypeName)) return;
+
+            // Match the declaration on this exact selected node. Child grants
+            // never borrow the parent's qualities or bonuses. No unknown XML is
+            // covered merely because the catalogue produced a projection.
+            var qualityNodes = row.Elements().Where(node => node.Name.LocalName == "qualities").ToArray();
+            var bonusNodes = row.Elements().Where(node => node.Name.LocalName == "bonus").ToArray();
+            var sources = heritage.RacialQualitySources ?? [];
+            if (qualityNodes.Length > 1 || bonusNodes.Length > 1
+                || sources.Any(source => !CharacterCreationTalentQualitySourceRules.IsValidSource(source))) return;
+            var declarations = new List<(string Name, string Polarity)>();
+            if (qualityNodes is [var qualities])
+            {
+                if (qualities.Name != "qualities" || !ExactRacialContainer832(qualities)
+                    || qualities.Elements().Any(node => node.Name != "positive" && node.Name != "negative")
+                    || qualities.Elements().GroupBy(node => node.Name).Any(group => group.Count() != 1)) return;
+                foreach (var polarity in qualities.Elements())
+                {
+                    if (!ExactRacialContainer832(polarity)) return;
+                    foreach (var quality in polarity.Elements())
+                    {
+                        if (quality.Name != "quality" || quality.HasAttributes
+                            || quality.Nodes().ToArray() is not [XText text] || text.GetType() != typeof(XText)
+                            || string.IsNullOrWhiteSpace(text.Value) || text.Value != text.Value.Trim()) return;
+                        declarations.Add((text.Value, polarity.Name.LocalName));
+                    }
+                }
+            }
+            if (declarations.Count != sources.Count || declarations.Distinct().Count() != declarations.Count) return;
+            for (int index = 0; index < sources.Count; index++)
+            {
+                var source = sources[index];
+                if (source.Reference != declarations[index].Name || source.Name != declarations[index].Name
+                    || source.ForcedSelection != string.Empty
+                    || !string.Equals(XElement.Parse(source.CanonicalSourceXml).Element("category")?.Value,
+                        declarations[index].Polarity, StringComparison.OrdinalIgnoreCase)) return;
+            }
+
+            CharacterCreationMetatypeBaseBonuses? parsed = null;
+            if (bonusNodes is [var bonus])
+            {
+                if (bonus.Name != "bonus" || !ExactRacialContainer832(bonus)
+                    || bonus.Elements().GroupBy(node => node.Name).Any(group => group.Count() != 1)) return;
+                int armor = 0, reach = 0, lifestyle = 0;
+                foreach (var effect in bonus.Elements())
+                {
+                    if (effect.Nodes().ToArray() is not [XText text] || text.GetType() != typeof(XText)
+                        || !int.TryParse(text.Value, NumberStyles.None, CultureInfo.InvariantCulture, out int value)
+                        || value < 0 || text.Value != value.ToString(CultureInfo.InvariantCulture)) return;
+                    if (effect.Name == "armor")
+                    {
+                        if (effect.Attributes().ToArray() is not [var group] || group.Name != "group" || group.Value != "0") return;
+                        armor = value;
+                    }
+                    else if (effect.Name == "reach" && !effect.HasAttributes) reach = value;
+                    else if (effect.Name == "lifestylecost" && !effect.HasAttributes) lifestyle = value;
+                    else return;
+                }
+                if (bonus.HasElements) parsed = new(armor, reach, lifestyle);
+            }
+            if (parsed != heritage.BaseBonuses) return;
+
+            var result = new { Operation = "CompileSelectedGraph-racial-declaration", executed.DraftDigest,
+                heritage.SelectionId, heritage.MetatypeSourceNodeDigest, MaterializedGraphProof = proof };
+            if (qualityNodes is [var consumedQualities]) ledger.Tree(consumedQualities, D.Compiled, result);
+            if (bonusNodes is [var consumedBonus] && consumedBonus.HasElements) ledger.Tree(consumedBonus, D.Compiled, result);
+        }
+
+        private static bool ExactRacialContainer832(XElement node)
+            => !node.HasAttributes && node.Nodes().All(child => child is XElement
+                || child is XText text && text.GetType() == typeof(XText) && string.IsNullOrWhiteSpace(text.Value));
 
         private void ExecuteLifestyleSupporting832(XElement root, CharacterCreationLifestylesAuthority authority,
             IReadOnlyList<CharacterCreationLifestyleProjection> projections, SourceScopeLedger ledger)

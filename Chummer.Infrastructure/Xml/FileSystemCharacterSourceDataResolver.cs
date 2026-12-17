@@ -586,9 +586,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         public bool TryBuildEffectiveDocument6236(ContentOverlayCatalog catalog, string fileName,
             string cacheKey, out XDocument? document)
         {
-            if (_retained is null && !_captureBounded)
+            if (_retained is null && !_captureBounded
+                && fileName is not ("metatypes.xml" or "priorities.xml" or "skills.xml"))
             {
-                // Unbounded live readers keep their existing read/copy path.
+                // Other live readers keep their existing read/copy path.
                 if (!TryBuildEffectiveDocumentCore6236(catalog, fileName,
                         FileSystemCharacterSourceDataResolver.TryLoadXml, out document))
                     return false;
@@ -4945,17 +4946,19 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 && !blockers.Contains(CharacterCreationPrerequisiteBlockers.AuthorityUnavailable))
                 blockers.Add(CharacterCreationPrerequisiteBlockers.AuthorityUnavailable);
             _sourceInputs.RecordPrerequisiteProjection();
+            var priorityVariants = new CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection(
+                projectionContext.EnabledSourcebooks, projectionContext.SourceExecutionSchema);
             var projected = CharacterCreationPrerequisiteAuthorityProjector.Project(
                 document, metatypesDocument, skillsDocument, projectionContext, candidate =>
                     !_sourceInputs.HasSourceDrift
                     && TryComputeEffectiveInputDigest(_catalog, "qualities.xml", out string racialQualityDigest)
-                    && TryResolveRacialQualitySources(metatypesDocument, out var racialQualities)
+                    && TryResolveRacialQualitySources(metatypesDocument, out var racialQualities, priorityVariants)
                         ? currentCatalogSemantics
                             ? BindCurrentCreationRacialOptions1950(candidate, metatypesDocument, racialQualities,
-                                racialQualityDigest, projectionContext.EnabledSourcebooks, projectionContext.SourceExecutionSchema)
+                                racialQualityDigest, projectionContext.EnabledSourcebooks, projectionContext.SourceExecutionSchema, priorityVariants)
                             : CharacterCreationPriorityRacialAuthority.BindOptions(candidate, metatypesDocument,
-                                racialQualities, racialQualityDigest, projectionContext.EnabledSourcebooks, projectionContext.SourceExecutionSchema)
-                        : candidate);
+                                racialQualities, racialQualityDigest, projectionContext.EnabledSourcebooks, projectionContext.SourceExecutionSchema, priorityVariants)
+                        : candidate, priorityVariants);
             if ((projected.IsAuthoritative && blockers.Count == 0)
                 || (reusableMethodRejection && !projected.IsAuthoritative
                 && projected.Blockers.Count == 1
@@ -5036,6 +5039,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     Attributes = heritage.Attributes.ToArray(),
                     Blockers = heritage.Blockers.ToArray(),
                     SourceAnchorIds = heritage.SourceAnchorIds.ToArray(),
+                    RacialGrantMetatype = heritage.RacialGrantMetatype is { } racialMetatype
+                        ? CopyMetatypeOption8582(racialMetatype) : null,
                     RacialQualitySources = heritage.RacialQualitySources?.Select(quality => quality with
                     {
                         SourceAnchorIds = quality.SourceAnchorIds.ToArray(),
@@ -10114,14 +10119,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 .SelectMany(containerName => root.Elements(containerName).SelectMany(container => container.Elements(entryName)))
                 .Count(entry => LocatorMatches(entry, locator));
 
-        private bool TryResolveRacialQualitySources(XDocument metatypes, out XElement[] qualities)
+        private bool TryResolveRacialQualitySources(XDocument metatypes, out XElement[] qualities,
+            CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection? priorityVariants = null)
         {
             if (_customDirectories.Count != 0 || _catalog.Overlays.Any(pack => pack.Enabled))
                 return TryEnumerateTargets("qualities.xml", ["qualities"], "quality", out qualities);
-            var references = (metatypes.Root?.Element("metatypes")?.Elements("metatype") ?? [])
-                .Where(row => row.Element("name")?.Value is "Elf" or "Ork" or "Dwarf")
+            var metatypeRows = (metatypes.Root?.Element("metatypes")?.Elements("metatype") ?? []).ToArray();
+            bool priority = _buildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen;
+            var references = metatypeRows
+                .Where(row => row.Element("name")?.Value is "Elf" or "Ork" or "Dwarf"
+                    || priority && row.Element("name")?.Value == "Troll")
                 .SelectMany(row => row.Elements("qualities").Elements().Elements("quality"))
                 .Select(row => row.Value.Trim()).ToHashSet(StringComparer.Ordinal);
+            if (priority)
+            {
+                priorityVariants ??= new(_enabledSourcebooks.ToArray(), _sourceInputs.CreationSourceExecutionSchema);
+                foreach (var parent in metatypeRows)
+                    foreach (var child in parent.Elements("metavariants").Elements("metavariant"))
+                        if (priorityVariants.TryProject(parent, child.Element("id")?.Value ?? string.Empty, out var variant))
+                            references.UnionWith(variant.GrantedQualities.Select(quality => quality.Name));
+            }
             if (!_sourceInputs.TryLoadQualityReferences(Path.Combine(_catalog.BaseDataPath, "qualities.xml"),
                 references, out qualities)) return false;
             // Required grants cannot silently disappear through the optimized reference path.

@@ -15,7 +15,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             result = null;
             using var read = _sourceInputs.Enter();
             if (_sourceInputs.CreationSourceExecutionSchema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
-                || draft.HeritageSelection is not { MetavariantSourceId: null } heritage
+                || draft.HeritageSelection is not { } heritage
                 || !TryResolveCreationPrerequisiteAuthority(out var prerequisite)
                 || !CharacterCreationPrerequisiteService.TryExecuteSourceSelection718(prerequisite, draft, out _)
                 || !TryResolveCreationMetatypeCatalog(out var catalog) || !catalog.IsAuthoritative
@@ -25,14 +25,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 || profile is null || !CreationScalar886(profile, "maxinitiativedice", out int maximum)
                 || maximum < 0 || !CreationScalar886(profile, "mininitiativedice", out int minimum)
                 || !TryResolveInitiativeMetatypeSource886(heritage.MetatypeSourceId, out var node)
-                || node is null || RawSource718(node) != heritage.MetatypeSourceNodeDigest
+                || node is null
                 || node.DescendantNodes().OfType<XProcessingInstruction>().Any()
-                || catalog.Options.Where(o => o.OptionId == heritage.MetatypeSourceId).ToArray() is not [var option]
-                || !option.IsEnabled || option.Blockers.Count != 0 || option.Initiative.MinimumDiceFallback != minimum
                 || catalog.SourceContext.SettingsProfileId != draft.SettingsProfileId
                 || !TryResolveCreationEffectivePolicy(out var inventory) || inventory is null
                 || inventory.Sources.Where(s => s.Kind == CharacterCreationPolicySourceKind.Rules && s.SourceId == "metatypes").ToArray() is not [var metatypeSource]
                 || _sourceInputs.HasSourceDrift) return false;
+            CharacterCreationMetatypeOptionProjection option;
+            if (heritage.MetavariantSourceId is not null)
+            {
+                if (!TryProjectPriorityHeritage718(node, heritage, out _, out option)
+                    || catalog.SourceContext.MinimumInitiativeDiceFallback != minimum) return false;
+                option = option with { Initiative = option.Initiative with { MinimumDiceFallback = minimum } };
+            }
+            else
+            {
+                if (heritage.MetavariantName is not null || RawSource718(node) != heritage.MetatypeSourceNodeDigest
+                    || catalog.Options.Where(o => o.OptionId == heritage.MetatypeSourceId).ToArray() is not [var standard]) return false;
+                option = standard;
+            }
+            if (!option.IsEnabled || option.Blockers.Count != 0 || option.Initiative.MinimumDiceFallback != minimum) return false;
             // Weight/armor encumbrance is a separate consumer; never silently substitute zero.
             var encumbrance = profile.Elements("doencumbrancepenaltywoundmodifier").ToArray();
             if (encumbrance.Length != 0 && (encumbrance is not [var flag] || flag.HasAttributes || flag.HasElements

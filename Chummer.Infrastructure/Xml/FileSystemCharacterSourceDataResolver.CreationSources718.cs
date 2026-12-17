@@ -88,42 +88,68 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     ? grants.All(source => CharacterCreationBiologicalMetatype10724.ValidateQuality(metatype, source))
                     : (importedOwnerEffects || (nativeSkillCosts
                     ? CharacterCreationPriorityRacialQualities.TryProjectCurrentNativeSkillCosts(grants, qualityDigest, out _, out _)
-                    : CharacterCreationPriorityRacialQualities.TryProjectCurrent(grants, qualityDigest, out _, out _))));
+                    : CharacterCreationPriorityRacialQualities.TryProjectCurrent(grants, qualityDigest, out _, out _,
+                        CharacterCreationPriorityRacialQualities.VariantGrantContext(metatype)))));
         }
 
         private CharacterCreationPrerequisiteAuthority BindCurrentCreationRacialOptions1950(
             CharacterCreationPrerequisiteAuthority original, XDocument metatypes, XElement[] qualities,
-            string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema)
+            string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema,
+            CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection? priorityVariants = null)
         {
             if (!original.IsAuthoritative || original.Blockers.Count != 0
                 || !TryEnumerateTargets("priorities.xml", ["priorities"], "priority", out var priorityRows)) return original;
-            var declarations = new Dictionary<string, (CharacterCreationMetatypeOptionProjection Metatype,
-                CharacterCreationTalentQualitySource[] Grants)>(StringComparer.Ordinal);
+            priorityVariants ??= new(books, sourceExecutionSchema);
+            var declarations = new Dictionary<(string Parent, string? Variant),
+                (CharacterCreationMetatypeOptionProjection Metatype, CharacterCreationTalentQualitySource[] Grants,
+                    XElement Source, string ParentName)>();
             foreach (var row in metatypes.Root?.Element("metatypes")?.Elements("metatype") ?? [])
+            {
                 if (CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(row, 1, 1, books,
                         out var metatype, sourceExecutionSchema,
                         importedSprite5732: UsesImportedCareerOwnerSemantics5698)
                     && TryCurrentRacialSources1950(metatype, qualities, qualityDigest, books, out var grants,
                         importedOwnerEffects: UsesImportedCareerOwnerSemantics5698))
-                    if (!declarations.TryAdd(metatype.OptionId, (metatype, grants)))
+                    if (!declarations.TryAdd((metatype.OptionId, null), (metatype, grants, row, metatype.Label)))
                         return original with { IsAuthoritative = false,
                             Blockers = [CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported] };
+                if (_buildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen))
+                    continue;
+                foreach (var child in row.Elements("metavariants").Elements("metavariant"))
+                    if (priorityVariants.TryProject(row, child.Element("id")?.Value ?? string.Empty, out var variant)
+                        && TryCurrentRacialSources1950(variant, qualities, qualityDigest, books, out var variantGrants,
+                            importedOwnerEffects: UsesImportedCareerOwnerSemantics5698))
+                        if (!declarations.TryAdd((Guid.Parse(row.Element("id")!.Value).ToString("D"), variant.OptionId),
+                                (variant, variantGrants, child, row.Element("name")!.Value)))
+                            return original with { IsAuthoritative = false,
+                                Blockers = [CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported] };
+            }
             return original with { Options = original.Options.Select(priority => priority with
             {
                 HeritageOptions = priority.HeritageOptions.Select(option =>
                 {
                     var rows = priorityRows.Where(row => row.Element("id")?.Value == priority.SourceId).ToArray();
                     var children = rows.Length == 1 ? rows[0].Element("metatypes")?.Elements("metatype")
-                        .Where(child => child.Element("name")?.Value == option.MetatypeName).ToArray() ?? [] : [];
-                    bool exactChild = children is [var child] && !child.HasAttributes
-                        && !child.Elements().Any(field => field.Name != "name" && field.Name != "value"
-                            && field.Name != "karma" && field.Name != "metavariants")
-                        && !child.Elements().GroupBy(field => field.Name).Any(group => group.Count() != 1);
-                    if (option.MetavariantSourceId is not null || option.MetavariantName is not null
-                        || option.Kind != CharacterCreationPriorityChildKinds.Metatype || !exactChild
+                        .Where(candidate => candidate.Element("name")?.Value == option.MetatypeName).ToArray() ?? [] : [];
+                    bool variant = option.MetavariantSourceId is not null;
+                    var selected = children is [var parent] && ExactPriorityHeritageShape718(parent, true)
+                        ? variant ? parent.Elements("metavariants").Elements("metavariant")
+                            .Where(candidate => candidate.Element("name")?.Value == option.MetavariantName).ToArray() : children
+                        : [];
+                    if (variant != (option.MetavariantName is not null)
+                        || option.Kind != (variant ? CharacterCreationPriorityChildKinds.Metavariant
+                            : CharacterCreationPriorityChildKinds.Metatype)
+                        || selected is not [var child] || !ExactPriorityHeritageShape718(child, !variant)
+                        || RawSource718(child) != option.PriorityChildNodeDigest
+                        || !TryReadRequiredNonNegativeInt(child, "value", out int points) || points != option.SpecialAttributePoints
+                        || (child.Element("karma") is null ? option.KarmaCost != 0
+                            : !int.TryParse(child.Element("karma")!.Value, NumberStyles.Integer,
+                                CultureInfo.InvariantCulture, out int karma) || karma != option.KarmaCost)
                         || option.KarmaCost < 0 || option.HalvesNormalAttributePoints
-                        || !declarations.TryGetValue(option.MetatypeSourceId, out var declaration)
-                        || option.MetatypeName != declaration.Metatype.Label
+                        || !declarations.TryGetValue((option.MetatypeSourceId, option.MetavariantSourceId), out var declaration)
+                        || option.MetatypeName != declaration.ParentName
+                        || (option.MetavariantName ?? option.MetatypeName) != declaration.Metatype.Label
+                        || RawSource718(declaration.Source) != option.MetatypeSourceNodeDigest
                         || !option.Attributes.SequenceEqual(declaration.Metatype.Attributes)
                         || option.Movement != declaration.Metatype.Movement
                         || option.Blockers.Any(reason => reason != CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported))
@@ -132,10 +158,22 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                                 .Distinct(StringComparer.Ordinal).ToArray() };
                     return option with { IsEnabled = true, Blockers = [],
                         RacialQualitySources = declaration.Grants.Length == 0 ? null : declaration.Grants,
+                        RacialGrantMetatype = CharacterCreationPriorityRacialQualities.VariantGrantContext(declaration.Metatype),
                         BaseBonuses = declaration.Metatype.BaseBonuses };
                 }).ToArray()
             }).ToArray(), AuthorityDigest = string.Empty };
         }
+
+        private static bool ExactPriorityHeritageShape718(XElement child, bool parent)
+            => !child.HasAttributes && !HasDirectScopeText(child)
+                && !child.DescendantNodes().OfType<XProcessingInstruction>().Any()
+                && !child.Elements().Any(field => field.Name != "name" && field.Name != "value"
+                    && field.Name != "karma" && !(parent && field.Name == "metavariants"))
+                && !child.Elements().GroupBy(field => field.Name).Any(group => group.Count() != 1)
+                && child.Elements().Where(field => field.Name != "metavariants").All(field =>
+                    !field.HasAttributes && field.Nodes().ToArray() is [XText text] && text.GetType() == typeof(XText))
+                && child.Elements("metavariants").All(container => !container.HasAttributes
+                    && !HasDirectScopeText(container) && container.Elements().All(row => row.Name == "metavariant"));
 
         // Guard exact future raw lookups in the shared v2 resolver. Enumeration
         // stays complete for merger/catalog proof. Projection uses enumeration,
@@ -162,16 +200,79 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             currentCost = savedCost;
             string id = _character.Element("metatypeguid")?.Value ?? string.Empty;
             string name = _character.Element("metatype")?.Value ?? string.Empty;
-            if (id.Length == 0 && name.Length == 0) return savedCost == 0m;
+            if (id.Length == 0 && name.Length == 0)
+            {
+                if (_buildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen)
+                    foreach (string field in new[] { "metatype", "metatypeguid", "metatypeid",
+                        "metavariant", "metavariantguid", "metavariantid" })
+                    {
+                        var aliases = _character.Elements().Where(node => node.Name.LocalName == field).ToArray();
+                        if (aliases.Length == 0) continue;
+                        if (aliases is not [var alias] || alias.Name != field || alias.HasAttributes || alias.HasElements
+                            || alias.Value.Length != 0 && !(field == "metavariant" && alias.Value == "None")
+                                && !(field is "metavariantguid" or "metavariantid" && alias.Value == Guid.Empty.ToString("D")))
+                            return false;
+                    }
+                return savedCost == 0m;
+            }
             if (!TryResolveCreationMetatypeCatalog(out var catalog) || !catalog.IsAuthoritative
-                || CharacterCreationMetatypeSelectionRules.ResolveSaved(catalog, _character,
-                    _buildMethod == CharacterCreationBuildMethods.LifeModules) is not { } metatype) return false;
+                || ResolveSavedCreationMetatype718(catalog) is not { } metatype) return false;
             decimal expected = metatype.BaseBonuses?.LifestyleCostPercent ?? 0;
             bool savedRacialCost = _character.Elements("improvements").Elements("improvement").Any(effect =>
                 effect.Element("improvementsource")?.Value is "Metatype" or "Metavariant" or "Heritage"
                 && effect.Element("improvementttype")?.Value is "LifestyleCost" or "BasicLifestyleCost");
             if ((savedRacialCost || savedCost != 0m) && savedCost != expected) return false;
             currentCost = expected;
+            return true;
+        }
+
+        private CharacterCreationMetatypeOptionProjection? ResolveSavedCreationMetatype718(
+            CharacterCreationMetatypeCatalogAuthority catalog)
+        {
+            if (_buildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen))
+                return CharacterCreationMetatypeSelectionRules.ResolveSaved(catalog, _character,
+                    _buildMethod == CharacterCreationBuildMethods.LifeModules);
+            if (!CharacterMetatypeIdentity.TryRead(_character, out var name, out var id,
+                    out var variantName, out var variantId)) return null;
+            if (variantId is null || variantId == Guid.Empty)
+                return CharacterCreationMetatypeSelectionRules.ResolveSaved(catalog, _character, false);
+            if (id is null || id == Guid.Empty || variantId == id || variantName.Length == 0
+                || CharacterCreationMetatypeSelectionRules.Resolve(catalog, id.Value.ToString("D"), null)
+                    is not { } parentOption || parentOption.Label != name
+                || !TryResolveInitiativeMetatypeSource886(id.Value.ToString("D"), out var parent) || parent is null
+                || !CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(parent,
+                    variantId.Value.ToString("D"), catalog.SourceContext.EnabledSourcebooks, out var variant,
+                    _sourceInputs.CreationSourceExecutionSchema)
+                || variant.Label != variantName || parent.Element("name")?.Value != name
+                || !TryComputeEffectiveInputDigest(_catalog, "qualities.xml", out string digest)
+                || !TryEnumerateTargets("qualities.xml", ["qualities"], "quality", out var qualities)
+                || !TryCurrentRacialSources1950(variant, qualities, digest, catalog.SourceContext.EnabledSourcebooks,
+                    out _, importedOwnerEffects: UsesImportedCareerOwnerSemantics5698)
+                || _sourceInputs.HasSourceDrift) return null;
+            return variant;
+        }
+
+        private bool TryProjectPriorityHeritage718(XElement parent, CharacterCreationPriorityHeritageSelection heritage,
+            out XElement selected, out CharacterCreationMetatypeOptionProjection option)
+        {
+            selected = parent;
+            option = null!;
+            if (_buildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen)
+                || parent.Element("id")?.Value != heritage.MetatypeSourceId
+                || parent.Element("name")?.Value != heritage.MetatypeName
+                || heritage.MetavariantSourceId is not { } variantId || heritage.MetavariantName is not { } variantName
+                || heritage.Kind != CharacterCreationPriorityChildKinds.Metavariant
+                || !CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(parent, variantId,
+                    _enabledSourcebooks.ToArray(), out option, _sourceInputs.CreationSourceExecutionSchema)) return false;
+            var matches = parent.Elements("metavariants").Elements("metavariant")
+                .Where(row => row.Element("id")?.Value == variantId || row.Element("name")?.Value == variantName).ToArray();
+            if (matches is not [var child] || child.Element("id")?.Value != variantId
+                || child.Element("name")?.Value != variantName || option.OptionId != variantId || option.Label != variantName
+                || !option.IsEnabled || option.Blockers.Count != 0 || heritage.HalvesNormalAttributePoints
+                || RawSource718(child) != heritage.MetatypeSourceNodeDigest
+                || !option.Attributes.SequenceEqual(heritage.Attributes) || option.Movement != heritage.Movement
+                || option.BaseBonuses != heritage.BaseBonuses) return false;
+            selected = child;
             return true;
         }
 
@@ -388,12 +489,46 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 if (row.Element("metatypes") is { } metatypes && Container718(ledger, metatypes, "ResolveHeritageSelection"))
                 {
                     var heritage = executed.HeritageSelection!;
+                    bool variantSelected = heritage.MetavariantSourceId is not null;
+                    if (variantSelected && metatypes.Elements("metatype")
+                            .Count(child => child.Element("name")?.Value == heritage.MetatypeName) != 1) continue;
                     foreach (var child in metatypes.Elements())
                     {
                         if (child.Name != "metatype" || child.HasAttributes || HasDirectScopeText(child)) continue;
-                        if (RawSource718(child) != heritage.PriorityChildNodeDigest)
+                        if (variantSelected ? child.Element("name")?.Value != heritage.MetatypeName
+                            : RawSource718(child) != heritage.PriorityChildNodeDigest)
                         {
                             ledger.Tree(child, D.NotSelected, new { Operation = "ResolveHeritageSelection", heritage.SelectionId, heritage.MetatypeName });
+                            continue;
+                        }
+                        if (variantSelected)
+                        {
+                            var choices = child.Elements("metavariants").Elements("metavariant")
+                                .Where(variant => variant.Element("name")?.Value == heritage.MetavariantName).ToArray();
+                            if (!ExactPriorityHeritageShape718(child, true) || choices is not [var choice]
+                                || !ExactPriorityHeritageShape718(choice, false)
+                                || RawSource718(choice) != heritage.PriorityChildNodeDigest) continue;
+                            ledger.Node(child, D.Structural, "selected-priority-heritage-parent");
+                            Scalar718(ledger, child, "name", heritage.MetatypeName, "ResolveHeritageSelection", heritage);
+                            foreach (var field in child.Elements().Where(field => field.Name == "value" || field.Name == "karma"))
+                                ledger.Tree(field, D.NotSelected, new { Operation = "ResolveHeritageSelection-child-overrides-parent",
+                                    heritage.SelectionId, heritage.PriorityChildNodeDigest });
+                            if (child.Element("metavariants") is { } selectedVariants
+                                && Container718(ledger, selectedVariants, "ResolveHeritageSelection"))
+                                foreach (var variant in selectedVariants.Elements("metavariant"))
+                                {
+                                    if (!ReferenceEquals(variant, choice))
+                                        ledger.Tree(variant, D.NotSelected, new { Operation = "ResolveHeritageSelection",
+                                            heritage.SelectionId, heritage.MetavariantSourceId });
+                                    else
+                                    {
+                                        ledger.Node(variant, D.Structural, "selected-priority-metavariant");
+                                        Scalar718(ledger, variant, "name", heritage.MetavariantName, "ResolveHeritageSelection", heritage);
+                                        Scalar718(ledger, variant, "value", heritage.SpecialAttributePoints, "ResolveAttributePointPools", result);
+                                        Scalar718(ledger, variant, "karma", heritage.KarmaCost, "BuildBudget",
+                                            new { executed.CreationKarmaTotal, executed.CreationKarmaUsed });
+                                    }
+                                }
                             continue;
                         }
                         // Unknown siblings stay unconsumed even when the old
@@ -467,23 +602,54 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         {
             var heritage = executed.HeritageSelection!;
             var rows = root.Element("metatypes")!.Elements().ToArray();
-            if (heritage.MetavariantSourceId is not null || rows.Any(row => row.Name != "metatype")
+            bool variantSelected = heritage.MetavariantSourceId is not null;
+            if (variantSelected && !invocation.SourceExecution832
+                || variantSelected != (heritage.MetavariantName is not null)
+                || rows.Any(row => row.Name != "metatype")
                 || rows.Select(row => row.Element("id")?.Value).Distinct().Count() != rows.Length
                 || rows.Count(row => row.Element("id")?.Value == heritage.MetatypeSourceId) != 1) return;
             ledger.Node(root, D.Structural, "metatype-creation-domain");
             Container718(ledger, root.Element("metatypes")!, "ResolveHeritageSelection");
-            foreach (var row in rows)
+            foreach (var parent in rows)
             {
-                if (!TryScopeRowIdentity(row, new("metatypes", "metatype", true), out string id)) continue;
+                if (!TryScopeRowIdentity(parent, new("metatypes", "metatype", true), out string id)) continue;
                 if (id != heritage.MetatypeSourceId)
                 {
-                    ledger.Tree(row, D.NotSelected, new { Operation = "ResolveHeritageSelection", Candidate = id, Selected = heritage.MetatypeSourceId });
+                    ledger.Tree(parent, D.NotSelected, new { Operation = "ResolveHeritageSelection", Candidate = id, Selected = heritage.MetatypeSourceId });
                     continue;
+                }
+                var row = parent;
+                if (variantSelected)
+                {
+                    if (!TryProjectPriorityHeritage718(parent, heritage, out row, out _)
+                        || !CharacterCreationMetatypeCatalogProjector.TryProjectCurrentOption(parent, 1, 1,
+                            _enabledSourcebooks.ToArray(), out var parentOption, _sourceInputs.CreationSourceExecutionSchema)
+                        || !parentOption.IsEnabled || parentOption.Blockers.Count != 0
+                        || !Container718(ledger, parent, "selected-metavariant-parent")) continue;
+                    Scalar718(ledger, parent, "id", heritage.MetatypeSourceId, "ResolveHeritageSelection", heritage);
+                    Scalar718(ledger, parent, "name", heritage.MetatypeName, "ResolveHeritageSelection", heritage);
+                    foreach (var field in parent.Elements().Where(field => field.Name != "id" && field.Name != "name"
+                        && field.Name != "metavariants"))
+                    {
+                        // Only movement falls back to the parent. Its actual
+                        // source occurrence is consumed by the movement compiler below.
+                        if (field.Name.LocalName is "walk" or "run" or "sprint" && !row.Elements(field.Name).Any()) continue;
+                        ledger.Tree(field, field.Name.LocalName is "category" or "source" or "page"
+                            ? D.SelectorEvaluated : D.NotSelected,
+                            new { Operation = "ResolveHeritageSelection-child-overrides-parent", heritage.MetatypeSourceId,
+                                heritage.MetavariantSourceId, heritage.MetatypeSourceNodeDigest });
+                    }
+                    if (parent.Element("metavariants") is not { } selectedVariants
+                        || !Container718(ledger, selectedVariants, "ResolveHeritageSelection")) continue;
+                    foreach (var variant in selectedVariants.Elements("metavariant"))
+                        if (!ReferenceEquals(variant, row))
+                            ledger.Tree(variant, D.NotSelected, new { Operation = "ResolveHeritageSelection",
+                                heritage.MetatypeSourceId, heritage.MetavariantSourceId });
                 }
                 if (!Container718(ledger, row, "selected-metatype")) continue;
                 if (RawSource718(row) != heritage.MetatypeSourceNodeDigest) continue;
-                Scalar718(ledger, row, "id", heritage.MetatypeSourceId, "ResolveHeritageSelection", heritage);
-                Scalar718(ledger, row, "name", heritage.MetatypeName, "ResolveHeritageSelection", heritage);
+                Scalar718(ledger, row, "id", heritage.MetavariantSourceId ?? heritage.MetatypeSourceId, "ResolveHeritageSelection", heritage);
+                Scalar718(ledger, row, "name", heritage.MetavariantName ?? heritage.MetatypeName, "ResolveHeritageSelection", heritage);
                 if (invocation.SourceExecution832
                     && executed.BuildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen)
                 {
@@ -512,7 +678,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
                     if (FieldShape999("category") && FieldShape999("source") && FieldShape999("page")
                         && CharacterCreationMetatypeCatalogProjector.TryReadSourceReference999(row,
-                            out string category, out string sourceBook, out int sourcePage)
+                            out string category, out string sourceBook, out int sourcePage, metavariant: variantSelected)
                         && TryIsBookEnabled(sourceBook, out bool bookEnabled) && bookEnabled)
                     {
                         var reference = new
@@ -592,7 +758,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     foreach (var variant in variants.Elements("metavariant"))
                         ledger.Tree(variant, D.NotSelected, new { Operation = "ResolveHeritageSelection", heritage.MetatypeSourceId,
                             heritage.MetavariantSourceId });
-                if (invocation.SourceExecution832) ExecuteMetatypeGraph832(row, heritage, invocation, ledger);
+                if (invocation.SourceExecution832) ExecuteMetatypeGraph832(row, executed, invocation, ledger,
+                    variantSelected ? parent : null);
                 if (invocation.PhysicalAuthority886 is { } physical && invocation.PhysicalInitiative886 is { } initiative
                     && physical.MetatypeSourceNodeDigest == heritage.MetatypeSourceNodeDigest
                     && initiative.AuthorityDigest == CharacterCreationFinalizationDigest.Compute(physical))
@@ -602,7 +769,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     Scalar718(ledger, row, "initiativedice", physical.Metatype.DirectDice886,
                         "physical-initiative-persisted-base", initiative);
                 }
-                // Nonempty racial effects still require their own consumer.
+                // Racial declarations are accounted only by the exact materialized
+                // graph proof in ExecuteMetatypeGraph832; unknown fields stay open.
             }
         }
 
