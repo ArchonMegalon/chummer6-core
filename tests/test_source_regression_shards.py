@@ -482,6 +482,17 @@ class SourceShardTests(unittest.TestCase):
     def test_zero_exit_with_missing_trx_fails(self):
         with self.assertRaises(FileNotFoundError): self.run_stub('pass')
 
+    def test_committed_retry_has_more_time_only_as_a_single_original_case(self):
+        fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"
+        method = "Initiative925_committed_v4_complete_retry_requires_genuine_complete_and_reconciles_before_refusal"
+        retry = case(1, fixture, method)
+        other = case(2, fixture, method + "_other")
+        self.assertEqual([[retry]], shards.partition([retry]))
+        self.assertEqual(75 * 60, shards.session_budget([retry]))
+        self.assertEqual(45 * 60, shards.session_budget([other]))
+        self.assertEqual(45 * 60, shards.session_budget([retry, other]))
+        self.assertEqual(0.1, shards.session_budget([retry], override=0.1))
+
     def test_hard_timeout_stops_process_and_records_only_partial_progress(self):
         with self.assertRaisesRegex(TimeoutError, 'exceeded'):
             self.run_stub('import time; time.sleep(20)', batch_budget=0.1)
