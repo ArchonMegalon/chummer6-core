@@ -16,11 +16,16 @@ internal static class CharacterCreationPriorityRacialAuthority
 
     // Only the enclosing prerequisite projector publishes/digests this graph.
     internal static CharacterCreationPrerequisiteAuthority BindOptions(CharacterCreationPrerequisiteAuthority original,
-        XDocument metatypes, XElement[] qualities, string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema = null)
+        XDocument metatypes, XElement[] qualities, string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema = null,
+        CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection? priorityVariants = null)
     {
         if (!original.IsAuthoritative || original.Blockers.Count != 0) return original;
         if (metatypes.Root?.Elements("metatypes").ToArray() is not [var container] || container.HasAttributes) return original;
+        priorityVariants ??= new(books, sourceExecutionSchema);
         var rows = container.Elements("metatype").ToArray();
+        // Repeated racial grants are resolved against one immutable source
+        // set, with the same books, empty selection and no gear for this call.
+        var resolved = new Dictionary<string, CharacterCreationTalentQualitySource>(StringComparer.Ordinal);
         var declarations = new Dictionary<(string Parent, string? Variant),
             (CharacterCreationMetatypeOptionProjection Metatype, CharacterCreationTalentQualitySource[] Grants)>();
         foreach (string name in new[] { "Human", "Elf", "Ork", "Dwarf", "Troll" })
@@ -33,8 +38,7 @@ internal static class CharacterCreationPriorityRacialAuthority
             foreach (var child in parent.Element("metavariants")?.Elements("metavariant") ?? [])
             {
                 string? variantId = child.Element("id")?.Value;
-                if (variantId is not null && CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(
-                    parent, variantId, books, out var variant, sourceExecutionSchema))
+                if (variantId is not null && priorityVariants.TryProject(parent, variantId, out var variant))
                     AddDeclaration(variant, parentId.ToString("D"), variant.OptionId);
             }
         }
@@ -42,10 +46,20 @@ internal static class CharacterCreationPriorityRacialAuthority
         void AddDeclaration(CharacterCreationMetatypeOptionProjection metatype, string parentId, string? variantId)
         {
             var blockers = new List<string>();
-            var grants = CharacterCreationMagicResonanceAuthorityProjector.ResolveQualityReferences(
-                metatype.GrantedQualities.Select(item => (Reference: item.Name, Selection: string.Empty)).ToArray(),
-                qualities, [], qualityDigest, string.Empty, books, blockers);
-            if (blockers.Count != 0 || grants.Length != metatype.GrantedQualities.Count
+            var grants = new CharacterCreationTalentQualitySource[metatype.GrantedQualities.Count];
+            for (int i = 0; i < grants.Length; i++)
+            {
+                string name = metatype.GrantedQualities[i].Name;
+                if (!resolved.TryGetValue(name, out var grant))
+                {
+                    var found = CharacterCreationMagicResonanceAuthorityProjector.ResolveQualityReferences(
+                        [(name, string.Empty)], qualities, [], qualityDigest, string.Empty, books, blockers);
+                    if (blockers.Count != 0 || found.Length != 1) return;
+                    resolved.Add(name, grant = found[0]);
+                }
+                grants[i] = grant;
+            }
+            if (grants.Select(source => (source.SourceId, source.ForcedSelection)).Distinct().Count() != grants.Length
                 || grants.Where((source, index) => !string.Equals(
                     XElement.Parse(source.CanonicalSourceXml).Element("category")?.Value,
                     metatype.GrantedQualities[index].Polarity, StringComparison.OrdinalIgnoreCase)).Any()

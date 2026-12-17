@@ -9,20 +9,70 @@ internal static partial class CharacterCreationMetatypeCatalogProjector
         out CharacterCreationMetatypeOptionProjection option, string? sourceExecutionSchema = null)
     {
         option = null!;
-        CharacterCreationMetatypeOptionProjection parentOption;
+        if (!TryProjectPriorityVariantParent(parent, books, out var parentOption, sourceExecutionSchema)
+            || !Guid.TryParseExact(variantId, "D", out var id) || id == Guid.Empty) return false;
+        return TryProjectPriorityVariant(parent, parentOption, id, books, out option, sourceExecutionSchema);
+    }
+
+    private static bool TryProjectPriorityVariantParent(XElement parent, IReadOnlyList<string> books,
+        out CharacterCreationMetatypeOptionProjection parentOption, string? sourceExecutionSchema)
+    {
         bool validParent = Read(parent, "name") == "Human"
             ? TryProjectCurrentOption(parent, 1, 1, books, out parentOption, sourceExecutionSchema)
             : TryProjectPriorityRacialOption(parent, books, out parentOption, sourceExecutionSchema);
-        if (!validParent || !parentOption.IsEnabled || parentOption.Blockers.Count != 0
-            || !Guid.TryParseExact(variantId, "D", out var id) || id == Guid.Empty
-            || parent.Elements("metavariants").ToArray() is not [var container] || container.HasAttributes
-            || !TryReadMetavariants(parent, parentOption.OptionId, out var locators)) return false;
-        var locator = locators.SingleOrDefault(item => item.OptionId == id.ToString("D"));
+        // TryProjectOption already validated every locator, including duplicate
+        // IDs/names. Retain the container admission check before reusing them.
+        return validParent && parentOption.IsEnabled && parentOption.Blockers.Count == 0
+            && parent.Elements("metavariants").ToArray() is [var container] && !container.HasAttributes;
+    }
+
+    private static bool TryProjectPriorityVariant(XElement parent, CharacterCreationMetatypeOptionProjection parentOption,
+        Guid id, IReadOnlyList<string> books, out CharacterCreationMetatypeOptionProjection option,
+        string? sourceExecutionSchema)
+    {
+        option = null!;
+        string canonicalId = id.ToString("D");
+        var locator = parentOption.ExcludedMetavariants.SingleOrDefault(item => item.OptionId == canonicalId);
         if (locator is null || !TryProjectNestedVariant(parent, parentOption, locator, 1, 1, books,
                 out var candidate, sourceExecutionSchema)
             || !candidate.IsEnabled || candidate.Blockers.Count != 0) return false;
         option = candidate;
         return true;
+    }
+
+    // Private parsed facts for one read-only prerequisite projection. The same
+    // retained trees, books and schema feed heritage fields, quality collection
+    // and racial binding. Never retain this object on a resolver/context or
+    // expose its mutable collections as a caller-owned authority.
+    internal sealed class PriorityVariantProjection(IReadOnlyList<string> books, string? sourceExecutionSchema)
+    {
+        private readonly Dictionary<XElement, Family?> _families = new(ReferenceEqualityComparer.Instance);
+
+        internal bool TryProject(XElement parent, string variantId, out CharacterCreationMetatypeOptionProjection option)
+        {
+            option = null!;
+            if (!_families.TryGetValue(parent, out var family))
+            {
+                family = TryProjectPriorityVariantParent(parent, books, out var parentOption, sourceExecutionSchema)
+                    ? new Family(parentOption) : null;
+                _families.Add(parent, family);
+            }
+            if (family is null || !Guid.TryParseExact(variantId, "D", out var id) || id == Guid.Empty) return false;
+            if (!family.Variants.TryGetValue(id, out var projected))
+            {
+                projected = TryProjectPriorityVariant(parent, family.Parent, id, books, out var candidate,
+                    sourceExecutionSchema) ? candidate : null;
+                family.Variants.Add(id, projected);
+            }
+            option = projected!;
+            return projected is not null;
+        }
+
+        private sealed class Family(CharacterCreationMetatypeOptionProjection parent)
+        {
+            internal CharacterCreationMetatypeOptionProjection Parent { get; } = parent;
+            internal Dictionary<Guid, CharacterCreationMetatypeOptionProjection?> Variants { get; } = new();
+        }
     }
 
     // Enumerate the actual nested source, including unsupported rows. Never consult

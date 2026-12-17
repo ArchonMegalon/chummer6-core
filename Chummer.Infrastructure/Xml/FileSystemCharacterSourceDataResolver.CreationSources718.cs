@@ -94,10 +94,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
         private CharacterCreationPrerequisiteAuthority BindCurrentCreationRacialOptions1950(
             CharacterCreationPrerequisiteAuthority original, XDocument metatypes, XElement[] qualities,
-            string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema)
+            string qualityDigest, IReadOnlyList<string> books, string? sourceExecutionSchema,
+            CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection? priorityVariants = null)
         {
             if (!original.IsAuthoritative || original.Blockers.Count != 0
                 || !TryEnumerateTargets("priorities.xml", ["priorities"], "priority", out var priorityRows)) return original;
+            priorityVariants ??= new(books, sourceExecutionSchema);
             var declarations = new Dictionary<(string Parent, string? Variant),
                 (CharacterCreationMetatypeOptionProjection Metatype, CharacterCreationTalentQualitySource[] Grants,
                     XElement Source, string ParentName)>();
@@ -114,8 +116,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 if (_buildMethod is not (CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen))
                     continue;
                 foreach (var child in row.Elements("metavariants").Elements("metavariant"))
-                    if (CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(row,
-                            child.Element("id")?.Value ?? string.Empty, books, out var variant, sourceExecutionSchema)
+                    if (priorityVariants.TryProject(row, child.Element("id")?.Value ?? string.Empty, out var variant)
                         && TryCurrentRacialSources1950(variant, qualities, qualityDigest, books, out var variantGrants,
                             importedOwnerEffects: UsesImportedCareerOwnerSemantics5698))
                         if (!declarations.TryAdd((Guid.Parse(row.Element("id")!.Value).ToString("D"), variant.OptionId),

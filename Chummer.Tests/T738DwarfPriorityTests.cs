@@ -40,10 +40,8 @@ public sealed class CharacterCreationDwarfPriorityTests
             string.Join(" | ", rankCandidates.Select(item => item.SourceId)));
         var rankC = rankCandidates[0];
         var dwarves = rankC.HeritageOptions.Where(option => option.MetatypeName == "Dwarf").ToArray();
-        Assert.AreEqual(1, dwarves.Count(option => option.IsEnabled),
-            string.Join(" | ", dwarves.Select(item =>
-                item.SelectionId + ":" + (item.MetavariantSourceId ?? "-") + ":" + item.IsEnabled)));
-        var dwarf = dwarves.Single(option => option.IsEnabled);
+        var dwarf = dwarves.Single(option => option.MetavariantName is null);
+        Assert.IsNull(dwarf.MetavariantSourceId);
         Assert.IsTrue(dwarf.IsEnabled, string.Join(",", dwarf.Blockers));
         Assert.AreEqual(1, dwarf.SpecialAttributePoints);
         Assert.AreEqual(0, dwarf.KarmaCost);
@@ -53,6 +51,21 @@ public sealed class CharacterCreationDwarfPriorityTests
         Assert.AreEqual(0, dwarf.BaseBonuses.Reach);
         Assert.AreEqual(20, dwarf.BaseBonuses.LifestyleCostPercent);
         Assert.AreEqual(2, dwarf.RacialQualitySources!.Count);
+
+        var variants = dwarves.Where(option => option.IsEnabled && option.MetavariantName is not null)
+            .OrderBy(option => option.MetavariantName, StringComparer.Ordinal).ToArray();
+        Assert.AreEqual(2, variants.Length);
+        Assert.AreEqual("Hanuman", variants[0].MetavariantName);
+        Assert.AreEqual("d04fedc3-5595-4b36-8f5b-4250e265d8b2", variants[0].MetavariantSourceId);
+        Assert.AreEqual(5, variants[0].KarmaCost);
+        Assert.AreEqual("Menehune", variants[1].MetavariantName);
+        Assert.AreEqual("46e73ddf-5e6e-45ec-97ec-55ae3ca6b6ca", variants[1].MetavariantSourceId);
+        Assert.AreEqual(2, variants[1].KarmaCost);
+        foreach (var variant in variants)
+        {
+            Assert.AreEqual(dwarf.MetatypeSourceId, variant.MetatypeSourceId);
+            Assert.AreEqual(1, variant.SpecialAttributePoints);
+        }
     }
 
     [TestMethod]

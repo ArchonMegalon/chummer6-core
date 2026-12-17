@@ -64,13 +64,15 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         XDocument metatypesDocument,
         XDocument skillsDocument,
         CharacterCreationPrerequisiteProjectionContext context,
-        Func<CharacterCreationPrerequisiteAuthority, CharacterCreationPrerequisiteAuthority>? enrichOptions = null)
+        Func<CharacterCreationPrerequisiteAuthority, CharacterCreationPrerequisiteAuthority>? enrichOptions = null,
+        CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection? priorityVariants = null)
     {
         ArgumentNullException.ThrowIfNull(document);
         ArgumentNullException.ThrowIfNull(metatypesDocument);
         ArgumentNullException.ThrowIfNull(skillsDocument);
         ArgumentNullException.ThrowIfNull(context);
         using var sourceWriter = new SourceXmlWriter(context.SourceExecutionSchema);
+        priorityVariants ??= new(context.EnabledSourcebooks, context.SourceExecutionSchema);
         var blockers = new List<string>(context.Blockers);
         TalentSkillCatalog? talentSkillCatalog = TryProjectTalentSkillCatalog(
             skillsDocument,
@@ -192,6 +194,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                         talentSkillCatalog,
                         context.EnabledSourcebooks,
                         heritageSources,
+                        priorityVariants,
                         sourceWriter,
                         out CharacterCreationPriorityOptionProjection? option))
                 {
@@ -293,6 +296,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         TalentSkillCatalog? talentSkillCatalog,
         IReadOnlyList<string> enabledSourcebooks,
         Dictionary<XElement, HeritageSourceProjection> heritageSources,
+        CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection priorityVariants,
         SourceXmlWriter sourceWriter,
         out CharacterCreationPriorityOptionProjection? option)
     {
@@ -416,7 +420,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
             return false;
         }
 
-        string sourceNodeDigest = RawDigest(sourceWriter.Serialize(row));
+        string sourceNodeDigest = sourceWriter.Digest(row);
         var projected = new CharacterCreationPriorityOptionProjection(
             categoryId,
             categoryName,
@@ -440,6 +444,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                     metatypesDocument,
                     enabledSourcebooks,
                     heritageSources,
+                    priorityVariants,
                     sourceWriter,
                     out CharacterCreationPriorityHeritageOptionProjection[] heritageOptions))
             {
@@ -471,6 +476,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         XDocument metatypesDocument,
         IReadOnlyList<string> enabledSourcebooks,
         Dictionary<XElement, HeritageSourceProjection> heritageSources,
+        CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection priorityVariants,
         SourceXmlWriter sourceWriter,
         out CharacterCreationPriorityHeritageOptionProjection[] options)
     {
@@ -516,6 +522,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                     order++,
                     enabledSourcebooks,
                     heritageSources,
+                    priorityVariants,
                     sourceWriter);
             projected.Add(baseOption);
 
@@ -557,6 +564,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                     order++,
                     enabledSourcebooks,
                     heritageSources,
+                    priorityVariants,
                     sourceWriter));
             }
         }
@@ -1113,7 +1121,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                 category,
                 skillGroup,
                 isExotic,
-                RawDigest(sourceWriter.Serialize(skill))));
+                sourceWriter.Digest(skill)));
         }
         if (activeSkills.Count == 0)
             return false;
@@ -1181,6 +1189,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         int order,
         IReadOnlyList<string> enabledSourcebooks,
         Dictionary<XElement, HeritageSourceProjection> heritageSources,
+        CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection priorityVariants,
         SourceXmlWriter sourceWriter)
     {
         var blockers = new List<string>();
@@ -1196,7 +1205,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
         {
             if (!heritageSources.TryGetValue(sourceNode, out source))
             {
-                source = ReadHeritageSource(sourceNode, sourceWriter, enabledSourcebooks);
+                source = ReadHeritageSource(sourceNode, sourceWriter, priorityVariants);
                 heritageSources.Add(sourceNode, source);
             }
             sourceDigest = source.Digest;
@@ -1253,7 +1262,7 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
             blockers.Add(CharacterCreationPrerequisiteBlockers.HeritageSelectionUnsupported);
         }
 
-        string childDigest = RawDigest(sourceWriter.Serialize(priorityChild));
+        string childDigest = sourceWriter.Digest(priorityChild);
         string selectionId = $"{prioritySourceId}:heritage:{order}";
         string[] sourceAnchors = source?.VariantSourceAnchorIds ?? [
             string.IsNullOrEmpty(metatypeSourceId)
@@ -1290,13 +1299,12 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
     }
 
     private static HeritageSourceProjection ReadHeritageSource(XElement node, SourceXmlWriter writer,
-        IReadOnlyList<string> enabledSourcebooks)
+        CharacterCreationMetatypeCatalogProjector.PriorityVariantProjection priorityVariants)
     {
-        string digest = RawDigest(writer.Serialize(node));
+        string digest = writer.Digest(node);
         if (node.Name == "metavariant" && node.Parent?.Parent is { } parent
             && TryReadNormalizedScalar(node, "id", out string variantId)
-            && CharacterCreationMetatypeCatalogProjector.TryProjectPriorityVariant(parent, variantId, enabledSourcebooks,
-                out var variant, writer.SourceExecutionSchema))
+            && priorityVariants.TryProject(parent, variantId, out var variant))
             return new(digest, Guid.Parse(variant.OptionId), true, variant.Attributes.ToArray(), false, variant.Movement,
                 variant.SourceAnchorIds.ToArray());
         Guid sourceId = Guid.Empty;
@@ -1808,9 +1816,6 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
     private static bool IsRank(string value) =>
         value.Length == 1 && value[0] is >= 'A' and <= 'Z';
 
-    private static string RawDigest(string value) =>
-        "sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-
     // Scoped to one projection, never shared/cached with source data. There
     // are hundreds of heritage children; standalone XElement.ToString would
     // allocate a new XML writer and its buffers for every child. Fragment
@@ -1831,6 +1836,36 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                 Indent = false,
                 ConformanceLevel = ConformanceLevel.Fragment
             });
+        }
+
+        // A digest-only read need not materialize both a UTF-16 string and
+        // a second byte array for every nested row. Keep the same XML writer
+        // and encode the entire fragment at once, including split surrogate pairs.
+        public string Digest(XElement node)
+        {
+            node.WriteTo(_writer);
+            _writer.Flush();
+            var text = _text.GetStringBuilder();
+            char[] chars = System.Buffers.ArrayPool<char>.Shared.Rent(text.Length);
+            try
+            {
+                text.CopyTo(0, chars, 0, text.Length);
+                var input = chars.AsSpan(0, text.Length);
+                byte[] bytes = System.Buffers.ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetByteCount(input));
+                try
+                {
+                    int length = Encoding.UTF8.GetBytes(input, bytes);
+                    Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+                    SHA256.HashData(bytes.AsSpan(0, length), digest);
+                    return "sha256:" + Convert.ToHexStringLower(digest);
+                }
+                finally { System.Buffers.ArrayPool<byte>.Shared.Return(bytes, clearArray: true); }
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<char>.Shared.Return(chars, clearArray: true);
+                text.Clear();
+            }
         }
 
         public string Serialize(XElement node)
