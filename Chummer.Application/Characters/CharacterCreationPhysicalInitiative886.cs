@@ -129,11 +129,8 @@ internal static class CharacterCreationPhysicalInitiative886
         }
         else if (!CharacterCreationPriorityRacialQualities.TryProjectCurrent(heritage.RacialQualitySources,
             draft.DraftDigest, out qualities, out qualityEffects, heritage.RacialGrantMetatype)) throw Invalid();
-        if (qualityEffects.Any(effect => effect.Element("addtorating")?.Value != "0"
-            || effect.Element("improvementttype")?.Value is not ("Skill"
-                or "PathogenContactResist" or "PathogenIngestionResist" or "PathogenInhalationResist"
-                or "PathogenInjectionResist" or "ToxinContactResist" or "ToxinIngestionResist"
-                or "ToxinInhalationResist" or "ToxinInjectionResist"))) throw Invalid();
+        if (qualityEffects.Any(effect => !CharacterCreationPriorityRacialQualities.SupportsProjectedEffect(
+                effect, heritage.RacialGrantMetatype))) throw Invalid();
 
         var expected = new XElement("character");
         int order = 0;

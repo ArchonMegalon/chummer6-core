@@ -19,6 +19,50 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    public void Cyclops_racial_effects_require_the_exact_compiled_pair_and_owner()
+    {
+        using var context = Ready886.Create(true, metatypeName: "Troll", metavariantName: "Cyclops",
+            amendSettings: profile =>
+            {
+                if (!profile.Element("books")!.Elements("book").Any(book => book.Value == "RF"))
+                    profile.Element("books")!.Add(new XElement("book", "RF"));
+            });
+        var draft = context.Store.Get(context.WorkspaceId).Value!.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft!;
+        var heritage = draft.HeritageSelection!;
+        var root = new XElement("character",
+            new XElement("metatype", heritage.MetatypeName),
+            new XElement("metavariant", heritage.MetavariantName),
+            new XElement("qualities"));
+        int order = 0;
+        Assert.IsTrue(CharacterCreationMetatypeBaseBonusMaterializer.TryApply(heritage, root, [], ref order));
+        Assert.IsTrue(CharacterCreationPriorityRacialQualities.TryApply(root, heritage, draft.DraftDigest, [], ref order));
+        var effects = CharacterCreationPhysicalInitiative886.MatchRacialEffects718(root, draft);
+        var category = effects.Single(row => row.Element("improvementttype")!.Value == "SkillCategory");
+        var gunnery = effects.Single(row => row.Element("improvementttype")!.Value == "Skill");
+        Assert.AreEqual("Combat Active", category.Element("improvedname")!.Value);
+        Assert.AreEqual("Gunnery", gunnery.Element("improvedname")!.Value);
+        Assert.AreEqual(category.Element("sourcename")!.Value, gunnery.Element("sourcename")!.Value);
+        Assert.IsFalse(CharacterCreationPriorityRacialQualities.SupportsProjectedEffect(category, null));
+
+        void Reject(Action<XElement> change)
+        {
+            var altered = new XElement(root);
+            var row = altered.Element("improvements")!.Elements().Single(item => XNode.DeepEquals(item, category));
+            change(row);
+            Assert.ThrowsExactly<InvalidDataException>(() =>
+                CharacterCreationPhysicalInitiative886.MatchRacialEffects718(altered, draft));
+        }
+
+        Reject(row => row.Remove());
+        Reject(row => row.AddAfterSelf(new XElement(row)));
+        Reject(row => row.SetElementValue("sourcename", heritage.MetatypeSourceId));
+        Reject(row => row.SetElementValue("improvedname", "Physical Active"));
+        Reject(row => row.SetElementValue("improvementttype", "Skill"));
+        Reject(row => row.SetElementValue("val", 1));
+        Reject(row => row.SetElementValue("addtorating", 1));
+    }
+
+    [TestMethod]
     public void Initiative918_operation_scope_preserves_explicit_admission_and_disposal()
     {
         using var context = Ready886.Create(includeGearReview: true, wrapResolver: V4Sources905,

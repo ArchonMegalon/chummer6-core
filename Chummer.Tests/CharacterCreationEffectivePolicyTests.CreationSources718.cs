@@ -13,6 +13,109 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    public void CreationSources718_Priority_Cyclops_V3_reviews_racial_dice_without_complete_policy_admission()
+        => VerifyCyclopsCompletionReview718(v4: false);
+
+    [TestMethod]
+    public void CreationSources718_Priority_Cyclops_V4_reviews_racial_dice_without_complete_policy_admission()
+        => VerifyCyclopsCompletionReview718(v4: true);
+
+    private static void VerifyCyclopsCompletionReview718(bool v4)
+    {
+        using var context = Ready718.Create(includeGearReview: true, buildMethod: CharacterCreationBuildMethods.Priority,
+            metatypeName: "Troll", metavariantName: "Cyclops", rankAssignments: new Dictionary<string, string>
+            {
+                [CharacterCreationPriorityCategoryIds.Heritage] = "A",
+                [CharacterCreationPriorityCategoryIds.Attributes] = "B",
+                [CharacterCreationPriorityCategoryIds.Skills] = "C",
+                [CharacterCreationPriorityCategoryIds.Resources] = "D",
+                [CharacterCreationPriorityCategoryIds.Talent] = "E"
+            }, amendSettings: profile =>
+            {
+                if (!profile.Element("books")!.Elements("book").Any(book => book.Value == "RF"))
+                    profile.Element("books")!.Add(new XElement("book", "RF"));
+            });
+        // These public readers opt into V3 movement or V4 initiative execution;
+        // changing a schema string on older inputs would not reproduce the service path.
+        var prepared = PrepareProfileSourcebooks935(context, v4, books: true);
+        var inputs = prepared.Inputs;
+        Assert.AreEqual(v4 ? CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            : CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV3, inputs.RuleSourceExecutionSchema);
+        var original = context.Store.Get(context.WorkspaceId).Value!;
+        string before = CharacterCreationFinalizationDigest.Compute(original);
+        var draft = inputs.Skills.PrerequisiteDraft;
+        var heritage = draft.HeritageSelection!;
+        Assert.AreEqual(original.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft!.DraftDigest, draft.DraftDigest);
+        Assert.AreEqual(CharacterCreationBuildMethods.Priority, draft.BuildMethod);
+        Assert.AreEqual("Troll", heritage.MetatypeName);
+        Assert.AreEqual("Cyclops", heritage.MetavariantName);
+        Assert.IsNotNull(heritage.RacialGrantMetatype);
+        var eyeSource = heritage.RacialQualitySources!.Single(row => row.Name == "Cyclopean Eye");
+        Assert.IsTrue(CharacterCreationFinalizationDigest.IsCanonical(eyeSource.SourceNodeDigest));
+        Assert.IsTrue(CharacterCreationPriorityRacialQualities.TryProjectCurrent(heritage.RacialQualitySources,
+            draft.DraftDigest, out var qualities, out var effects, heritage.RacialGrantMetatype));
+        string eyeOwner = qualities.Single(row => row.Element("sourceid")!.Value == eyeSource.SourceId)
+            .Element("guid")!.Value;
+        var eyeEffects = effects.Where(row => row.Element("sourcename")!.Value == eyeOwner).ToArray();
+        Assert.AreEqual(2, eyeEffects.Length, "The stock grant must exercise both Cyclopean Eye dice channels.");
+        foreach (var (type, name) in new[] { ("SkillCategory", "Combat Active"), ("Skill", "Gunnery") })
+        {
+            var effect = eyeEffects.Single(row => row.Element("improvementttype")!.Value == type);
+            Assert.AreEqual(name, effect.Element("improvedname")!.Value);
+            Assert.AreEqual("-1", effect.Element("val")!.Value);
+            Assert.AreEqual("0", effect.Element("addtorating")!.Value);
+            Assert.AreEqual("1", effect.Element("enabled")!.Value);
+        }
+
+        var request = SourcebookRequest800(inputs);
+        Assert.AreEqual(inputs.RuleSourceExecutionSchema, request.RuleSourceExecutionSchema);
+        Assert.AreEqual(CharacterCreationCompleteAssessment.SchemaV4, request.CompleteAssessmentSchema);
+        Assert.AreEqual(CharacterCreationPolicyRequirement.Complete, request.PolicyRequirement);
+        // Observe718 restores the real capture and retains the original owner/history
+        // before calling CharacterCreationCompletionReviewService.Review.
+        var observed = Observe718(context, prepared, request);
+        var review = observed.Review;
+        Assert.AreEqual(true, review.CompleteAssessment!.MechanicalSucceeded, Diagnostic772(review));
+        AssertBooks800(inputs, review.CompleteAssessment);
+        var invocation = observed.Capture.Invocations.Single(row => row.CreationDraft718 is not null);
+        Assert.AreEqual(draft.DraftDigest, invocation.CreationDraft718!.DraftDigest);
+        Assert.AreEqual(inputs.RuleSourceCaptureDigest, invocation.CaptureDigest);
+        Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(request), invocation.RequestDigest);
+        Assert.IsTrue(invocation.SourceExecution832);
+        Assert.IsNotNull(invocation.CompiledMovement832);
+        // V3 reaches the matcher through BindRacialDeclaration718 even though it
+        // has no physical-initiative projection. V4 executes both paths.
+        Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(new
+        {
+            draft.DraftDigest, Heritage = heritage, invocation.GraphDigest
+        }), invocation.CompiledRacialDeclaration718);
+        if (v4)
+        {
+            Assert.IsNotNull(invocation.PhysicalInitiative886);
+            Assert.AreEqual(inputs.PhysicalInitiative886, invocation.PhysicalAuthority886);
+            var initiative = invocation.PhysicalInitiative886!;
+            Assert.AreEqual(invocation.Attributes718!.Attributes.Single(row => row.AttributeId == "REA").Current
+                + invocation.Attributes718.Attributes.Single(row => row.AttributeId == "INT").Current, initiative.Value);
+            Assert.AreEqual(1, initiative.BaseDice);
+            Assert.AreEqual(1, initiative.Dice);
+            Assert.AreEqual(0, initiative.DiceImprovement);
+            Assert.AreEqual(0, initiative.AdditiveDiceImprovement);
+            Assert.IsFalse(initiative.Created);
+        }
+        else
+        {
+            Assert.IsNull(invocation.PhysicalAuthority886);
+            Assert.IsNull(invocation.PhysicalInitiative886);
+        }
+
+        Assert.IsFalse(review.CompleteAssessment!.SatisfiesComplete);
+        CollectionAssert.AreEqual(new[] { CharacterCreationEffectivePolicyContext.CoverageUnavailable }, review.Blockers.ToArray());
+        Assert.IsFalse(observed.Capture.Reports.Single(row => row.Scope == "profile").IsComplete);
+        AssertSource696(inputs, review.CompleteAssessment, "profile", CharacterCreationCompleteCoverage.Unresolved);
+        Assert.AreEqual(before, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
+    }
+
+    [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority, false)]
     [DataRow(CharacterCreationBuildMethods.SumToTen, false)]
     [DataRow(CharacterCreationBuildMethods.Priority, true)]
