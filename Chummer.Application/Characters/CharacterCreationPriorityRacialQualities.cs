@@ -35,15 +35,7 @@ public static class CharacterCreationPriorityRacialQualities
             || variant.GrantedQualities.Any(grant => grant is null || grant.SourceAnchorIds is null)
             || !CharacterCreationLifeModuleRacialGrants8590.TryProject(variant, sources, seed,
                 out var saved, out var effects)
-            // Include the exact Cyclopean Eye pair verified by
-            // TryValidateRacialDiceOutputs8582. Never drop unhandled effects.
-            || effects.Any(effect => effect.Element("addtorating")?.Value != "0"
-                || !(effect.Element("improvementttype")?.Value == "SkillCategory"
-                    && variant is { ParentMetatypeLabel: "Troll", Label: "Cyclops" })
-                && effect.Element("improvementttype")?.Value is not ("Skill"
-                    or "PathogenContactResist" or "PathogenIngestionResist" or "PathogenInhalationResist"
-                    or "PathogenInjectionResist" or "ToxinContactResist" or "ToxinIngestionResist"
-                    or "ToxinInhalationResist" or "ToxinInjectionResist"))) return false;
+            || effects.Any(effect => !SupportsProjectedEffect(effect, variant))) return false;
         // Keep Priority's existing deterministic owners; only the grant grammar
         // is shared with Life Modules. Original quality XML/digests stay intact.
         for (int index = 0; index < sources.Count; index++)
@@ -58,6 +50,19 @@ public static class CharacterCreationPriorityRacialQualities
         qualities = saved; improvements = effects;
         return true;
     }
+
+    // Only for recompiled effects. TryValidateRacialDiceOutputs8582 proves the
+    // exact Cyclopean Eye pair before the deterministic owner is assigned.
+    internal static bool SupportsProjectedEffect(XElement effect, CharacterCreationMetatypeOptionProjection? variant)
+        => effect.Element("addtorating")?.Value == "0"
+            && (effect.Element("improvementttype")?.Value switch
+            {
+                "SkillCategory" => variant is { ParentMetatypeLabel: "Troll", Label: "Cyclops" },
+                "Skill" or "PathogenContactResist" or "PathogenIngestionResist" or "PathogenInhalationResist"
+                    or "PathogenInjectionResist" or "ToxinContactResist" or "ToxinIngestionResist"
+                    or "ToxinInhalationResist" or "ToxinInjectionResist" => true,
+                _ => false
+            });
 
     // This context is supplied only by the source projector, persisted in the
     // draft, and compared to current authority by prerequisite integrity.
