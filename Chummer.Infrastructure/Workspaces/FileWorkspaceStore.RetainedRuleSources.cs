@@ -149,19 +149,19 @@ public sealed partial class FileWorkspaceStore
         // Only detached portable input templates are retained. Each import gets
         // a fresh capture; all live-file and authority/publication fences remain.
         private readonly FileSystemCharacterSourceDataResolver.PreparedRuleSourceImports _preparedImports = new();
-        // One successful capture per bounded private recovery (or selected display read).
-        // No execution resolution, resolver or admission is retained in this slot.
+        // Only the selected capture can be lent to a nested read.
         private string? _displayCaptureDigest;
         private readonly PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? _decodedRead8168;
         private CharacterCreationRetainedRuleSourceReference? _displayCaptureReference;
         private byte[]? _displayCaptureBytes;
         private CharacterCreationRuleSourceCapture? _displayCapture;
-        // A selected-current recovery also validates its historical before capture.
-        // Keep only one additional portable archive (at most 8 MiB), for this
-        // owner/workspace/incarnation-bound lifetime. Never retain execution authority.
-        private CharacterCreationRetainedRuleSourceReference? _historicalCaptureReference;
-        private byte[]? _historicalCaptureBytes;
-        private CharacterCreationRuleSourceCapture? _historicalCapture;
+        // A save can revisit the original, Physical and Stun revisions in order.
+        // Keep the first three small portable inputs local to this recovery, counting
+        // a selected capture as one. Further history follows the normal import path.
+        private const int PortableReadLimit = 3;
+        private const int PortableReadBytes = 8 * 1024 * 1024;
+        private readonly Dictionary<string, (CharacterCreationRetainedRuleSourceReference Reference,
+            CharacterCreationRuleSourceCapture Capture)> _portableReads = new(StringComparer.Ordinal);
         private bool _active = true;
         internal CharacterCreationCommittedCampaign? CommittedCampaign { get; private set; }
         private readonly Dictionary<string, CharacterCreationCommittedCampaign> _draftCampaigns = new(StringComparer.Ordinal);
@@ -398,15 +398,8 @@ public sealed partial class FileWorkspaceStore
             if (stream.ReadByte() != -1 || stream.Length != reference.ByteLength) throw RetainedRuleSourceRejected();
             ThrowIfLinkOrReparsePoint(path, "retained rule source");
             _ = ResolveDirectory(create: false);
-            // Restore/publication recoveries also reread their own immutable
-            // capture repeatedly. Lend at most one bounded portable import within
-            // this owner/workspace/incarnation-bound recovery, after every fresh
-            // artifact read. No capture crosses disposal or a process boundary.
-            bool localPortableRead = _displayCaptureDigest is null
-                && reference.ByteLength <= 8 * 1024 * 1024;
-            bool currentDisplayCapture = _displayCaptureDigest == reference.CaptureDigest || localPortableRead;
-            bool historicalPortableRead = _displayCaptureDigest is not null && !currentDisplayCapture
-                && reference.ByteLength <= 8 * 1024 * 1024;
+            bool currentDisplayCapture = _displayCaptureDigest == reference.CaptureDigest;
+            bool portableRead = !currentDisplayCapture && reference.ByteLength <= PortableReadBytes;
             if (_decodedRead8168?.BorrowDecodedCapture8168(
                     _owner.NormalizedValue, _id, _queries, reference, bytes) is { } sharedCapture)
             {
@@ -419,9 +412,7 @@ public sealed partial class FileWorkspaceStore
             }
             if (currentDisplayCapture && ReferenceEquals(_displayCaptureReference, reference)
                 && _displayCaptureBytes is { } retainedBytes && _displayCapture is { } retainedCapture
-                && bytes.AsSpan().SequenceEqual(retainedBytes)
-                && (!localPortableRead || FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
-                    retainedCapture, bytes, reference.CaptureDigest, default, out _)))
+                && bytes.AsSpan().SequenceEqual(retainedBytes))
             {
                 // Keep TryImport's execution guard fresh even when reconstruction is reused.
                 if (retainedCapture.IntegrityDigest != reference.CaptureDigest
@@ -430,22 +421,19 @@ public sealed partial class FileWorkspaceStore
                 return retainedCapture;
             }
             if (currentDisplayCapture) ClearDisplayCapture();
-            if (historicalPortableRead)
+            if (portableRead && _portableReads.TryGetValue(reference.CaptureDigest, out var previous))
             {
-                if (ReferenceEquals(_historicalCaptureReference, reference)
-                    && _historicalCaptureBytes is { } historicalBytes
-                    && _historicalCapture is { } historicalCapture
-                    && bytes.AsSpan().SequenceEqual(historicalBytes)
+                // Check the fresh bytes against the intact private archive inside
+                // the sealed capture. Neither the digest nor file metadata suffices.
+                if (ReferenceEquals(previous.Reference, reference)
                     && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
-                        historicalCapture, bytes, reference.CaptureDigest, default, out _))
+                        previous.Capture, bytes, reference.CaptureDigest, default, out _))
                 {
-                    // This is the same execution guard as a fresh import. File,
-                    // reference, owner and exact live bytes were checked above.
-                    if (!(_observationOnly || historicalCapture.CreateExecutionResolution() is not null))
+                    if (!_observationOnly && previous.Capture.CreateExecutionResolution() is null)
                         throw RetainedRuleSourceRejected();
-                    return historicalCapture;
+                    return previous.Capture;
                 }
-                ClearHistoricalCapture();
+                _portableReads.Remove(reference.CaptureDigest);
             }
             using var importTiming = StartupActivities8910.StartActivity("record-capture-import");
             if (!TryImport(bytes, reference, out var capture)) throw RetainedRuleSourceRejected();
@@ -464,13 +452,11 @@ public sealed partial class FileWorkspaceStore
                     _displayCaptureBytes = bytes; // Private bounded read buffer; never exposed.
                     _displayCapture = capture;
                 }
-                else if (historicalPortableRead
+                else if (portableRead && _portableReads.Count < PortableReadLimit - (_displayCaptureDigest is null ? 0 : 1)
                     && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
                         capture, bytes, reference.CaptureDigest, default, out _))
                 {
-                    _historicalCaptureReference = reference;
-                    _historicalCaptureBytes = bytes;
-                    _historicalCapture = capture;
+                    _portableReads[reference.CaptureDigest] = (reference, capture);
                 }
             }
             return capture!;
@@ -544,19 +530,12 @@ public sealed partial class FileWorkspaceStore
             _displayCapture = null;
         }
 
-        private void ClearHistoricalCapture()
-        {
-            _historicalCaptureReference = null;
-            _historicalCaptureBytes = null;
-            _historicalCapture = null;
-        }
-
         public void Dispose()
         {
             _active = false;
             _preparedImports.Dispose();
             ClearDisplayCapture();
-            ClearHistoricalCapture();
+            _portableReads.Clear();
             _displayCaptureDigest = null;
         }
         public override string ToString() => nameof(RetainedRuleSourceWorkspace);

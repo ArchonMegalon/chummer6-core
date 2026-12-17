@@ -71,6 +71,67 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Repeated_history_scans_reuse_three_portable_captures_only_in_one_recovery(bool selected)
+    {
+        using var fixture = new Fixture();
+        var original = fixture.Publish();
+        var queries = Queries();
+        CharacterCreationRetainedRuleSourceReference Next()
+        {
+            File.AppendAllText(fixture.SettingsPath, "\n");
+            Assert.IsTrue(fixture.Resolver.TryCaptureRuleSources(Fixture.Character, out var changed));
+            return fixture.Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [original],
+                scope => scope.PrepareAndPublish(new(changed!, queries)).Reference);
+        }
+
+        var first = Next();
+        var second = Next();
+        var extra = Next();
+        CharacterCreationRetainedRuleSourceReference[] history = [original, first, second, extra];
+        Assert.AreEqual(4, history.Select(x => x.CaptureDigest).Distinct().Count());
+        FileWorkspaceStore.RetainedRuleSourceWorkspace Open() => new(fixture.Store, Owner,
+            WorkspaceId, original.IncarnationId, queries, history,
+            observationOnly: true, displayCaptureDigest: selected ? second.CaptureDigest : null);
+        using var recovery = Open();
+        CharacterCreationRuleSourceCapture Read(CharacterCreationRetainedRuleSourceReference reference)
+        {
+            Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(reference.CaptureDigest, out var capture));
+            return capture!;
+        }
+
+        var initial = history.Select(Read).ToArray();
+        Assert.IsTrue(recovery.ValidateRetainedRuleSources());
+        for (int i = 0; i < 3; i++)
+            Assert.AreSame(initial[i], Read(history[i]));
+        Assert.AreNotSame(initial[3], Read(extra), "Later history must not grow the retained set.");
+
+        string path = fixture.Artifact(first);
+        byte[] bytes = File.ReadAllBytes(path);
+        DateTime modified = File.GetLastWriteTimeUtc(path);
+        try
+        {
+            byte[] different = bytes.ToArray();
+            different[different.Length / 2] ^= 1;
+            File.WriteAllBytes(path, different);
+            File.SetLastWriteTimeUtc(path, modified);
+            Assert.IsFalse(recovery.TryRecoverRuleSourceCapture(first.CaptureDigest, out _));
+            Assert.IsFalse(recovery.ValidateRetainedRuleSources());
+        }
+        finally
+        {
+            File.WriteAllBytes(path, bytes);
+            File.SetLastWriteTimeUtc(path, modified);
+        }
+        recovery.Dispose();
+        Assert.IsFalse(recovery.TryRecoverRuleSourceCapture(original.CaptureDigest, out _));
+        using var reopened = Open();
+        Assert.IsTrue(reopened.TryRecoverRuleSourceCapture(original.CaptureDigest, out var next));
+        Assert.AreNotSame(initial[0], next);
+    }
+
+    [TestMethod]
     public void Nested_current_recovery_borrows_only_the_selected_capture_within_its_read_lifetime()
     {
         using var fixture = new Fixture();
