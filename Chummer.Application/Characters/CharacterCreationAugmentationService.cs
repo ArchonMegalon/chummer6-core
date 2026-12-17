@@ -85,8 +85,8 @@ public sealed class CharacterCreationAugmentationService(IWorkspaceStore store, 
                 return Reject<CharacterCreationAugmentationState>("Imported or existing implants require a separate creation reconciliation; they are preserved.");
             var context = sources.TryCreateContext(saved.Document.Content);
             if (context is null || !context.TryResolveCreationCarryoverPolicy(out var policy) || policy is null
-                || !CharacterCreationFinalizationProjector.TryProjectContactInputs(saved, policy, out string xml, out var blockers))
-                return Reject<CharacterCreationAugmentationState>("Save the preceding manual choices, Resources and Gear before reviewing augmentations.");
+                || !CharacterCreationFinalizationProjector.TryProjectAugmentationInputs(saved, policy, out string xml, out var blockers))
+                return Reject<CharacterCreationAugmentationState>("Save the preceding manual choices and Resources before reviewing augmentations; any retained purchases must remain valid.");
             var gear = new CharacterCreationGearService(new WorkspaceContinuationReadView(saved), sources)
                 .LoadCompletionInputsFromObservation(saved);
             if (gear.Value is not { Resources: { PendingDraft: not null } resources })

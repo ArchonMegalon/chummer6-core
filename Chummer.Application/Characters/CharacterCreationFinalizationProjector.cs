@@ -56,6 +56,12 @@ public static class CharacterCreationFinalizationProjector
         => TryProjectCore(workspace, out characterXml, out _, out _, out _, out _, out _, out blockers,
             carryoverPolicy, null, contactsInputOnly: true, skillsState: null);
 
+    /// <summary>Read-only augmentation inputs before the first Gear purchase. No draft or receipt is created.</summary>
+    internal static bool TryProjectAugmentationInputs(WorkspaceStoredDocument workspace,
+        CharacterCreationKarmaCarryoverPolicy carryoverPolicy, out string characterXml, out string[] blockers)
+        => TryProjectCore(workspace, out characterXml, out _, out _, out _, out _, out _, out blockers,
+            carryoverPolicy, null, contactsInputOnly: true, skillsState: null, augmentationInputOnly: true);
+
     private static bool TryProjectCore(
         WorkspaceStoredDocument workspace,
         out string characterXml,
@@ -68,7 +74,8 @@ public static class CharacterCreationFinalizationProjector
         CharacterCreationKarmaCarryoverPolicy? carryoverPolicy,
         CharacterCreationFinalizationStartingCash? startingCash,
         bool contactsInputOnly,
-        CharacterCreationSkillsState? skillsState)
+        CharacterCreationSkillsState? skillsState,
+        bool augmentationInputOnly = false)
     {
         ArgumentNullException.ThrowIfNull(workspace);
         characterXml = string.Empty;
@@ -113,8 +120,12 @@ public static class CharacterCreationFinalizationProjector
             failures.Add(CharacterCreationFinalizationBlockers.QualitiesDraftRequired);
         if (resources is null)
             failures.Add(CharacterCreationFinalizationBlockers.ResourcesDraftRequired);
-        if (gear is null)
+        if (gear is null && !augmentationInputOnly)
             failures.Add(CharacterCreationFinalizationBlockers.GearDraftRequired);
+        if (gear is null && augmentationInputOnly
+            && !CharacterCreationGearReceiptLedgerIntegrity.IsValidLedger(workspace.Id, workspace.ContentRevision,
+                null, auxiliary.CharacterCreationGearReceipts))
+            failures.Add(CharacterCreationFinalizationBlockers.DraftAuthorityInvalid);
         if (failures.Count != 0)
         {
             blockers = Normalize(failures);
@@ -140,7 +151,7 @@ public static class CharacterCreationFinalizationProjector
             failures.Add(CharacterCreationFinalizationBlockers.GlobalKarmaExceeded);
         karmaRemaining = remaining;
         startingNuyen = resources.FinalizationContribution.StartingNuyen;
-        nuyenRemaining = gear!.Budget.RemainingNuyen - (loadout?.PurchaseCost ?? 0m)
+        nuyenRemaining = (gear?.Budget.RemainingNuyen ?? startingNuyen) - (loadout?.PurchaseCost ?? 0m)
             - (contactsInputOnly ? 0m : auxiliary.CharacterCreationAugmentationDraft?.PurchaseCost ?? 0m);
         if (nuyenRemaining < 0)
             failures.Add(CharacterCreationResourcesBlockers.InsufficientNuyen);
@@ -175,11 +186,12 @@ public static class CharacterCreationFinalizationProjector
             }
             EnsureEmptyOwnedContainer(root, "qualities");
             EnsureEmptyOwnedContainer(root, "gears");
-            if (!contactsInputOnly)
+            if (!contactsInputOnly || augmentationInputOnly)
             {
                 // Imported or unpriced XML is never a substitute for a saved
                 // purchase, even when there is no manual draft to project.
-                foreach (string name in new[] { "weapons", "armors" })
+                foreach (string name in augmentationInputOnly
+                    ? new[] { "gears", "weapons", "armors" } : new[] { "weapons", "armors" })
                 {
                     XElement[] containers = root.Elements(name).ToArray();
                     if (containers.Length > 1 || containers.Any(node => node.HasElements
@@ -269,9 +281,12 @@ public static class CharacterCreationFinalizationProjector
                 blockers = [CharacterCreationFinalizationBlockers.AwakenedEffectsNotProjectable];
                 return false;
             }
-            if (gear.Lines.Any(line => line.Focus is not null))
-                throw new InvalidDataException("Typed focus selections require the whole completion graph compiler.");
-            ReplaceDirect(root, BuildGearGraph(gear, projected, ref order));
+            if (gear is not null)
+            {
+                if (gear.Lines.Any(line => line.Focus is not null))
+                    throw new InvalidDataException("Typed focus selections require the whole completion graph compiler.");
+                ReplaceDirect(root, BuildGearGraph(gear, projected, ref order));
+            }
             if (loadout is not null)
             {
                 if (!CharacterCreationLoadoutSourceProjector.TryBuildGraph(loadout.Lines, loadout.DraftDigest,
@@ -410,7 +425,7 @@ public static class CharacterCreationFinalizationProjector
             AddDelta(projected, ref order, "resources:remaining-nuyen",
                 CharacterCreationFinalizationDeltaKinds.Resources, "nuyen", null,
                 nuyenBeforeCarryover.ToString(CultureInfo.InvariantCulture),
-                0, gear.Budget.BasketCost, gear.FinalizationContribution.SourceAnchorIds);
+                0, gear!.Budget.BasketCost, gear.FinalizationContribution.SourceAnchorIds);
             // Discarded creation budget is not a purchase. Expose both exact
             // reductions for review without charging expense deltas twice.
             AddDelta(projected, ref order, "carryover:karma",
