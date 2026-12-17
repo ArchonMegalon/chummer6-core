@@ -1,8 +1,13 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Xml.Linq;
+using Chummer.Application.Characters;
 using Chummer.Application.Content;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
 
 namespace Chummer.Tests;
@@ -730,6 +735,399 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
             Assert.IsFalse(stale.Applied);
             Assert.AreEqual(xml, stale.CharacterXml);
         });
+    }
+
+    [TestMethod]
+    public void File_store_finalizes_interrupted_augmentation_and_fences_delayed_commit_after_restart()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            var before = store.Get(id).Value!;
+            string workspacePath = Directory.GetFiles(directory, id.Value + ".json", SearchOption.AllDirectories).Single();
+            byte[] workspaceBytes = File.ReadAllBytes(workspacePath);
+            ICharacterAugmentationPurchaseResolutionCapability resolution = store;
+            Assert.IsFalse(authority.LookupAugmentation(before.Document.Content, command).AlreadyApplied);
+            Assert.IsTrue(resolution.TryFinalizeUnappliedAugmentationPurchase(
+                OwnerScope.LocalSingleUser, id, incarnation, command, new NonMaterializingAugmentationAuthority(authority)));
+            string decisionPath = AugmentationDecisionFiles(directory).Single();
+            byte[] decisionBytes = File.ReadAllBytes(decisionPath);
+
+            // Reopen both capabilities, as after process death or discarding the Android intent.
+            // Exact recovery and the late-commit fence must survive loss of source authority.
+            var restarted = new FileWorkspaceStore(directory);
+            var unavailable = new NonMaterializingAugmentationAuthority();
+            Assert.IsTrue(restarted.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, unavailable));
+            Assert.IsTrue(restarted.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, unavailable).RejectedBeforeWrite);
+            Assert.IsTrue(store.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+            Assert.IsTrue(new FileWorkspaceStore(directory).TryFinalizeUnappliedAugmentationPurchase(
+                OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            CollectionAssert.AreEqual(decisionBytes, File.ReadAllBytes(decisionPath));
+            CollectionAssert.AreEqual(workspaceBytes, File.ReadAllBytes(workspacePath));
+            var after = restarted.Get(id).Value!;
+            Assert.AreEqual(before.Document.Content, after.Document.Content);
+            Assert.AreEqual(before.ContentRevision, after.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, after.SavedRevision);
+            Assert.AreEqual(before.LocalHistory, after.LocalHistory);
+            Assert.IsFalse(authority.LookupAugmentation(after.Document.Content, command).AlreadyApplied);
+        });
+    }
+
+    [TestMethod]
+    public void File_store_never_finalizes_an_applied_or_conflicting_augmentation_receipt()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            Assert.IsFalse(store.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+            var restarted = new FileWorkspaceStore(directory);
+            var applied = restarted.Get(id).Value!;
+            Assert.IsTrue(authority.LookupAugmentation(applied.Document.Content, command).AlreadyApplied);
+            foreach (var request in new[] { command, command with { ExpenseDate = command.ExpenseDate.AddDays(1) } })
+                Assert.IsFalse(restarted.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, request, authority));
+            Assert.IsFalse(restarted.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+            Assert.AreEqual(applied.Document.Content, restarted.Get(id).Value!.Document.Content);
+            Assert.AreEqual(applied.ContentRevision, restarted.Get(id).Value!.ContentRevision);
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+        });
+    }
+
+    [TestMethod]
+    public void File_store_retains_no_effect_decision_across_a_different_successful_purchase()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            var history = store.Get(id).Value!.LocalHistory;
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            var other = command with
+            {
+                Binding = command.Binding with { OperationId = Guid.NewGuid() },
+                NewInstanceIds = [Guid.NewGuid()], NewExpenseId = Guid.NewGuid()
+            };
+            Assert.IsFalse(store.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, other, authority).RejectedBeforeWrite);
+            var restarted = new FileWorkspaceStore(directory);
+            var saved = restarted.Get(id).Value!;
+            Assert.AreEqual(command.ExpectedContentRevision + 1, saved.ContentRevision);
+            Assert.AreEqual(history, saved.LocalHistory);
+            Assert.IsTrue(authority.LookupAugmentation(saved.Document.Content, other).AlreadyApplied);
+            Assert.IsTrue(restarted.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            Assert.IsFalse(restarted.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, other, authority));
+            Assert.IsTrue(restarted.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+            Assert.AreEqual(1, AugmentationDecisionFiles(directory).Length);
+            Assert.AreEqual(saved.Document.Content, restarted.Get(id).Value!.Document.Content);
+        });
+    }
+
+    [TestMethod]
+    public void File_store_no_effect_proof_requires_the_entire_original_command()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            string path = AugmentationDecisionFiles(directory).Single();
+            byte[] original = File.ReadAllBytes(path);
+            foreach (var mismatch in AugmentationCommandMismatches(command))
+            {
+                var reopened = new FileWorkspaceStore(directory);
+                Assert.IsFalse(reopened.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, mismatch, authority));
+                Assert.IsTrue(reopened.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, mismatch, authority).RejectedBeforeWrite);
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+            }
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(new OwnerScope("another-owner"), id, incarnation, command, authority));
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, new("another-workspace"), incarnation, command, authority));
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            Assert.AreEqual(1, AugmentationDecisionFiles(directory).Length);
+        });
+    }
+
+    [TestMethod]
+    public void File_store_corrupt_no_effect_decisions_never_grant_proof_or_permit_commit()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            var before = store.Get(id).Value!;
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            string path = AugmentationDecisionFiles(directory).Single();
+            string original = File.ReadAllText(path);
+            foreach (string corrupt in new[]
+            {
+                "", "{", "null", original[..^1], original + " ", new string('x', 16 * 1024 + 1),
+                original.Replace(command.NewExpenseId.ToString(), Guid.NewGuid().ToString(), StringComparison.Ordinal),
+                original.Replace("\"DecisionDigest\":\"", "\"DecisionDigest\":\"0", StringComparison.Ordinal),
+                original.Insert(1, "\"Unexpected\":true,"), original.Insert(1, "\"Schema\":\"duplicate\",")
+            })
+            {
+                File.WriteAllText(path, corrupt);
+                var restarted = new FileWorkspaceStore(directory);
+                Assert.IsFalse(restarted.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+                Assert.IsTrue(restarted.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+                Assert.AreEqual(corrupt, File.ReadAllText(path));
+                Assert.AreEqual(before.Document.Content, restarted.Get(id).Value!.Document.Content);
+            }
+            // File.Exists alone would mistake this obstructed decision for absence.
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            Assert.IsTrue(store.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+            if (!OperatingSystem.IsWindows())
+            {
+                Directory.Delete(path);
+                File.CreateSymbolicLink(path, path + ".missing");
+                Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+                Assert.IsTrue(store.CommitAugmentationPurchase(OwnerScope.LocalSingleUser, id, command, authority).RejectedBeforeWrite);
+            }
+        });
+    }
+
+    [TestMethod]
+    public void File_store_new_no_effect_decision_requires_clean_content_and_current_authority()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            foreach (var mismatch in AugmentationCommandMismatches(command, includeValidNewCommands: false))
+                Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, mismatch, authority));
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation,
+                command with { NewInstanceIds = [Guid.Parse("33333333-3333-4333-8333-333333333333")] }, authority));
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation,
+                command with { Binding = command.Binding with { OperationId = Guid.Empty } }, authority));
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, new NonMaterializingAugmentationAuthority()));
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, CreateAuthority(withEnabledOverlay: true)));
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+        });
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+            Assert.IsTrue(store.SaveCheckpoint(id, command.ExpectedContentRevision).Success);
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id, incarnation, command, authority));
+        }, checkpoint: false);
+    }
+
+    [TestMethod]
+    public void File_store_fences_old_augmentation_after_delete_and_private_continuation_restore()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            var owner = OwnerScope.LocalSingleUser;
+            const int maximumBytes = 16 * 1024 * 1024;
+            var owners = new Chummer.Infrastructure.Owners.LocalOwnerContextAccessor();
+            var resolver = new FileSystemCharacterSourceDataResolver(new OverlayCatalog(DataPath(), enabled: false));
+
+            // Make the small augmentation fixture valid for real continuation admission.
+            var initial = store.Get(id).Value!;
+            var root = XElement.Parse(initial.Document.Content);
+            root.Add(XElement.Parse("""
+                <metadata><name>Restore regression</name><metatype>Human</metatype>
+                <buildmethod>Priority</buildmethod><createdversion>5.225.0</createdversion>
+                <appversion>5.225.0</appversion><karma>0</karma><streetcred>0</streetcred>
+                <notoriety>0</notoriety><publicawareness>0</publicawareness>
+                <burntstreetcred>0</burntstreetcred></metadata>
+                """).Elements());
+            Assert.IsTrue(store.ReplaceWorkspaceDocument(id, initial.ContentRevision,
+                new WorkspaceDocument(root.ToString(SaveOptions.DisableFormatting), RulesetId: "sr5")).Success);
+            Assert.IsTrue(store.SaveCheckpoint(id, store.Get(id).Value!.ContentRevision).Success);
+            var before = store.Get(id).Value!;
+            string oldIncarnation = before.LocalHistory!.IncarnationId;
+
+            CharacterAugmentationPurchaseCommand Review(WorkspaceStoredDocument saved)
+            {
+                var preparation = authority.PrepareAugmentation(saved.Document.Content, saved.ContentRevision,
+                    CharacterAugmentationKind.Cyberware);
+                Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+                var quote = authority.QuoteAugmentation(preparation, AugmentationSelection(preparation, "Simrig", "Standard"));
+                Assert.IsTrue(quote.Allowed, quote.BlockReason);
+                return AugmentationCommand(preparation, quote) with
+                {
+                    Binding = new(owner.NormalizedValue, id.Value, Guid.NewGuid())
+                };
+            }
+
+            command = Review(before) with { Binding = command.Binding };
+            var exported = new WorkspaceContinuationExportService(store, owners).Export(owners.Capture(), id);
+            Assert.IsTrue(exported.Success, exported.Error);
+            byte[] continuation = WorkspaceContinuationCodec.Encode(exported.Value!, maximumBytes);
+
+            // The old interrupted operation really committed before its runner was deleted.
+            Assert.IsFalse(store.CommitAugmentationPurchaseForIncarnation(owner, id, oldIncarnation, command, authority)
+                .RejectedBeforeWrite);
+            var applied = new FileWorkspaceStore(directory).Get(id).Value!;
+            Assert.IsTrue(authority.LookupAugmentation(applied.Document.Content, command).AlreadyApplied);
+            Assert.IsTrue(store.Delete(id, applied.ContentRevision).Success);
+            Assert.IsFalse(store.Get(id).Success);
+
+            var restore = new WorkspaceContinuationRestoreService(store, owners, resolver,
+                new XmlCharacterFileQueries(new CharacterFileService()),
+                new XmlLifeModulesCatalogService(Path.Combine(DataPath(), "lifemodules.xml")), maximumBytes);
+            using var review = restore.Review(owners.Capture(), continuation);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome,
+                string.Join("; ", review.Result.Blockers ?? []));
+            var restoredResult = restore.Confirm(review, explicitlyConfirmed: true);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, restoredResult.Outcome,
+                string.Join("; ", restoredResult.Blockers ?? []));
+
+            var restarted = new FileWorkspaceStore(directory);
+            var restored = restarted.Get(id).Value!;
+            string newIncarnation = restored.LocalHistory!.IncarnationId;
+            Assert.AreEqual(id, restored.Id);
+            Assert.AreNotEqual(oldIncarnation, newIncarnation);
+            Assert.AreEqual(restoredResult.Receipt!.IncarnationId, newIncarnation);
+            Assert.AreEqual(before.ContentRevision, restored.LocalHistory.ImportedThroughRevision);
+            Assert.AreEqual(before.Document.Content, restored.Document.Content);
+            Assert.AreEqual(before.ContentRevision, restored.ContentRevision);
+            Assert.AreEqual(before.SavedRevision, restored.SavedRevision);
+            Assert.IsFalse(authority.LookupAugmentation(restored.Document.Content, command).AlreadyApplied);
+            string workspacePath = Directory.GetFiles(directory, id.Value + ".json", SearchOption.AllDirectories).Single();
+            byte[] restoredBytes = File.ReadAllBytes(workspacePath);
+            string? ledger = XElement.Parse(restored.Document.Content).Element("augmentationpurchases")?.ToString();
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+
+            Assert.IsFalse(restarted.TryFinalizeUnappliedAugmentationPurchase(owner, id, oldIncarnation, command, authority));
+            Assert.IsTrue(store.CommitAugmentationPurchaseForIncarnation(owner, id, oldIncarnation, command, authority)
+                .RejectedBeforeWrite);
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+            AssertUnchanged();
+
+            // A new review against the imported incarnation still admits a genuine no-effect decision.
+            var fresh = Review(restarted.Get(id).Value!);
+            Assert.AreNotEqual(command.Binding.OperationId, fresh.Binding.OperationId);
+            Assert.IsTrue(restarted.TryFinalizeUnappliedAugmentationPurchase(owner, id, newIncarnation, fresh, authority));
+            Assert.IsTrue(new FileWorkspaceStore(directory).TryFinalizeUnappliedAugmentationPurchase(
+                owner, id, newIncarnation, fresh, authority));
+            Assert.IsTrue(restarted.CommitAugmentationPurchaseForIncarnation(owner, id, newIncarnation, fresh, authority)
+                .RejectedBeforeWrite);
+            Assert.AreEqual(1, AugmentationDecisionFiles(directory).Length);
+            AssertUnchanged();
+
+            void AssertUnchanged()
+            {
+                CollectionAssert.AreEqual(restoredBytes, File.ReadAllBytes(workspacePath));
+                var after = new FileWorkspaceStore(directory).Get(id).Value!;
+                Assert.AreEqual(restored.Document.Content, after.Document.Content);
+                Assert.AreEqual(restored.ContentRevision, after.ContentRevision);
+                Assert.AreEqual(restored.SavedRevision, after.SavedRevision);
+                Assert.AreEqual(restored.LocalHistory, after.LocalHistory);
+                Assert.AreEqual(ledger, XElement.Parse(after.Document.Content).Element("augmentationpurchases")?.ToString());
+                Assert.IsFalse(authority.LookupAugmentation(after.Document.Content, command).AlreadyApplied);
+            }
+        });
+    }
+
+    [TestMethod]
+    public void File_store_decisions_and_delayed_writers_are_bound_to_the_reviewed_incarnation()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            var owner = OwnerScope.LocalSingleUser;
+            var saved = store.Get(id).Value!;
+            string other = Guid.NewGuid().ToString("N");
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(owner, id, other, command, authority));
+            Assert.IsTrue(store.CommitAugmentationPurchaseForIncarnation(owner, id, other, command, authority).RejectedBeforeWrite);
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+            Assert.AreEqual(saved.Document.Content, store.Get(id).Value!.Document.Content);
+            string original = saved.LocalHistory!.IncarnationId;
+            Assert.IsTrue(store.TryFinalizeUnappliedAugmentationPurchase(owner, id, original, command, authority));
+            Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(owner, id, other, command, authority));
+            Assert.IsTrue(store.CommitAugmentationPurchaseForIncarnation(owner, id, original, command, authority).RejectedBeforeWrite);
+            Assert.AreEqual(saved.Document.Content, store.Get(id).Value!.Document.Content);
+        });
+    }
+
+    [TestMethod]
+    public void File_store_canceled_resolution_does_not_create_a_decision()
+    {
+        WithAugmentationStore((store, authority, id, command, directory) =>
+        {
+            string incarnation = store.Get(id).Value!.LocalHistory!.IncarnationId;
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+            Assert.ThrowsExactly<OperationCanceledException>(() => store.TryFinalizeUnappliedAugmentationPurchase(
+                OwnerScope.LocalSingleUser, id, incarnation, command, authority, cancellation.Token));
+            Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+        });
+    }
+
+    private static IEnumerable<CharacterAugmentationPurchaseCommand> AugmentationCommandMismatches(
+        CharacterAugmentationPurchaseCommand command, bool includeValidNewCommands = true)
+    {
+        yield return command with { Binding = command.Binding with { OwnerId = "another-owner" } };
+        yield return command with { Binding = command.Binding with { WorkspaceId = "another-workspace" } };
+        yield return command with { ExpectedContentRevision = command.ExpectedContentRevision + 1 };
+        yield return command with { ExpectedCharacterDigest = new string('a', 64) };
+        yield return command with { ExpectedCatalogDigest = new string('b', 64) };
+        yield return command with { ExpectedQuoteDigest = new string('c', 64) };
+        yield return command with { ExpectedSettingsProfileId = "another-profile" };
+        yield return command with { Selection = command.Selection with { Kind = CharacterAugmentationKind.Bioware } };
+        yield return command with { Selection = command.Selection with { SourceId = Guid.NewGuid() } };
+        yield return command with { Selection = command.Selection with { GradeId = Guid.NewGuid() } };
+        yield return command with { Selection = command.Selection with { Rating = command.Selection.Rating + 1 } };
+        yield return command with { Selection = command.Selection with { Quantity = 2 } };
+        yield return command with { Selection = command.Selection with { EssenceDiscountPercent = 1 } };
+        yield return command with { Selection = command.Selection with { BlackMarketDiscount = true } };
+        yield return command with { Selection = command.Selection with { MarkupPercent = 1m } };
+        yield return command with { Selection = command.Selection with { FreeCost = true } };
+        // These are independently valid new commands, but cannot match an existing decision.
+        if (!includeValidNewCommands) yield break;
+        yield return command with { NewInstanceIds = [Guid.NewGuid()] };
+        yield return command with { NewExpenseId = Guid.NewGuid() };
+        yield return command with { ExpenseDate = command.ExpenseDate.AddDays(1) };
+    }
+
+    private static string[] AugmentationDecisionFiles(string directory)
+        => Directory.GetFiles(directory, "*.augmentation-no-effect.*", SearchOption.AllDirectories);
+
+    private static void WithAugmentationStore(Action<FileWorkspaceStore, FileSystemCharacterCyberwarePurchaseAuthority,
+        CharacterWorkspaceId, CharacterAugmentationPurchaseCommand, string> test, bool checkpoint = true)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"chummer-augmentation-resolution-{Guid.NewGuid():N}");
+        try
+        {
+            var store = new FileWorkspaceStore(directory);
+            var authority = CreateAuthority();
+            var id = store.Create(new WorkspaceDocument(CharacterXml(), RulesetId: "sr5"));
+            var saved = store.Get(id).Value!;
+            if (checkpoint) Assert.IsTrue(store.SaveCheckpoint(id, saved.ContentRevision).Success);
+            var preparation = authority.PrepareAugmentation(saved.Document.Content, saved.ContentRevision, CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+            var quote = authority.QuoteAugmentation(preparation, AugmentationSelection(preparation, "Simrig", "Standard"));
+            Assert.IsTrue(quote.Allowed, quote.BlockReason);
+            var command = AugmentationCommand(preparation, quote) with
+            {
+                Binding = new(OwnerScope.LocalSingleUser.NormalizedValue, id.Value, Guid.NewGuid())
+            };
+            if (!OperatingSystem.IsAndroid() && !OperatingSystem.IsLinux())
+            {
+                // Platforms without a directory flush cannot manufacture a negative proof.
+                Assert.IsFalse(store.TryFinalizeUnappliedAugmentationPurchase(OwnerScope.LocalSingleUser, id,
+                    saved.LocalHistory!.IncarnationId, command, authority));
+                Assert.AreEqual(0, AugmentationDecisionFiles(directory).Length);
+                return;
+            }
+            test(store, authority, id, command, directory);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class NonMaterializingAugmentationAuthority(ICharacterAugmentationPurchaseAuthority? authority = null)
+        : ICharacterAugmentationPurchaseAuthority
+    {
+        public CharacterAugmentationPurchasePreparation PrepareAugmentation(string xml, long revision, CharacterAugmentationKind kind)
+            => authority?.PrepareAugmentation(xml, revision, kind)
+                ?? throw new InvalidOperationException("Source authority is unavailable after restart.");
+        public CharacterAugmentationPurchaseQuote QuoteAugmentation(CharacterAugmentationPurchasePreparation preparation, CharacterAugmentationPurchaseSelection selection)
+            => authority?.QuoteAugmentation(preparation, selection)
+                ?? throw new InvalidOperationException("Source authority is unavailable after restart.");
+        public CharacterAugmentationPurchaseResult MaterializeAugmentation(string xml, long revision, CharacterAugmentationPurchaseCommand command)
+            => throw new InvalidOperationException("Resolution must not materialize a purchase.");
+        public CharacterAugmentationPurchaseResult LookupAugmentation(string xml, CharacterAugmentationPurchaseCommand command)
+            => throw new InvalidOperationException("Recovery must use the private decision.");
+        public CharacterAugmentationPurchaseResult LookupAugmentation(string xml, CharacterAugmentationPurchaseBinding binding)
+            => throw new InvalidOperationException("Recovery must use the private decision.");
     }
 
     private static string InstallAdapsin(FileSystemCharacterCyberwarePurchaseAuthority authority, string xml)

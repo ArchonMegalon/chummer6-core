@@ -17,3 +17,22 @@ public interface ICharacterAugmentationPurchaseCommitCapability
         ICharacterAugmentationPurchaseAuthority authority,
         CancellationToken cancellationToken = default);
 }
+
+// Optional local-store capability. True proves that this exact command cannot
+// commit here, including after restart or consumer acknowledgement. False is
+// unresolved (or already applied), never permission to discard or retry an intent.
+public interface ICharacterAugmentationPurchaseResolutionCapability
+{
+    // The local incarnation is held only in the private intent, never the character XML.
+    CharacterAugmentationPurchaseCommitResult CommitAugmentationPurchaseForIncarnation(
+        OwnerScope owner, CharacterWorkspaceId workspaceId, string expectedIncarnationId,
+        CharacterAugmentationPurchaseCommand command,
+        ICharacterAugmentationPurchaseAuthority authority,
+        CancellationToken cancellationToken = default);
+
+    bool TryFinalizeUnappliedAugmentationPurchase(
+        OwnerScope owner, CharacterWorkspaceId workspaceId, string expectedIncarnationId,
+        CharacterAugmentationPurchaseCommand command,
+        ICharacterAugmentationPurchaseAuthority authority,
+        CancellationToken cancellationToken = default);
+}
