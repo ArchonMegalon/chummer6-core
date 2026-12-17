@@ -268,7 +268,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
         _ = CharacterCreationCareerBaseline.InitializeMissing(root);
         ValidateSavedInputShape(root);
         CharacterCreationCompletionFinalizationProjector.CompilePrerequisiteSelection(
-            root, graph.Prerequisite);
+            root, graph.Prerequisite, ruleSourceExecutionSchema: graph.RuleSourceExecutionSchema);
         int order = 0;
         if (CharacterCreationCompletionFinalizationProjector.CompileSelectedGraph(document, graph, [], ref order,
                 cancellationToken) is not null || root.Element("improvements") is not { } generated) return false;

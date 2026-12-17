@@ -23,7 +23,8 @@ internal static class CharacterCreationHeritageGraph832
     private static bool CanonicalId(string? value) => Guid.TryParseExact(value, "D", out var id)
         && id != Guid.Empty && value == id.ToString("D");
 
-    internal static void ApplyIdentity(XElement root, CharacterCreationPriorityHeritageSelection heritage)
+    internal static void ApplyIdentity(XElement root, CharacterCreationPriorityHeritageSelection heritage,
+        bool preserveMissingAliases = false)
     {
         if (!HasValidIdentity(heritage.Kind, heritage.MetatypeSourceId, heritage.MetavariantSourceId,
                 heritage.MetatypeName, heritage.MetavariantName))
@@ -56,9 +57,13 @@ internal static class CharacterCreationHeritageGraph832
         CharacterCreationFinalizationProjector.SetDirect(root, "metavariant", heritage.MetavariantName ?? string.Empty);
         foreach (string suffix in new[] { "guid", "id" })
         {
-            CharacterCreationFinalizationProjector.SetDirect(root, "metatype" + suffix, heritage.MetatypeSourceId);
-            CharacterCreationFinalizationProjector.SetDirect(root, "metavariant" + suffix,
-                heritage.MetavariantSourceId ?? Guid.Empty.ToString("D"));
+            // Historical V1 graphs predate materializing absent aliases. Existing
+            // aliases still undergo all validation above and follow the selection.
+            if (!preserveMissingAliases || root.Element("metatype" + suffix) is not null)
+                CharacterCreationFinalizationProjector.SetDirect(root, "metatype" + suffix, heritage.MetatypeSourceId);
+            if (!preserveMissingAliases || root.Element("metavariant" + suffix) is not null)
+                CharacterCreationFinalizationProjector.SetDirect(root, "metavariant" + suffix,
+                    heritage.MetavariantSourceId ?? Guid.Empty.ToString("D"));
         }
     }
 

@@ -416,7 +416,7 @@ public static partial class CharacterCreationCompletionFinalizationProjector
             AddDelta(deltas, ref order, "metatype:selected", CharacterCreationFinalizationDeltaKinds.Metatype,
                 heritage.MetatypeSourceId, ReadDirect(root, "metatype"), heritage.MetatypeName,
                 heritage.KarmaCost, 0, heritage.SourceAnchorIds, heritage.MetatypeName);
-            CompilePrerequisiteSelection(root, prerequisite);
+            CompilePrerequisiteSelection(root, prerequisite, ruleSourceExecutionSchema: graph.RuleSourceExecutionSchema);
             foreach (var assignment in prerequisite.Assignments.OrderBy(value => value.Order))
             {
                 string value = string.Create(CultureInfo.InvariantCulture, $"{assignment.Rank},{assignment.SumToTenValue}");
