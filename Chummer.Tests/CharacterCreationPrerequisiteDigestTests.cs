@@ -31,6 +31,12 @@ public sealed class CharacterCreationPrerequisiteDigestTests
             typeof(CharacterCreationPriorityRankWeight),
             typeof(CharacterCreationPriorityOptionProjection),
             typeof(CharacterCreationPriorityHeritageOptionProjection),
+            typeof(CharacterCreationMetatypeOptionProjection),
+            typeof(CharacterCreationMetatypeSelectionIdentity),
+            typeof(CharacterCreationMetatypeInitiativeProjection),
+            typeof(CharacterCreationMetatypeGrantedQualityProjection),
+            typeof(CharacterCreationMetatypeExcludedChoice),
+            typeof(CharacterCreationMetatypeCritterPower9115),
             typeof(CharacterCreationMetatypeAttributeProjection),
             typeof(CharacterCreationMetatypeBaseBonuses),
             typeof(CharacterCreationMetatypeMovementProjection),
@@ -289,6 +295,44 @@ public sealed class CharacterCreationPrerequisiteDigestTests
         // This proves factory rejection and the retained production writer.
         // It does not pretend a future member exists on today's sealed authority
         // or mutate readonly options to force Compute's fallback branch.
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Variant_grant_preserves_historical_omission_and_binds_nested_sources(string buildMethod)
+    {
+        var historical = CreateFixture(buildMethod, includeRacialSources: true, includeBaseBonuses: true);
+        byte[] absent = AssertEquivalent(historical);
+        Assert.IsFalse(Encoding.UTF8.GetString(absent).Contains("RacialGrantMetatype", StringComparison.Ordinal));
+
+        var heritage = historical.Options[0].HeritageOptions[0];
+        var power = new CharacterCreationMetatypeCritterPower9115(
+            "Low-Light Vision", "", "power-id", "RF", "<power/>", "power-digest", "inputs-digest");
+        var grant = new CharacterCreationMetatypeOptionProjection(
+            "variant", "Variant", "Metahuman", "RF", 21, 0, 7, heritage.Attributes, new(2, 12, 16, 1),
+            heritage.Movement, [new("Resistance", "Positive", ["quality"]) { Removable9115 = false }],
+            [new("excluded", "Excluded", "RF", 22, ["unavailable"], ["other-source"])],
+            true, [], ["variant-source"])
+        {
+            MetatypeIdentity = new("parent", "variant"),
+            BaseBonuses = heritage.BaseBonuses,
+            CritterPowers9115 = [power]
+        };
+        byte[] Encode(CharacterCreationMetatypeOptionProjection option) =>
+            AssertEquivalent(ReplaceFirstHeritage(historical, h => h with { RacialGrantMetatype = option }));
+
+        byte[] before = Encode(grant);
+        Assert.IsFalse(absent.AsSpan().SequenceEqual(before));
+        Assert.IsFalse(before.AsSpan().SequenceEqual(Encode(grant with { MetatypeIdentity = new("other", "variant") })));
+        Assert.IsFalse(before.AsSpan().SequenceEqual(Encode(grant with
+        {
+            GrantedQualities = [grant.GrantedQualities[0] with { Removable9115 = true }]
+        })));
+        Assert.IsFalse(before.AsSpan().SequenceEqual(Encode(grant with
+        {
+            CritterPowers9115 = [power with { SourceNodeDigest = "other-digest" }]
+        })));
     }
 
     [TestMethod]
