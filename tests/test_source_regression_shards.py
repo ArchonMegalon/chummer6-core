@@ -592,6 +592,19 @@ class SourceShardTests(unittest.TestCase):
         self.assertIn('timeout-minutes: 75', prepare)
         self.assertIn('timeout-minutes: 30', aggregate)
 
+    def test_linux_sdk_fetch_retries_incomplete_downloads_before_strict_verification(self):
+        workflow = (ROOT / '.github/workflows/package-plane.yml').read_text()
+        installs = workflow.split('- name: Install the digest-locked .NET SDK archive')[1:]
+        self.assertEqual(3, len(installs))
+        for install in installs:
+            step = install.split('- name:', 1)[0]
+            self.assertIn("--proto '=https'", step)
+            self.assertIn('--retry 4 --retry-all-errors --retry-delay 3 --retry-max-time 360', step)
+            self.assertIn('--connect-timeout 20 --max-time 180 --remove-on-error', step)
+            self.assertLess(step.index('--retry-all-errors'), step.index('--output "${core_dotnet_archive}"'))
+            self.assertLess(step.index('--output "${core_dotnet_archive}"'), step.index('sha512sum --check --strict'))
+            self.assertLess(step.index('sha512sum --check --strict'), step.index('--extract-sdk-archive'))
+
     def test_final_source_gate_rejects_all_unsuccessful_upstream_states(self):
         import textwrap
         workflow = (ROOT / '.github/workflows/package-plane.yml').read_text()

@@ -78,6 +78,8 @@ jobs:
           test ! -e "${core_dotnet_archive}"
           test ! -e "${core_dotnet_root}"
           curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            --retry 4 --retry-all-errors --retry-delay 3 --retry-max-time 360 \
+            --connect-timeout 20 --max-time 180 --remove-on-error \
             https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.103/dotnet-sdk-10.0.103-linux-x64.tar.gz \
             --output "${core_dotnet_archive}"
           echo "bab94f13c57b2ac821d4924fe66084be9b44c41761ff7ff64522c8f7aba345659d31258401dcec31cc3cf6ccae1d012623075aca1c9b9165bcfe5ba9abda1c0c  ${core_dotnet_archive}" \
@@ -417,6 +419,8 @@ jobs:
           test ! -e "${core_dotnet_archive}"
           test ! -e "${core_dotnet_root}"
           curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            --retry 4 --retry-all-errors --retry-delay 3 --retry-max-time 360 \
+            --connect-timeout 20 --max-time 180 --remove-on-error \
             https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.103/dotnet-sdk-10.0.103-linux-x64.tar.gz \
             --output "${core_dotnet_archive}"
           echo "bab94f13c57b2ac821d4924fe66084be9b44c41761ff7ff64522c8f7aba345659d31258401dcec31cc3cf6ccae1d012623075aca1c9b9165bcfe5ba9abda1c0c  ${core_dotnet_archive}" \
@@ -589,6 +593,8 @@ jobs:
           test ! -e "${core_dotnet_archive}"
           test ! -e "${core_dotnet_root}"
           curl --proto '=https' --tlsv1.2 --fail --location --silent --show-error \
+            --retry 4 --retry-all-errors --retry-delay 3 --retry-max-time 360 \
+            --connect-timeout 20 --max-time 180 --remove-on-error \
             https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.103/dotnet-sdk-10.0.103-linux-x64.tar.gz \
             --output "${core_dotnet_archive}"
           echo "bab94f13c57b2ac821d4924fe66084be9b44c41761ff7ff64522c8f7aba345659d31258401dcec31cc3cf6ccae1d012623075aca1c9b9165bcfe5ba9abda1c0c  ${core_dotnet_archive}" \
