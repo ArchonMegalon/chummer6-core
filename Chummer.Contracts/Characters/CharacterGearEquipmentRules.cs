@@ -26,7 +26,17 @@ public sealed record CharacterGearEquipmentState(
     bool Equipped,
     bool CanChangeEquip,
     CharacterGearEquipmentEconomics Economics,
-    string Revision);
+    string Revision)
+{
+    // A read-only catalog may show a stack size. Neither the saved command nor
+    // the receipt digest may acquire a new field or a different DisplayPath.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal? StackQuantity { get; init; }
+
+    public string LabelFor(string path) => StackQuantity is { } amount
+        ? $"{path} (×{amount.ToString("0.############################", System.Globalization.CultureInfo.InvariantCulture)})"
+        : path;
+}
 
 /// <summary>
 /// Authority for CharacterCreate/CharacterCareer.chkGearEquipped. The legacy
