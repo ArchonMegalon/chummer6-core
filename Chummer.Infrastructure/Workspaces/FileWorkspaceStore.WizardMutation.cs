@@ -149,6 +149,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // above, then freshly admit the resulting document below.
             bool reuseFrozenEvaluation = request.Action is WorkspaceAttributeAdvance
                 or WorkspaceConditionCorrection
+                or WorkspaceRunContacts
                 or WorkspaceCalendarAdd or WorkspaceCalendarEdit or WorkspaceCalendarDelete;
             var readmission = reuseFrozenEvaluation
                 ? current.Execution.ReadmitProposedCurrentEnvironmentForTransaction(saved, current.Capture,
