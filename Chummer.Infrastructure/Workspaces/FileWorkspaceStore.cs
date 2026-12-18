@@ -3768,6 +3768,7 @@ internal enum FileWorkspaceStoreFaultStage
 internal interface IFileWorkspaceStoreFaultInjector
 {
     void OnStage(FileWorkspaceStoreFaultStage stage, string targetPath, string tempPath);
+    void BeforePrivateRecordRead() { }
 }
 
 internal sealed class FileWorkspaceStoreFaultInjector : IFileWorkspaceStoreFaultInjector

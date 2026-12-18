@@ -1198,6 +1198,149 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
     }
 
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void AppliedAmend9976_Wizard_final_publication_reads_record_once_after_original_guards(bool frozenEvaluation)
+    {
+        using var f = CreateWizardFenceRunner();
+        string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        var probe = new WizardFenceReadProbe(path);
+        var store = f.CreateFaultingStore(probe);
+        var stamp = f.Owners.Capture();
+        // Reuse the store for two distinct commits: neither transaction may lend a read.
+        for (int commit = 1; commit <= 2; commit++)
+        {
+            var saved = f.ReadCurrent();
+            var request = WizardFenceRequest(f.Id, saved, frozenEvaluation);
+            Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+            using (lease)
+            {
+                var preview = store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+                Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+                var result = store.CommitWizardMutation(f.Owners, stamp, lease!, preview.Command!);
+                Assert.AreEqual(WorkspaceWizardOutcome.Applied, result.Outcome, result.Error);
+                Assert.AreEqual(saved.ContentRevision + 1, result.Receipt!.CommittedRevision);
+            }
+            Assert.AreEqual(commit, probe.FlushCount);
+            Assert.AreEqual(commit, probe.PublicationReads.Count);
+            // Gear, sale and specialization original guards each reopen the record.
+            // The final wizard/storage fence adds ONE read (formerly two).
+            Assert.AreEqual(4, probe.PublicationReads[^1]);
+            Assert.AreEqual(saved.ContentRevision + 1, f.ReadCurrent().ContentRevision);
+        }
+    }
+
+    [DataTestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void AppliedAmend9976_Wizard_final_publication_rejects_record_changed_after_flush(
+        bool frozenEvaluation, bool changeAtFinalRead)
+    {
+        using var f = CreateWizardFenceRunner();
+        var saved = f.ReadCurrent();
+        string path = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(path);
+        DateTime beforeTime = File.GetLastWriteTimeUtc(path);
+        var changed = System.Text.Json.Nodes.JsonNode.Parse(before)!;
+        Assert.AreEqual(saved.ContentRevision, changed["ContentRevision"]!.GetValue<long>());
+        changed["ContentRevision"] = saved.ContentRevision + 1;
+        byte[] changedBytes = JsonSerializer.SerializeToUtf8Bytes(changed);
+        bool mutated = false;
+        void ChangeRecord()
+        {
+            if (mutated) return;
+            mutated = true;
+            File.WriteAllBytes(path, changedBytes);
+            File.SetLastWriteTimeUtc(path, beforeTime);
+        }
+        var probe = new WizardFenceReadProbe(path,
+            afterFlush: () => { if (!changeAtFinalRead) ChangeRecord(); },
+            beforeRead: reads => { if (changeAtFinalRead && reads == 4) ChangeRecord(); });
+        var store = f.CreateFaultingStore(probe);
+        var request = WizardFenceRequest(f.Id, saved, frozenEvaluation);
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var preview = store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+            // Mutate either in the flush callback or after all three original guards.
+            var result = store.CommitWizardMutation(f.Owners, stamp, lease!, preview.Command!);
+            Assert.IsTrue(mutated);
+            Assert.AreEqual(1, probe.FlushCount);
+            Assert.AreEqual(WorkspaceWizardOutcome.Unknown, result.Outcome, result.Error);
+            Assert.AreEqual(0, probe.PublicationReads.Count);
+            CollectionAssert.AreEqual(changedBytes, File.ReadAllBytes(path));
+            File.WriteAllBytes(path, before);
+            File.SetLastWriteTimeUtc(path, beforeTime);
+            Assert.AreEqual(WorkspaceWizardOutcome.NotFound,
+                store.LookupWizardMutation(f.Owners, stamp, lease!, request).Outcome);
+        }
+    }
+
+    private static SavedRunner CreateWizardFenceRunner()
+        => new(false, authenticatedHistory: true, createImport: sources =>
+        {
+            var character = XElement.Parse(CreatePriorityImport10101(sources));
+            character.Element("calendar")?.Remove();
+            character.Add(new XElement("calendar", new XElement("week",
+                new XElement("guid", Guid.NewGuid().ToString("D")),
+                new XElement("year", 2076), new XElement("week", 10),
+                new XElement("notes", "Keep this original week"),
+                new XElement("notesColor", CharacterCareerCalendarRules.DefaultNotesColor))));
+            return character.ToString(SaveOptions.DisableFormatting);
+        });
+
+    private static WorkspaceWizardRequest WizardFenceRequest(CharacterWorkspaceId id,
+        WorkspaceStoredDocument saved, bool frozenEvaluation)
+    {
+        if (!frozenEvaluation)
+            return new(id, saved.ContentRevision, Guid.NewGuid(), new WorkspaceAliasEdit("fence " + saved.ContentRevision));
+        var character = XElement.Parse(saved.Document.Content);
+        string[] weeks = character.Element("calendar")?.Elements("week")
+            .Select(week => week.ToString(SaveOptions.DisableFormatting)).ToArray() ?? [];
+        Assert.IsTrue(CharacterCareerCalendarRules.TryCreateCalendar(true,
+            CharacterCareerCalendarRules.PinnedSourceAuthority, weeks, out var calendar));
+        var action = new WorkspaceCalendarAdd(calendar.Revision, calendar.SourceAuthorityDigest,
+            new CharacterCareerCalendarWeekIdentity(Guid.NewGuid()), 0, 0);
+        return new(id, saved.ContentRevision,
+            WorkspaceWizardTransaction.OperationIdentity(id, saved.ContentRevision, action), action);
+    }
+
+    private sealed class WizardFenceReadProbe(string path, Action? afterFlush = null,
+        Action<int>? beforeRead = null) : IFileWorkspaceStoreFaultInjector
+    {
+        private bool observing;
+        private int reads;
+        internal int FlushCount { get; private set; }
+        internal List<int> PublicationReads { get; } = [];
+        public void BeforePrivateRecordRead()
+        {
+            if (!observing) return;
+            reads++;
+            beforeRead?.Invoke(reads);
+        }
+        public void OnStage(FileWorkspaceStoreFaultStage stage, string targetPath, string tempPath)
+        {
+            if (!string.Equals(path, targetPath, StringComparison.Ordinal)) return;
+            if (stage == FileWorkspaceStoreFaultStage.AfterTempFileFlushed)
+            {
+                FlushCount++;
+                reads = 0;
+                observing = true;
+                afterFlush?.Invoke();
+            }
+            else if (stage == FileWorkspaceStoreFaultStage.AfterTargetReplaced && observing)
+            {
+                PublicationReads.Add(reads);
+                observing = false;
+            }
+        }
+    }
+
     [TestMethod]
     public void AppliedAmend9976_Alias10141_Unknown_and_lost_response_use_receipt_lookup_without_reexecution()
     {
