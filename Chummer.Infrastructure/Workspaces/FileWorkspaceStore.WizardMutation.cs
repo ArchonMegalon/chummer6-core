@@ -177,10 +177,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             void Fence()
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!IsCurrentSaveOwner(owners, expected, lease) || ReadContinuationSlotUnderLease(path) != slot
-                    || CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)) != before)
-                    throw new IOException("Wizard owner, continuation or original record changed.");
-                current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation, cancellationToken: cancellationToken);
+                if (!IsCurrentSaveOwner(owners, expected, lease) || ReadContinuationSlotUnderLease(path) != slot)
+                    throw new IOException("Wizard owner or continuation changed.");
+                current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation, cancellationToken: cancellationToken,
+                    expectedRecordDigest: before);
                 bool afterUnchanged = reuseFrozenEvaluation
                     ? execution.RevalidateFrozenTransaction(proposed, capture, _retainedCharacterQueries!, cancellationToken)
                     : execution.Revalidate(proposed, capture, _retainedCharacterQueries!, cancellationToken);

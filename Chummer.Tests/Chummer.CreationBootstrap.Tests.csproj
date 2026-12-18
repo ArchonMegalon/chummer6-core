@@ -9,6 +9,7 @@
     <AssemblyName>Chummer.CreationBootstrap.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="AppliedAmendFixtureData.cs" />
     <Compile Include="FileWorkspaceStoreAppliedAmend9976Tests.cs" />
     <Compile Include="FileWorkspaceStoreAppliedAmend9976Tests.RunContacts.cs" />
     <Compile Include="FileWorkspaceStoreDisplay10716Tests.cs" />

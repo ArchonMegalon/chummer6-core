@@ -272,12 +272,17 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             Record = record; Stored = stored; Recovery = recovery; Capture = capture; Execution = execution;
             _recordDigest = CharacterCreationFinalizationDigest.Compute(record); _slot = FileWorkspaceStore.ReadContinuationSlotUnderLease(path);
         }
-        internal void ValidateStorageFence()
+        internal void ValidateStorageFence(string? expectedRecordDigest = null)
         {
             if (!_ownerStamp.IsValid || _ownerLease.Stamp != _ownerStamp || _ownerContext.Capture() != _ownerStamp
                 || !PathComparer.Equals(_store.TryGetPath(_ownerStamp.Owner, Stored.Id), _path)
-                || FileWorkspaceStore.ReadContinuationSlotUnderLease(_path) != _slot
-                || CharacterCreationFinalizationDigest.Compute(_store.ReadPrivateRecord(_path)) != _recordDigest
+                || FileWorkspaceStore.ReadContinuationSlotUnderLease(_path) != _slot)
+                throw new IOException("gear_current_environment_changed");
+            // Both the admitted environment and an optional wizard binding must match
+            // this fresh read. Never carry the record across callbacks or publications.
+            string liveDigest = CharacterCreationFinalizationDigest.Compute(_store.ReadPrivateRecord(_path));
+            if (liveDigest != _recordDigest
+                || (expectedRecordDigest is not null && liveDigest != expectedRecordDigest)
                 || !Recovery.ValidateRetainedRuleSources())
                 throw new IOException("gear_current_environment_changed");
         }
@@ -309,10 +314,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             if (new DateTimeOffset(File.GetLastWriteTimeUtc(_path), TimeSpan.Zero) != Stored.LastUpdatedUtc)
                 throw new IOException("gear_current_environment_changed");
         }
-        internal void ValidateFinalFence(bool reuseFrozenEvaluation = false, CancellationToken cancellationToken = default)
+        internal void ValidateFinalFence(bool reuseFrozenEvaluation = false, CancellationToken cancellationToken = default,
+            string? expectedRecordDigest = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ValidateStorageFence();
+            ValidateStorageFence(expectedRecordDigest);
             bool unchanged = reuseFrozenEvaluation
                 ? Execution.RevalidateFrozenTransaction(Stored, Capture, _store._retainedCharacterQueries!, cancellationToken)
                 : Execution.Revalidate(Stored, Capture, _store._retainedCharacterQueries!, cancellationToken);

@@ -911,6 +911,7 @@ public sealed partial class FileWorkspaceStore
 
     private PersistedWorkspaceRecord ReadPrivateRecord(string path, OrdinaryRosterRecordRead? ordinaryRosterRead = null)
     {
+        _faultInjector.BeforePrivateRecordRead();
         ThrowIfLinkOrReparsePoint(path, "workspace target");
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (_retainedRuleSourcesEnabled && stream.Length > MaximumRetainedWorkspaceRecordBytes)
