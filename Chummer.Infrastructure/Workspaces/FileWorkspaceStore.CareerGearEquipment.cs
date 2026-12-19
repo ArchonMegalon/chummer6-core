@@ -440,7 +440,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         GearCurrentEnvironment? current, out CharacterCareerGearEquipmentCatalog? catalog, string? slot,
         CancellationToken cancellationToken = default, bool displayObservation = false)
         => current is null
-            ? CharacterCareerGearEquipmentTransaction.TryRead(owner, saved, sources, CareerGearEquipmentRuntimeDigest, out catalog, slot)
+            ? displayObservation
+                ? CharacterCareerGearEquipmentTransaction.TryReadForDisplay(owner, saved, sources, CareerGearEquipmentRuntimeDigest, out catalog, slot)
+                : CharacterCareerGearEquipmentTransaction.TryRead(owner, saved, sources, CareerGearEquipmentRuntimeDigest, out catalog, slot)
             : displayObservation
                 ? CharacterCareerGearEquipmentTransaction.TryReadCurrentEnvironmentForDisplay(owner, saved, current.Capture, current.Execution,
                     _retainedCharacterQueries!, CareerGearEquipmentRuntimeDigest, out catalog, slot, cancellationToken)

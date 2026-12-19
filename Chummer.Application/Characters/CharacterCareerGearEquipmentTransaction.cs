@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -62,13 +63,21 @@ public static class CharacterCareerGearEquipmentTransaction
 
     public static bool TryRead(OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
         string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration = null)
+        => TryReadCaptured(owner, saved, sources, runtime, out catalog, slotGeneration, displayObservation: false);
+
+    public static bool TryReadForDisplay(OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
+        string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration)
+        => TryReadCaptured(owner, saved, sources, runtime, out catalog, slotGeneration, displayObservation: true);
+
+    private static bool TryReadCaptured(OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
+        string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration, bool displayObservation)
     {
         catalog = null;
         if (sources is not ICharacterCreationRuleSourceCapture authority
             || !authority.TryCaptureRuleSources(saved.Document.Content, out var capture) || capture is null) return false;
         var resolver = capture.CreateReplayResolver();
         if (!TryReadBound(owner, saved, runtime, () => TryCapturedEnvironment(capture, resolver, saved.Document.Content,
-            out string environment) ? environment : null, out catalog, slotGeneration)) return false;
+            out string environment) ? environment : null, out catalog, slotGeneration, displayObservation)) return false;
         catalog = AttachWeaponSwaps(catalog!, resolver, saved.Document.Content, true);
         catalog = AttachAutosofts(catalog, resolver, saved.Document.Content);
         return true;
@@ -142,7 +151,8 @@ public static class CharacterCareerGearEquipmentTransaction
             return false;
         var resolution = capture.CreateCurrentEnvironmentResolution(execution.ExecutionProfile, execution.ExecutionProfileFingerprint);
         if (resolution is null || !TryCapturedEnvironment(capture, resolution.Resolver, saved.Document.Content, out string environment)
-            || !TryReadBound(owner, saved, runtime, () => environment, out catalog, slotGeneration)) return false;
+            || !TryReadBound(owner, saved, runtime, () => environment, out catalog, slotGeneration,
+                displayObservation)) return false;
         if (catalog?.Loadouts?.Inventory.Any(n => n.ArmorId is not null) == true
             && ReadCatalog(CharacterCurrentRuleDomain.Armor) is null)
             catalog = catalog with { Loadouts = null, LoadoutError = "Current Armor rule authority is unavailable." };
@@ -158,7 +168,8 @@ public static class CharacterCareerGearEquipmentTransaction
     }
 
     private static bool TryReadBound(OwnerScope owner, WorkspaceStoredDocument saved, string runtime,
-        Func<string?> readEnvironment, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration)
+        Func<string?> readEnvironment, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration,
+        bool displayObservation)
     {
         catalog = null;
         if (saved.ContentRevision is <= 0 or long.MaxValue || saved.SavedRevision != saved.ContentRevision
@@ -169,7 +180,11 @@ public static class CharacterCareerGearEquipmentTransaction
             || document.SchemaVersion != 1 || document.PayloadKind is not ("workspace" or "sr5/chum5-xml")) return false;
         try
         {
-            var nodes = CharacterGearEquipmentCapture.ProjectAll(document.Content);
+            // DisplayPath is serialized into commands and compared during materialization.
+            // Keep canonical captures unchanged for previews, commits and older recovery.
+            var nodes = displayObservation
+                ? CharacterGearEquipmentCapture.ProjectAllForDisplay(document.Content)
+                : CharacterGearEquipmentCapture.ProjectAll(document.Content);
             if (nodes.Any(n => n.Phase != CharacterGearEquipmentPhase.Career)) return false;
             string? environment = readEnvironment();
             if (environment is null) return false;
@@ -433,7 +448,7 @@ public static class CharacterGearEquipmentCapture
         string? parentDisplayPath,
         bool created,
         ICollection<CharacterGearEquipmentState> states,
-        ISet<Guid> seenIds, HashSet<Guid> loaded)
+        ISet<Guid> seenIds, HashSet<Guid> loaded, bool displayQuantity = false)
     {
         if (parentPath.Count >= 64 || states.Count >= 10000) throw new InvalidOperationException("Gear hierarchy is too large.");
         Guid gearId = ReadGuid(gear);
@@ -460,6 +475,8 @@ public static class CharacterGearEquipmentCapture
             throw new InvalidOperationException(
                 "Gear Equipped requires exact saved hierarchical identity and state.");
         }
+        if (displayQuantity && ReadStackQuantity(gear) is { } quantity)
+            state = state with { StackQuantity = quantity };
         states.Add(state);
 
         XElement? children = ReadOptionalContainer(gear, "children");
@@ -469,7 +486,7 @@ public static class CharacterGearEquipmentCapture
         }
         foreach (XElement child in children.Elements("gear"))
         {
-            AddStateRecursive(child, path, displayPath, created, states, seenIds, loaded);
+            AddStateRecursive(child, path, displayPath, created, states, seenIds, loaded, displayQuantity);
         }
     }
 
@@ -556,6 +573,23 @@ public static class CharacterGearEquipmentCapture
         };
     }
 
+    private static decimal? ReadStackQuantity(XElement element)
+    {
+        if (element.Name != "gear" || element.Elements("qty").Take(2).ToArray() is not [var quantity]
+            || quantity.HasAttributes || quantity.HasElements) return null;
+        string value = quantity.Value.Trim();
+        if (!decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal amount)
+            || amount == 1m || !CharacterGearQuantityRules.IsValidAmount(amount,
+                minimumIncrement: 0.0000000000000000000000000001m)) return null;
+        // This is a saved-value label, not a purchase precision decision. Never round
+        // a fractional amount, including input beyond decimal's representable precision.
+        string formatted = amount.ToString("0.############################", CultureInfo.InvariantCulture);
+        string exact = value.TrimStart('0');
+        if (exact.Contains('.')) exact = exact.TrimEnd('0').TrimEnd('.');
+        if (exact.StartsWith('.')) exact = "0" + exact;
+        return exact == formatted ? amount : null;
+    }
+
     public static XDocument Parse(string xml)
     {
         if (xml.Length is 0 or > 67108864) throw new InvalidOperationException("Gear payload is unavailable.");
@@ -568,6 +602,13 @@ public static class CharacterGearEquipmentCapture
     }
 
     public static IReadOnlyList<CharacterGearEquipmentState> ProjectAll(string xml)
+        => ProjectAllCore(xml, displayQuantity: false);
+
+    // Display catalogs only; command planning must use ProjectAll's original labels.
+    public static IReadOnlyList<CharacterGearEquipmentState> ProjectAllForDisplay(string xml)
+        => ProjectAllCore(xml, displayQuantity: true);
+
+    private static IReadOnlyList<CharacterGearEquipmentState> ProjectAllCore(string xml, bool displayQuantity)
     {
         var root = Parse(xml).Root!;
         bool created = ReadRequiredBoolean(root, "created", "creation/career state");
@@ -577,7 +618,7 @@ public static class CharacterGearEquipmentCapture
         var seen = new HashSet<Guid>();
         var loaded = LoadedGear(root);
         foreach (var gear in gears.Elements("gear"))
-            AddStateRecursive(gear, [], null, created, states, seen, loaded);
+            AddStateRecursive(gear, [], null, created, states, seen, loaded, displayQuantity);
         return Array.AsReadOnly(states.ToArray());
     }
 
