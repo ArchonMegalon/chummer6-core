@@ -149,6 +149,9 @@ public static class CharacterCareerGearPurchaseTransaction
             var context = resolver.TryCreateContext(saved.Document.Content);
             if (!TryReadCatalogInputs(context, saved.Document.Content, out var sources, out string settings, out string authority, out error)) return false;
             if (sources.Count == 0) { error = "gear_catalog_empty"; return false; }
+            // All ratings in this catalog share one settings snapshot. Retain the original
+            // settings for the rule digests and the independent source check below.
+            var pricing = new CharacterCreationLegacySourceProjector.CareerGearPricePolicyEvaluation(settings);
             var rows = new List<CharacterCareerGearPurchaseCatalogRow>();
             var rules = new List<string>();
             string payloadDigest = SourceDigest(saved.Document);
@@ -158,7 +161,7 @@ public static class CharacterCareerGearPurchaseTransaction
                 string ruleDigest = RuleDigest(source, settings, authority);
                 var binding = new CharacterCareerGearPurchaseBinding(owner.NormalizedValue, saved.Id, saved.ContentRevision,
                     payloadDigest, saved.Document.AuxiliaryStateDigest, ruleDigest, runtimeDigest);
-                var row = CharacterCreationLegacySourceProjector.DescribeCareerGearPurchaseSource(source, settings, binding);
+                var row = CharacterCreationLegacySourceProjector.DescribeCareerGearCatalogRow(source, pricing, binding);
                 ratingChoices += row.Ratings?.Values.Count ?? 0;
                 if (ratingChoices > 16_384) { error = "gear_catalog_rating_budget_exceeded"; return false; }
                 rows.Add(row);

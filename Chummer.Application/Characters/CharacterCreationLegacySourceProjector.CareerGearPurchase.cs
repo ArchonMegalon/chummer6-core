@@ -19,6 +19,9 @@ public static partial class CharacterCreationLegacySourceProjector
         internal CareerGearPricePolicyEvaluation(string settingsXml)
             => policy = CharacterCareerGearPurchaseRules.PricePolicy.Parse(settingsXml);
 
+        internal bool TryReadPrecision(string legality, out int? decimals)
+            => policy.TryRead(legality, out _, out decimals);
+
         internal bool TryBuildPurchasedGear(CharacterCareerGearPurchaseSource authority,
             CharacterCareerGearPurchaseRequest request, Guid gearId,
             out string payload, out decimal unitCost, out decimal total, out int availability,
@@ -146,6 +149,10 @@ public static partial class CharacterCreationLegacySourceProjector
 
     internal static CharacterCareerGearPurchaseCatalogRow DescribeCareerGearPurchaseSource(
         CharacterCareerGearPurchaseSource authority, string settingsXml, CharacterCareerGearPurchaseBinding binding)
+        => DescribeCareerGearCatalogRow(authority, new CareerGearPricePolicyEvaluation(settingsXml), binding);
+
+    internal static CharacterCareerGearPurchaseCatalogRow DescribeCareerGearCatalogRow(
+        CharacterCareerGearPurchaseSource authority, CareerGearPricePolicyEvaluation pricing, CharacterCareerGearPurchaseBinding binding)
     {
         var options = new CharacterCareerGearPurchaseCatalogOptions(
             new(CharacterCareerGearPurchaseRules.MinimumMarkupPercent, CharacterCareerGearPurchaseRules.MaximumMarkupPercent,
@@ -174,7 +181,7 @@ public static partial class CharacterCreationLegacySourceProjector
             int rating = (int)value;
             if (!TryReadCareerGearDefinition(source!, rating, out var definition, out _, out _, out _, out string legality, out error))
             { values.Add(new(rating, [error])); continue; }
-            if (!CharacterCareerGearPurchaseRules.TryReadPricePolicy(legality, settingsXml, out _, out int? decimals))
+            if (!pricing.TryReadPrecision(legality, out int? decimals))
             { values.Add(new(rating, ["gear_price_policy_unresolved"])); continue; }
             if (!CharacterGearQuantityRules.TryResolvePrecision(definition.Name, definition.Category, decimals,
                 out int places, out decimal increment))
@@ -189,7 +196,7 @@ public static partial class CharacterCreationLegacySourceProjector
             var request = new CharacterCareerGearPurchaseRequest(binding.WorkspaceId, authority.SourceId, authority.SourceId,
                 rating, increment, DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Unspecified))
                 { Ammunition = choices?.First(), Autosoft = autosofts?.First(), ParentGearId = authority.Autosoft?.Hosts.First().GearId };
-            if (!TryBuildCareerPurchasedGear(authority, request, settingsXml, authority.SourceId,
+            if (!pricing.TryBuildPurchasedGear(authority, request, authority.SourceId,
                 out _, out _, out _, out _, out _, out error))
             { values.Add(new(rating, [error])); continue; }
             quantity = candidate;

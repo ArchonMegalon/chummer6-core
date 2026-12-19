@@ -17,6 +17,41 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
     private const string GearId = "22222222-2222-2222-2222-222222222222";
 
     [TestMethod]
+    public void Retained_gear_name_reads_keep_identity_ambiguity_and_catalog_isolation()
+    {
+        using var fixture = new Fixture();
+        var resolver = fixture.Resolver();
+        var file = fixture.Data("gear.xml");
+        File.WriteAllText(file, Gear(10));
+        Assert.IsTrue(resolver.TryCaptureRuleSources(fixture.Character, out var first));
+        var original = (ICharacterSheetOwnerSourceContext)first!.CreateReplayResolver()
+            .TryCreateContext(fixture.Character)!;
+        Assert.IsTrue(original.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var initial));
+        Assert.AreEqual(Guid.Parse(GearId), initial!.SourceId);
+        Assert.IsFalse(original.TryResolveSheetNamedSource("Gear", "fixture gear", out _));
+        Assert.IsFalse(original.TryResolveSheetNamedSource("Gear", " Fixture Gear", out _));
+        Assert.IsTrue(original.TryResolveSheetNamedSource("Gear", GearId, out var exact));
+        Assert.AreEqual(initial, exact);
+
+        const string secondId = "22222222-2222-2222-2222-222222222223";
+        var gear = System.Xml.Linq.XElement.Parse(Gear(10));
+        var rows = gear.Element("gears")!;
+        var other = new System.Xml.Linq.XElement(rows.Element("gear")!);
+        other.SetElementValue("id", secondId);
+        rows.Add(other);
+        File.WriteAllText(file, gear.ToString());
+        Assert.IsTrue(fixture.Resolver().TryCaptureRuleSources(fixture.Character, out var next));
+        var ambiguous = (ICharacterSheetOwnerSourceContext)next!.CreateReplayResolver()
+            .TryCreateContext(fixture.Character)!;
+        Assert.IsFalse(ambiguous.TryResolveSheetNamedSource("Gear", "Fixture Gear", out _));
+        Assert.IsFalse(ambiguous.TryResolveSheetNamedSource("Gear", "Fixture Gear", out _));
+        Assert.IsTrue(ambiguous.TryResolveSheetNamedSource("Gear", secondId, out var second));
+        Assert.AreEqual(Guid.Parse(secondId), second!.SourceId);
+        Assert.IsTrue(original.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var retained));
+        Assert.AreEqual(initial, retained);
+    }
+
+    [TestMethod]
     public void RuleSource405_Exact_bytes_policy_digests_and_consumer_rows_survive_cold_restore()
     {
         using var fixture = new Fixture();
