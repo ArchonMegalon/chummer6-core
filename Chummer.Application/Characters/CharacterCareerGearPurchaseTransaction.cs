@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -153,12 +154,13 @@ public static class CharacterCareerGearPurchaseTransaction
             // settings for the rule digests and the independent source check below.
             var pricing = new CharacterCreationLegacySourceProjector.CareerGearPricePolicyEvaluation(settings);
             var rows = new List<CharacterCareerGearPurchaseCatalogRow>();
-            var rules = new List<string>();
+            var rules = new List<string>(sources.Count);
+            using var rulesWriter = new CatalogRuleWriter(settings, authority);
             string payloadDigest = SourceDigest(saved.Document);
             int ratingChoices = 0;
             foreach (var source in sources)
             {
-                string ruleDigest = RuleDigest(source, settings, authority);
+                string ruleDigest = rulesWriter.Digest(source);
                 var binding = new CharacterCareerGearPurchaseBinding(owner.NormalizedValue, saved.Id, saved.ContentRevision,
                     payloadDigest, saved.Document.AuxiliaryStateDigest, ruleDigest, runtimeDigest);
                 var row = CharacterCreationLegacySourceProjector.DescribeCareerGearCatalogRow(source, pricing, binding);
@@ -169,9 +171,15 @@ public static class CharacterCareerGearPurchaseTransaction
             }
             // Re-read the same context: source capture must detect drift during enumeration/projection.
             if (!TryReadCatalogInputs(context, saved.Document.Content, out var after, out string settingsAfter, out string authorityAfter, out _)
-                || settings != settingsAfter || authority != authorityAfter || !sources.Select(item => RuleDigest(item, settings, authority))
-                    .SequenceEqual(after.Select(item => RuleDigest(item, settingsAfter, authorityAfter))))
+                || settings != settingsAfter || authority != authorityAfter || after.Count != sources.Count)
             { error = "gear_source_changed"; return false; }
+            // Compare both reads with the values actually presented. A resolver may
+            // reuse a mutable child list when resolving the second set of sources.
+            for (int i = 0; i < sources.Count; i++)
+            {
+                if (rules[i] != rulesWriter.Digest(sources[i]) || rules[i] != rulesWriter.Digest(after[i]))
+                { error = "gear_source_changed"; return false; }
+            }
             string digest = Hash("chummer.core.sr5-career-gear-catalog/v1\0" + JsonSerializer.Serialize(rules));
             catalog = new(new(owner.NormalizedValue, saved.Id, saved.ContentRevision, payloadDigest,
                 saved.Document.AuxiliaryStateDigest, digest, runtimeDigest), Array.AsReadOnly(rows.ToArray()));
@@ -242,6 +250,40 @@ public static class CharacterCareerGearPurchaseTransaction
 
     private static bool IsSourceDigest(string? value) => IsDigest(value)
         || value is { Length: 71 } && value.StartsWith("sha256:", StringComparison.Ordinal) && IsDigest(value[7..]);
+
+    // Keep the v1 purchase serialization byte-for-byte, including the default
+    // JSON escaping. Only the two immutable strings are encoded once per query.
+    internal sealed class CatalogRuleWriter(string settings, string authority) : IDisposable
+    {
+        private readonly JsonEncodedText _settings = JsonEncodedText.Encode(settings);
+        private readonly JsonEncodedText _authority = JsonEncodedText.Encode(authority);
+        private readonly ArrayBufferWriter<byte> _buffer = new();
+        private Utf8JsonWriter? _writer;
+
+        internal string Digest(CharacterCareerGearPurchaseSource source)
+        {
+            _buffer.Clear();
+            _buffer.Write("chummer.core.sr5-career-gear-purchase-rules/v1\0"u8);
+            if (_writer is null) _writer = new Utf8JsonWriter(_buffer);
+            else _writer.Reset(_buffer);
+            _writer.WriteStartObject();
+            _writer.WritePropertyName("source");
+            JsonSerializer.Serialize(_writer, source);
+            _writer.WritePropertyName("settings");
+            _writer.WriteStringValue(_settings);
+            _writer.WritePropertyName("authority");
+            _writer.WriteStringValue(_authority);
+            _writer.WriteEndObject();
+            _writer.Flush();
+            return Convert.ToHexStringLower(SHA256.HashData(_buffer.WrittenSpan));
+        }
+
+        public void Dispose()
+        {
+            _writer?.Dispose();
+            _buffer.Clear();
+        }
+    }
 
     private static string RuleDigest(CharacterCareerGearPurchaseSource source, string settings, string authority)
         => Hash("chummer.core.sr5-career-gear-purchase-rules/v1\0" + JsonSerializer.Serialize(new { source, settings, authority }));

@@ -16,6 +16,40 @@ public sealed class CharacterCareerGearCatalogValidationTests
         + "<nuyenformat>#,0.00</nuyenformat></settings>";
 
     [TestMethod]
+    public void Catalog_rule_bytes_match_the_single_purchase_for_every_row_and_settings_snapshot()
+    {
+        var transaction = typeof(CharacterCareerGearPurchaseTransaction);
+        var writerType = transaction.GetNestedType("CatalogRuleWriter", BindingFlags.NonPublic)!;
+        var emit = writerType.GetMethod("Digest", Internal)!;
+        var single = transaction.GetMethod("RuleDigest", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var source = new CharacterCareerGearPurchaseSource(SourceId, "A \u0000 \"雪\" & €", "SR5",
+            Source("Rating * 100", "6R"), "catalog", "profile", "custom");
+        var choices = new List<CharacterCareerGearPurchaseAutosoftChoiceSource>();
+        var software = source with
+        {
+            Autosoft = new(CharacterCareerGearPurchaseAutosoftKind.Model, "catalog", "profile", "custom", "policy", choices, [])
+        };
+        foreach (string settings in new[] { Settings, "<x>\t+/&'\"🛠\n</x>", Settings + new string(' ', 8192) })
+        {
+            string authority = "id/\\\"<a>:\r\n" + settings;
+            using var writer = (IDisposable)Activator.CreateInstance(writerType, Internal | BindingFlags.Public,
+                null, [settings, authority], null)!;
+            string Digest(CharacterCareerGearPurchaseSource row)
+            {
+                string expected = (string)single.Invoke(null, [row, settings, authority])!;
+                string actual = (string)emit.Invoke(writer, [row])!;
+                Assert.AreEqual(expected, actual);
+                return actual;
+            }
+            string first = Digest(source);
+            string before = Digest(software);
+            choices.Add(new(SourceId, "Edition " + choices.Count, "SR5", "Model", "digest"));
+            Assert.AreNotEqual(before, Digest(software));
+            Assert.AreEqual(first, Digest(source));
+        }
+    }
+
+    [TestMethod]
     public void Gear_catalog_keeps_legality_and_settings_specific_to_each_query()
     {
         var projector = typeof(CharacterCreationLegacySourceProjector);
