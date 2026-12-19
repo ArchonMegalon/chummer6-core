@@ -137,13 +137,56 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 && TryResolveSheetOwnerSource(kind, sourceId, out source);
         }
 
+        // A retained runner can include the same gear in hundreds of packages.
+        // Index only the exact, filtered name-to-id mapping. Every match still
+        // goes through the keyed owner, enabled-book and receipt checks above.
+        private (SheetSourceKey10809 Key, Dictionary<string, Guid?> Names)? _retainedGearNames;
+
+        private SheetSourceKey10809? GearNameKey()
+        {
+            if (!_sourceInputs.HasImmutableRetainedInputs7956 || _customDirectories.Count != 0
+                || Environment.CurrentManagedThreadId != sheetSourceThread10809 || _readingSourcebooks800
+                || UsesLegacyQualityKnowledgePolicy6530 || _sourceInputs.StandaloneSettings5691 is not null
+                || !_sourceInputs.TryAdmitReuse(_catalog)) return null;
+            var semantics = _sourceInputs.Accounting?.SheetSourceSemantics10809 ?? default;
+            return new("Gear", string.Empty, false, _sourceInputs.Sourcebooks800,
+                semantics.Profile, semantics.Fingerprint);
+        }
+
+        private static Dictionary<string, Guid?>? IndexGearNames(XElement[] rows)
+        {
+            if (rows.Length > 4096) return null;
+            var names = new Dictionary<string, Guid?>(rows.Length, StringComparer.Ordinal);
+            foreach (var row in rows)
+            {
+                if (row.Element("name")?.Value is not { Length: > 0 } name) continue;
+                if (name.Length > 256) return null;
+                // Duplicate names are ambiguous even if both rows have the same
+                // id, or one row has no usable id.
+                Guid? id = Guid.TryParse(row.Element("id")?.Value, out var parsed) ? parsed : null;
+                if (!names.TryAdd(name, id)) names[name] = null;
+            }
+            return names;
+        }
+
         private bool TryResolveSheetNamedSourceId7573(string kind, string identity, out Guid sourceId)
         {
             sourceId = Guid.Empty;
             var location = SheetLocation(kind);
-            if (location.File.Length == 0 || string.IsNullOrWhiteSpace(identity) || _sourceInputs.HasSourceDrift
-                || !TryEnumerateTargets(location.File, [location.Container], location.Entry, out var rows)) return false;
+            if (location.File.Length == 0 || string.IsNullOrWhiteSpace(identity) || _sourceInputs.HasSourceDrift)
+                return false;
             bool byId = Guid.TryParse(identity, out var requested);
+            var key = kind == "Gear" && !byId ? GearNameKey() : null;
+            if (key is not null && _retainedGearNames is { } cached && cached.Key == key)
+            {
+                if (!cached.Names.TryGetValue(identity, out var id) || !id.HasValue || GearNameKey() != key)
+                    return false;
+                sourceId = id.Value;
+                return true;
+            }
+            if (!TryEnumerateTargets(location.File, [location.Container], location.Entry, out var rows)) return false;
+            if (key is not null && IndexGearNames(rows) is { } names && GearNameKey() == key)
+                _retainedGearNames = (key, names);
             var matches = rows.Where(r => byId
                 ? Guid.TryParse(r.Element("id")?.Value, out var id) && id == requested
                 : r.Element("name")?.Value == identity).ToArray();

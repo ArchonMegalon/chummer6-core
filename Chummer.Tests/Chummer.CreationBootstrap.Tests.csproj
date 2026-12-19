@@ -18,6 +18,7 @@
     <Compile Include="CharacterCreationRuleSourceCaptureTests.cs" />
     <Compile Include="CharacterSourceTargetLookupTests.cs" />
     <Compile Include="CharacterSourceUnchangedGearTests.cs" />
+    <Compile Include="CharacterCareerGearCatalogValidationTests.cs" />
     <Compile Include="CharacterCareerGearStackDisplayTests.cs" />
     <Compile Include="CharacterCreationRuleSourceCaptureTests.SkillSpecializationWeapons9965.cs" />
     <Compile Include="CharacterCreationRuleSourceCaptureTests.AppliedAmend9967.cs" />

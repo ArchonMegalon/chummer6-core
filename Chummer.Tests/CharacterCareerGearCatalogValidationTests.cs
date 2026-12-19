@@ -16,6 +16,41 @@ public sealed class CharacterCareerGearCatalogValidationTests
         + "<nuyenformat>#,0.00</nuyenformat></settings>";
 
     [TestMethod]
+    public void Gear_catalog_keeps_legality_and_settings_specific_to_each_query()
+    {
+        var projector = typeof(CharacterCreationLegacySourceProjector);
+        var pricingType = projector.GetNestedType("CareerGearPricePolicyEvaluation", BindingFlags.NonPublic)!;
+        var describe = projector.GetMethod("DescribeCareerGearCatalogRow", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var single = projector.GetMethod("DescribeCareerGearPurchaseSource", BindingFlags.NonPublic | BindingFlags.Static)!;
+        var binding = new CharacterCareerGearPurchaseBinding("owner", new("catalog-validation"), 1,
+            "source", "auxiliary", "rules", "runtime");
+        var invalidRestricted = Settings.Replace("<restrictedcostmultiplier>2", "<restrictedcostmultiplier>bad");
+        foreach (string settings in new[] { Settings, invalidRestricted, "<settings>", Settings })
+        {
+            var pricing = Activator.CreateInstance(pricingType, Internal, null, [settings], null)!;
+            foreach (string availability in new[] { "6R", "12F", "0" })
+            {
+                var source = new CharacterCareerGearPurchaseSource(SourceId, "Catalog probe", "SR5",
+                    Source("Rating * 100", availability), "source", "profile", "custom");
+                var row = (CharacterCareerGearPurchaseCatalogRow)describe.Invoke(null, [source, pricing, binding])!;
+                var standalone = single.Invoke(null, [source, settings, binding]);
+                Assert.AreEqual(System.Text.Json.JsonSerializer.Serialize(standalone), System.Text.Json.JsonSerializer.Serialize(row));
+                bool allowed = settings == Settings || (settings == invalidRestricted && availability != "6R");
+                Assert.AreEqual(allowed, row.Supported, availability);
+                Assert.AreEqual(allowed ? binding : null, row.Selection?.Binding);
+                Assert.AreEqual(6, row.Ratings!.Values.Count);
+                foreach (var rating in row.Ratings.Values)
+                {
+                    if (allowed)
+                        Assert.AreEqual(0, rating.Blockers.Count);
+                    else
+                        CollectionAssert.AreEqual(new[] { "gear_price_policy_unresolved" }, rating.Blockers.ToArray());
+                }
+            }
+        }
+    }
+
+    [TestMethod]
     public void Catalog_validation_matches_purchase_kernel_for_ratings_prices_and_source_rejections()
     {
         foreach (string cost in new[] { "Rating * 100", "100", "-1", "Rating / 0", "79228162514264337593543950335 * Rating" })
