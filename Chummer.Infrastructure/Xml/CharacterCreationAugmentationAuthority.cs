@@ -49,7 +49,7 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority : ICha
             var profile = XElement.Parse(profileXml);
             if (!TryReadAugmentationSettings(profile, out var settings)
                 || !TryReadInteger(profile, "availability", out int maximumAvailability) || maximumAvailability < 0
-                || HasSelectedAugmentationCustomData(root) || HasSelectedAugmentationCustomData(profile))
+                || !HasSupportedAugmentationDirectories(root, profile, context, prepared.SettingsProfileId))
                 throw new InvalidDataException("The exact Create augmentation policy is unavailable.");
             var catalog = _overlays.GetCatalog();
             byte[] bytes = _readAllBytes(Path.Combine(catalog.BaseDataPath, "bioware.xml"));

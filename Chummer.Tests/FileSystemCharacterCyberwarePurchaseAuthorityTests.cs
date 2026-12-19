@@ -23,6 +23,223 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
     private static readonly Guid s_InstanceId = Guid.Parse("11111111-1111-4111-8111-111111111111");
     private static readonly Guid s_ExpenseId = Guid.Parse("22222222-2222-4222-8222-222222222222");
 
+    [DataTestMethod]
+    [DataRow(CharacterAugmentationKind.Bioware, "Cat's Eyes", "0.1")]
+    [DataRow(CharacterAugmentationKind.Cyberware, "Simrig", "0.2")]
+    public void Native_priority_career_reopen_reviews_standard_ware_without_saved_excon(
+        CharacterAugmentationKind kind, string name, string essence)
+    {
+        WithNativePrioritySource(dataPath =>
+        {
+            string directory = Path.Combine(Path.GetDirectoryName(dataPath)!, "workspaces");
+            var store = new FileWorkspaceStore(directory);
+            string xml = NativePriorityCareerXml();
+            var id = store.Create(new WorkspaceDocument(xml, RulesetId: "sr5"));
+            var initial = store.Get(id).Value!;
+            Assert.IsTrue(store.SaveCheckpoint(id, initial.ContentRevision).Success);
+            var reopenedStore = new FileWorkspaceStore(directory);
+            var reopened = reopenedStore.Get(id).Value!;
+            Assert.AreEqual(xml, reopened.Document.Content);
+            Assert.AreEqual(reopened.ContentRevision, reopened.SavedRevision);
+            var root = XElement.Parse(reopened.Document.Content);
+            Assert.IsNull(root.Element("excon"));
+            Assert.AreEqual(0, root.Element("qualities")!.Nodes().Count());
+            Assert.AreEqual(0, root.Element("improvements")!.Nodes().Count());
+
+            var overlays = new OverlayCatalog(dataPath, enabled: false);
+            var resolver = new FileSystemCharacterSourceDataResolver(overlays);
+            var context = resolver.TryCreateContext(reopened.Document.Content);
+            Assert.IsNotNull(context, "The genuine native profile and package must resolve after reopening.");
+            Assert.IsTrue(context.TryResolveCareerSettingsProfile(out string profileXml, out string profileAuthority));
+            Assert.AreEqual(NativeSr5CreationProfiles.Priority, XElement.Parse(profileXml).Element("id")!.Value);
+            Assert.IsFalse(string.IsNullOrWhiteSpace(profileAuthority));
+            var authority = new FileSystemCharacterCyberwarePurchaseAuthority(overlays, resolver);
+            var preparation = authority.PrepareAugmentation(reopened.Document.Content, reopened.ContentRevision, kind);
+            Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+            Assert.AreEqual(0, preparation.Blockers.Count);
+            Assert.AreEqual(NativeSr5CreationProfiles.Priority, preparation.SettingsProfileId);
+            Assert.AreEqual(5_020m, preparation.AvailableNuyen);
+            Assert.IsFalse(preparation.ExCon);
+            Assert.IsNull(preparation.EssenceHoleRating);
+            Assert.IsNull(preparation.EssenceAntiHoleRating);
+            Assert.AreEqual(kind == CharacterAugmentationKind.Bioware
+                ? FileSystemCharacterCyberwarePurchaseAuthority.BiowareXmlSha256
+                : CharacterCyberwarePurchaseLegacyAuthority.CyberwareXmlSha256, preparation.SourceXmlDigest);
+
+            var selection = AugmentationSelection(preparation, name, "Standard");
+            Assert.AreEqual("4000", preparation.Entries.Single(entry => entry.SourceId == selection.SourceId).CostExpression);
+            var quote = authority.QuoteAugmentation(preparation, selection);
+            Assert.IsTrue(quote.Allowed, quote.BlockReason);
+            Assert.AreEqual("Standard", quote.GradeName);
+            Assert.AreEqual(4_000m, quote.ChargedCost);
+            Assert.AreEqual(-4_000m, quote.NuyenDelta);
+            Assert.AreEqual(1_020m, preparation.AvailableNuyen + quote.NuyenDelta);
+            Assert.AreEqual(decimal.Parse(essence, CultureInfo.InvariantCulture), quote.InstalledEssence);
+            Assert.AreEqual(0, quote.Effects.Count);
+            if (kind == CharacterAugmentationKind.Bioware)
+            {
+                Assert.AreEqual(6m, preparation.MaximumEssence);
+                Assert.AreEqual(6m, preparation.CurrentEssence);
+                Assert.AreEqual(6m, quote.PreviousEssence);
+                Assert.AreEqual(5.9m, quote.NewEssence);
+            }
+            var afterReview = new FileWorkspaceStore(directory).Get(id).Value!;
+            Assert.AreEqual(xml, afterReview.Document.Content, "Review must not purchase or save anything.");
+            Assert.AreEqual(reopened.ContentRevision, afterReview.ContentRevision);
+            Assert.AreEqual(reopened.SavedRevision, afterReview.SavedRevision);
+        });
+    }
+
+    [DataTestMethod]
+    [DataRow("changed-profile")]
+    [DataRow("duplicate-profile")]
+    [DataRow("wrong-build-method")]
+    [DataRow("missing-marker")]
+    [DataRow("changed-marker")]
+    [DataRow("duplicate-marker")]
+    [DataRow("missing-directory")]
+    [DataRow("extra-directory")]
+    [DataRow("duplicate-directory")]
+    [DataRow("duplicate-directory-container")]
+    [DataRow("changed-source-profile")]
+    [DataRow("duplicate-source-profile")]
+    [DataRow("extra-source-directory")]
+    [DataRow("duplicate-source-directory")]
+    [DataRow("changed-package")]
+    [DataRow("extra-package-file")]
+    public void Native_priority_career_rejects_unproven_profile_or_package(string mutation)
+    {
+        WithNativePrioritySource(dataPath =>
+        {
+            var authority = CreateAuthority(dataPath: dataPath);
+            string xml = NativePriorityCareerXml();
+            foreach (var kind in new[] { CharacterAugmentationKind.Bioware, CharacterAugmentationKind.Cyberware })
+            {
+                var baseline = authority.PrepareAugmentation(xml, 1, kind);
+                Assert.IsTrue(baseline.Exact, string.Join("; ", baseline.Blockers));
+            }
+            var root = XElement.Parse(xml);
+            string profilePath = Path.Combine(dataPath, NativeSr5CreationProfiles.SettingsFile);
+            var profiles = XDocument.Load(profilePath);
+            var profile = profiles.Root!.Element("settings")!.Elements("setting").Single(s =>
+                s.Element("id")!.Value == NativeSr5CreationProfiles.Priority);
+            var directories = root.Element("customdatadirectorynames")!;
+            var sourceDirectories = profile.Element("customdatadirectorynames")!;
+            var marker = root.Element(CharacterCreationLifestyleMechanicsRules.CapabilityElement)!;
+            string packagePath = Path.Combine(Path.GetDirectoryName(dataPath)!, "customdata", NativeSr5CreationProfiles.PackageDirectory);
+            switch (mutation)
+            {
+                case "changed-profile": root.SetElementValue("settings", NativeSr5CreationProfiles.Karma); break;
+                case "duplicate-profile": root.Add(new XElement(root.Element("settings")!)); break;
+                case "wrong-build-method": root.SetElementValue("buildmethod", "Karma"); break;
+                case "missing-marker": marker.Remove(); break;
+                case "changed-marker": marker.Value = "unknown"; break;
+                case "duplicate-marker": root.Add(new XElement(marker)); break;
+                case "missing-directory": directories.RemoveNodes(); break;
+                case "extra-directory": directories.Add(new XElement("directoryname", "Unproven augmentation pack")); break;
+                case "duplicate-directory": directories.Add(new XElement(directories.Elements().Single())); break;
+                case "duplicate-directory-container": root.Add(new XElement(directories)); break;
+                case "changed-source-profile": profile.SetElementValue("buildmethod", "Karma"); profiles.Save(profilePath); break;
+                case "duplicate-source-profile": profile.AddAfterSelf(new XElement(profile)); profiles.Save(profilePath); break;
+                case "extra-source-directory":
+                    sourceDirectories.Add(new XElement("customdatadirectoryname", new XElement("directoryname", "Unproven augmentation pack"),
+                        new XElement("enabled", "True"), new XElement("order", "1")));
+                    profiles.Save(profilePath);
+                    break;
+                case "duplicate-source-directory":
+                    sourceDirectories.Add(new XElement(sourceDirectories.Elements().Single())); profiles.Save(profilePath); break;
+                case "changed-package": File.AppendAllText(Path.Combine(packagePath, "amend_lifestyles.xml"), "\n"); break;
+                case "extra-package-file": File.WriteAllText(Path.Combine(packagePath, "amend_bioware.xml"), "<chummer />"); break;
+                default: Assert.Fail($"Unknown mutation: {mutation}"); break;
+            }
+            AssertNativePriorityReviewBlocked(CreateAuthority(dataPath: dataPath), root.ToString(SaveOptions.DisableFormatting));
+        });
+    }
+
+    [DataTestMethod]
+    [DataRow("malformed-flag")]
+    [DataRow("duplicate-flag")]
+    [DataRow("nested-flag")]
+    [DataRow("missing-qualities")]
+    [DataRow("missing-improvements")]
+    [DataRow("duplicate-qualities")]
+    [DataRow("duplicate-improvements")]
+    [DataRow("orphan-quality")]
+    [DataRow("orphan-improvement")]
+    [DataRow("false-with-orphan-quality")]
+    [DataRow("false-with-orphan-improvement")]
+    [DataRow("conflicting-cache")]
+    [DataRow("wrong-owner")]
+    [DataRow("suppressed-effect")]
+    [DataRow("duplicate-effect")]
+    public void Native_priority_career_rejects_malformed_or_unproven_excon_state(string mutation)
+    {
+        WithNativePrioritySource(dataPath =>
+        {
+            string baselineXml = NativePriorityCareerXml();
+            var authority = CreateAuthority(dataPath: dataPath);
+            foreach (var kind in new[] { CharacterAugmentationKind.Bioware, CharacterAugmentationKind.Cyberware })
+            {
+                var baseline = authority.PrepareAugmentation(baselineXml, 1, kind);
+                Assert.IsTrue(baseline.Exact, string.Join("; ", baseline.Blockers));
+            }
+            var root = XElement.Parse(baselineXml);
+            var quality = XElement.Parse("""
+                <quality><guid>33333333-3333-4333-8333-333333333333</guid>
+                <sourceid>4fe8fa5e-e31b-4126-a880-3e719a0a5820</sourceid><name>Ex-Con</name></quality>
+                """);
+            var improvement = XElement.Parse("""
+                <improvement><improvementttype>ExCon</improvementttype><improvementsource>Quality</improvementsource>
+                <sourcename>33333333-3333-4333-8333-333333333333</sourcename><enabled>True</enabled></improvement>
+                """);
+            switch (mutation)
+            {
+                case "malformed-flag": root.Add(new XElement("excon", "unknown")); break;
+                case "duplicate-flag": root.Add(new XElement("excon", "False"), new XElement("excon", "False")); break;
+                case "nested-flag": root.Add(new XElement("excon", new XElement("value", "False"))); break;
+                case "missing-qualities": root.Element("qualities")!.Remove(); break;
+                case "missing-improvements": root.Element("improvements")!.Remove(); break;
+                case "duplicate-qualities": root.Add(new XElement("qualities")); break;
+                case "duplicate-improvements": root.Add(new XElement("improvements")); break;
+                case "orphan-quality": root.Element("qualities")!.Add(quality); break;
+                case "orphan-improvement": root.Element("improvements")!.Add(improvement); break;
+                case "false-with-orphan-quality": root.Add(new XElement("excon", "False")); root.Element("qualities")!.Add(quality); break;
+                case "false-with-orphan-improvement": root.Add(new XElement("excon", "False")); root.Element("improvements")!.Add(improvement); break;
+                case "conflicting-cache":
+                case "wrong-owner":
+                case "suppressed-effect":
+                case "duplicate-effect":
+                    root.Element("qualities")!.Add(quality);
+                    root.Element("improvements")!.Add(improvement);
+                    if (mutation == "conflicting-cache") root.Add(new XElement("excon", "False"));
+                    if (mutation == "wrong-owner") improvement.SetElementValue("sourcename", "11111111-1111-4111-8111-111111111111");
+                    if (mutation == "suppressed-effect") improvement.SetElementValue("enabled", "False");
+                    if (mutation == "duplicate-effect") root.Element("improvements")!.Add(new XElement(improvement));
+                    break;
+                default: Assert.Fail($"Unknown mutation: {mutation}"); break;
+            }
+            string xml = root.ToString(SaveOptions.DisableFormatting);
+            var resolver = new FileSystemCharacterSourceDataResolver(new OverlayCatalog(dataPath, enabled: false));
+            var context = resolver.TryCreateContext(xml);
+            Assert.IsNotNull(context, "Ex-Con controls must retain a valid native source selection.");
+            if (mutation.EndsWith("orphan-quality", StringComparison.Ordinal))
+            {
+                Assert.IsTrue(context.TryResolveCareerQualitySource(Guid.Parse("4fe8fa5e-e31b-4126-a880-3e719a0a5820"), out var source));
+                Assert.IsNotNull(source);
+                Assert.AreEqual("Ex-Con", source.Name);
+            }
+            AssertNativePriorityReviewBlocked(authority, xml, "Ex-Con");
+        });
+    }
+
+    [TestMethod]
+    public void Native_priority_career_rejects_enabled_content_overlay()
+    {
+        WithNativePrioritySource(dataPath => AssertNativePriorityReviewBlocked(
+            CreateAuthority(withEnabledOverlay: true, dataPath: dataPath), NativePriorityCareerXml(),
+            CharacterCyberwarePurchaseBlockers.OverlaysUnsupported));
+    }
+
     [TestMethod]
     public void Pinned_catalog_lists_only_deterministically_admitted_rows()
     {
@@ -1180,9 +1397,74 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
         finally { Directory.Delete(directory, recursive: true); }
     }
 
-    private static FileSystemCharacterCyberwarePurchaseAuthority CreateAuthority(bool withEnabledOverlay = false)
+    private static string NativePriorityCareerXml()
     {
-        var overlays = new OverlayCatalog(DataPath(), withEnabledOverlay);
+        // Purchase-relevant saved shape of a finalized native Priority runner. In
+        // particular, native creation does not persist the legacy excon cache.
+        var root = XElement.Parse(AdapsinCharacterXml());
+        root.SetElementValue("settings", NativeSr5CreationProfiles.Priority);
+        root.SetElementValue("buildmethod", "Priority");
+        root.SetElementValue("gameedition", "SR5");
+        root.SetElementValue("metatype", "Human");
+        root.SetElementValue("nuyen", "5020");
+        root.Element("excon")!.Remove();
+        root.Element("customdatadirectorynames")!.Add(new XElement("directoryname", NativeSr5CreationProfiles.PackageDirectory));
+        root.Add(new XElement(CharacterCreationLifestyleMechanicsRules.CapabilityElement, CharacterCreationLifestyleMechanicsRules.Capability),
+            new XElement("qualities"));
+        return root.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static void WithNativePrioritySource(Action<string> test)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"chummer-native-priority-purchase-{Guid.NewGuid():N}");
+        string dataPath = Path.Combine(directory, "data");
+        string packagePath = Path.Combine(directory, "customdata", NativeSr5CreationProfiles.PackageDirectory);
+        Directory.CreateDirectory(dataPath);
+        try
+        {
+            // Copy the real profile and both pinned package assets byte-for-byte;
+            // the production resolver still checks inventory, manifest and hashes.
+            string sourceDataPath = DataPath();
+            foreach (string file in new[] { "settings.xml", NativeSr5CreationProfiles.SettingsFile, "cyberware.xml", "bioware.xml", "qualities.xml" })
+                File.Copy(Path.Combine(sourceDataPath, file), Path.Combine(dataPath, file));
+            Directory.CreateDirectory(packagePath);
+            foreach (string file in new[] { "manifest.xml", "amend_lifestyles.xml" })
+                File.Copy(Path.Combine(Path.GetDirectoryName(sourceDataPath)!, "customdata", NativeSr5CreationProfiles.PackageDirectory, file),
+                    Path.Combine(packagePath, file));
+            test(dataPath);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void AssertNativePriorityReviewBlocked(
+        FileSystemCharacterCyberwarePurchaseAuthority authority, string xml, string? expectedBlocker = null)
+    {
+        foreach (var kind in new[] { CharacterAugmentationKind.Bioware, CharacterAugmentationKind.Cyberware })
+        {
+            var preparation = authority.PrepareAugmentation(xml, 1, kind);
+            Assert.IsFalse(preparation.Exact, $"{kind} must reject the unproven saved/source state.");
+            Assert.IsTrue(preparation.Blockers.Count > 0);
+            if (expectedBlocker is not null)
+            {
+                string message = kind == CharacterAugmentationKind.Bioware
+                    ? expectedBlocker.Replace("Cyberware", "Bioware", StringComparison.Ordinal) : expectedBlocker;
+                Assert.IsTrue(preparation.Blockers.Any(blocker => blocker.Contains(message, StringComparison.Ordinal)),
+                    string.Join("; ", preparation.Blockers));
+            }
+            var selection = new CharacterAugmentationPurchaseSelection(kind,
+                Guid.Parse(kind == CharacterAugmentationKind.Bioware ? "f038260b-f2de-4a9a-9507-5602d0e64a22" : SimrigId),
+                Guid.Parse(kind == CharacterAugmentationKind.Bioware ? "f0a67dc0-6b0a-43fa-b389-a110ba1dd59d" : StandardGradeId),
+                0, 1, 0, false, 0m, false);
+            var quote = authority.QuoteAugmentation(preparation, selection);
+            Assert.IsFalse(quote.Allowed, $"{kind} must not produce an actionable review.");
+            Assert.AreEqual(preparation.Blockers[0], quote.BlockReason);
+            Assert.AreEqual(xml, preparation.CharacterXml);
+        }
+    }
+
+    private static FileSystemCharacterCyberwarePurchaseAuthority CreateAuthority(bool withEnabledOverlay = false, string? dataPath = null)
+    {
+        var overlays = new OverlayCatalog(dataPath ?? DataPath(), withEnabledOverlay);
         return new FileSystemCharacterCyberwarePurchaseAuthority(
             overlays,
             new FileSystemCharacterSourceDataResolver(overlays));

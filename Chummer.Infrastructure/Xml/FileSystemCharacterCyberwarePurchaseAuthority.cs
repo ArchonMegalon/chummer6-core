@@ -79,7 +79,8 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
                 blockers.Add("The saved character has no unique settings profile identity.");
             if (!TryReadDecimal(root, "nuyen", out nuyen) || nuyen < 0m)
                 blockers.Add("The saved character has no unique non-negative Nuyen balance.");
-            if (!TryReadBoolean(root, "excon", out exCon))
+            if ((legacyV1 || !NativeSr5CreationProfiles.IsNativeProfile(profileId))
+                && !TryReadBoolean(root, "excon", out exCon))
                 blockers.Add("The saved character has no unique Ex-Con availability state.");
             if (root.Elements("improvements").Take(2).Count() > 1
                 || !creation && !installedCommerce && !(augmentation && adapsin)
@@ -167,11 +168,15 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
             // Newly supported profiles use the same source-bound selection as Bioware.
             bool sourceBoundSettings = !legacyV1
                 && CharacterCreationBootstrapProfiles.SettingsSourceFile(profileId) != "settings.xml";
-            if ((sourceBoundSettings && HasSelectedAugmentationCustomData(root!))
-                || !TryResolveSettings(catalog.BaseDataPath, profileId, context, sourceBoundSettings,
-                    out settings, out settingsAuthority))
+            if (!TryResolveSettings(catalog.BaseDataPath, profileId, context, sourceBoundSettings,
+                    root!, out settings, out settingsAuthority))
             {
                 blockers.Add("The exact Cyberware purchase settings could not be projected.");
+            }
+            else if (!legacyV1 && NativeSr5CreationProfiles.IsNativeProfile(profileId)
+                && !TryReadNativeExCon(root!, context, ref settingsAuthority, out exCon))
+            {
+                blockers.Add("The saved character has no unique Ex-Con availability state.");
             }
             else
             {
@@ -763,6 +768,7 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
         string profileId,
         ICharacterSourceDataContext context,
         bool sourceBoundSettings,
+        XElement character,
         out CharacterCyberwarePurchaseSettings settings,
         out string settingsAuthority)
     {
@@ -779,7 +785,7 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
                 XElement profile = XElement.Parse(profileXml, LoadOptions.None);
                 if (!TryReadScalar(profile, "id", out string selectedId)
                     || !string.Equals(selectedId, profileId, StringComparison.Ordinal)
-                    || HasSelectedAugmentationCustomData(profile))
+                    || !HasSupportedAugmentationDirectories(character, profile, context, profileId))
                     return false;
                 matches = [profile];
             }

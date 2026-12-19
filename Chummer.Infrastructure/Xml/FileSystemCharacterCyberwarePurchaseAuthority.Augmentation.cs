@@ -73,7 +73,7 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority : ICha
                 blockers.Add("The character has no unique settings profile identity.");
             if (!TryReadDecimal(root, "nuyen", out nuyen) || nuyen < 0m)
                 blockers.Add("The character has no unique non-negative Nuyen balance.");
-            if (!TryReadBoolean(root, "excon", out exCon))
+            if (!NativeSr5CreationProfiles.IsNativeProfile(profileId) && !TryReadBoolean(root, "excon", out exCon))
                 blockers.Add("The character has no unique Ex-Con state.");
             foreach (string container in new[] { "cyberwares", "improvements", "expenses", "limitmodifiers", "augmentationpurchases", "attributes", "qualities" })
                 if (root.Elements(container).Take(2).Count() > 1)
@@ -81,8 +81,6 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority : ICha
             if (!TryReadEssenceHole(root, EssenceHoleSourceId, out hole)
                 || !TryReadEssenceHole(root, EssenceAntiHoleSourceId, out antiHole))
                 blockers.Add("Essence Hole saved identity or rating is ambiguous.");
-            if (HasSelectedAugmentationCustomData(root))
-                blockers.Add("Selected custom data directories require an effective Bioware catalog authority.");
         }
 
         try
@@ -99,8 +97,11 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority : ICha
                 var profile = XElement.Parse(profileXml);
                 if (!TryReadAugmentationSettings(profile, out settings))
                     blockers.Add("The exact Bioware purchase settings are incomplete or unsupported.");
-                if (HasSelectedAugmentationCustomData(profile))
-                    blockers.Add("Custom profile data directories are not a pinned Bioware source authority.");
+                if (root is null || !HasSupportedAugmentationDirectories(root, profile, context, profileId))
+                    blockers.Add("The saved character and its rules could not be verified for Bioware purchases.");
+                else if (NativeSr5CreationProfiles.IsNativeProfile(profileId)
+                    && !TryReadNativeExCon(root, context, ref profileAuthority, out exCon))
+                    blockers.Add("The character has no unique Ex-Con state.");
                 byte[] bytes = _readAllBytes(Path.Combine(catalog.BaseDataPath, "bioware.xml"));
                 sourceDigest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
                 if (!FixedEquals(sourceDigest, BiowareXmlSha256))
@@ -455,6 +456,112 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority : ICha
             profile.Element("bannedwaregrades")?.Elements("grade").Select(g => g.Value).OrderBy(v => v, StringComparer.Ordinal).ToArray() ?? []);
         return true;
     }
+
+    private static bool HasSupportedAugmentationDirectories(XElement character, XElement profile,
+        ICharacterSourceDataContext context, string profileId)
+    {
+        if (!NativeSr5CreationProfiles.IsNativeProfile(profileId))
+            return !HasSelectedAugmentationCustomData(character) && !HasSelectedAugmentationCustomData(profile);
+
+        // Only the resolver can prove the package's two-file inventory and exact bytes.
+        // Match both serialized forms too, including the native preset's selection order.
+        return FileSystemCharacterSourceDataResolver.HasOnlyNativeLifestylePackage(context, profileId)
+            && ExactLeaf(character, "settings", profileId) && ExactLeaf(profile, "id", profileId)
+            && ExactLeaf(profile, "buildmethod", profileId switch
+            {
+                NativeSr5CreationProfiles.Priority => "Priority",
+                NativeSr5CreationProfiles.SumToTen => "SumtoTen",
+                NativeSr5CreationProfiles.Karma or NativeSr5CreationProfiles.KarmaQualityPrompts => "Karma",
+                NativeSr5CreationProfiles.LifeModules => "LifeModule",
+                _ => throw new InvalidDataException("Unknown native creation profile.")
+            })
+            && DirectoriesMatch(character, new XElement("directoryname", NativeSr5CreationProfiles.PackageDirectory))
+            && DirectoriesMatch(profile, new XElement("customdatadirectoryname",
+                new XElement("directoryname", NativeSr5CreationProfiles.PackageSelectionKey),
+                new XElement("enabled", "True"), new XElement("order", "0")));
+
+        static bool DirectoriesMatch(XElement parent, XElement selection)
+            => parent.Elements().Where(e => e.Name.LocalName == "customdatadirectorynames").ToArray() is [var directories]
+                && XNode.DeepEquals(directories, new XElement("customdatadirectorynames", selection));
+
+        static bool ExactLeaf(XElement parent, string name, string value)
+            => parent.Elements().Count(e => e.Name.LocalName == name) == 1
+                && TryReadScalar(parent, name, out string actual) && actual == value;
+    }
+
+    private static bool TryReadNativeExCon(XElement character, ICharacterSourceDataContext context,
+        ref string authority, out bool exCon)
+    {
+        exCon = false;
+
+        // Native finalization writes quality owners and effects. A cached Ex-Con
+        // scalar may only exist when creation included an implant purchase.
+        if (!TryReadBoolean(character, "created", out bool created)) return false;
+        if (!created) return TryReadBoolean(character, "excon", out exCon);
+        if (!TryRows("qualities", "quality", out var qualities)
+            || !TryRows("improvements", "improvement", out var improvements)) return false;
+
+        Guid? owner = null;
+        var seen = new HashSet<Guid>();
+        var sources = new List<CharacterCareerQualitySource>();
+        foreach (var quality in qualities)
+        {
+            if (!ReadGuid(quality, "guid", out var instance) || !seen.Add(instance)
+                || !ReadGuid(quality, "sourceid", out var id)
+                || !context.TryResolveCareerQualitySource(id, out var source) || source is null
+                || source.SourceId != id || !TryReadScalar(quality, "name", out string name)
+                || source.Name != name) return false;
+            sources.Add(source);
+            var definition = XElement.Parse(source.RawSourceXml);
+            bool grantsExCon = definition.Descendants("excon").Any();
+            if (grantsExCon != (id == ExConQualityId) || grantsExCon != (name == "Ex-Con")) return false;
+            if (!grantsExCon) continue;
+            if (owner.HasValue) return false;
+            owner = instance;
+        }
+
+        bool active = false;
+        foreach (var effect in improvements)
+        {
+            if (!TryReadScalar(effect, "improvementttype", out string type) || string.IsNullOrWhiteSpace(type)
+                || !TryReadScalar(effect, "enabled", out string enabled) || enabled is not ("1" or "True" or "0" or "False"))
+                return false;
+            if (type != "ExCon") continue;
+            if (active || enabled is not ("1" or "True") || !owner.HasValue
+                || !TryReadScalar(effect, "improvementsource", out string source) || source != "Quality"
+                || !ReadGuid(effect, "sourcename", out var instance) || instance != owner.Value)
+                return false;
+            active = true;
+        }
+
+        if (active != owner.HasValue) return false;
+        if (character.Elements().Any(e => e.Name.LocalName == "excon")
+            && (character.Elements().Count(e => e.Name.LocalName == "excon") != 1
+                || !TryReadBoolean(character, "excon", out var saved) || saved != active)) return false;
+        exCon = active;
+        if (sources.Count != 0)
+            authority += "\0" + AugmentationDigest(new { Schema = "native-implant-qualities/v1", Sources = sources });
+        return true;
+
+        bool TryRows(string container, string row, out XElement[] rows)
+        {
+            rows = [];
+            if (character.Elements().Where(e => e.Name.LocalName == container).ToArray() is not [var group]
+                || group.Name != container || group.HasAttributes
+                || group.Nodes().Any(x => x is not XElement child || child.Name != row || child.HasAttributes))
+                return false;
+            rows = group.Elements().ToArray();
+            return true;
+        }
+
+        static bool ReadGuid(XElement element, string key, out Guid value)
+        {
+            value = default;
+            return TryReadScalar(element, key, out var text) && Guid.TryParse(text, out value) && value != Guid.Empty;
+        }
+    }
+
+    private static readonly Guid ExConQualityId = new("4fe8fa5e-e31b-4126-a880-3e719a0a5820");
 
     private static bool HasSelectedAugmentationCustomData(XElement root)
     {

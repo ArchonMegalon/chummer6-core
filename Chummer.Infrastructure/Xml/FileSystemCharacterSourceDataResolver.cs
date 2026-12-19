@@ -9343,7 +9343,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             if (_sourceInputs.HasSourceDrift)
                 return false;
             if (!string.Equals(improvementSource, "Cyberware", StringComparison.Ordinal)
-                || _customDirectories.Count != 0
+                || (_customDirectories.Count != 0 && !HasOnlyNativeLifestylePackage(_settingsProfileId))
                 || !TryLoadEffectiveDocument(_catalog, "cyberware.xml", out XDocument? document)
                 || document?.Root is null
                 || !TryResolveTarget(

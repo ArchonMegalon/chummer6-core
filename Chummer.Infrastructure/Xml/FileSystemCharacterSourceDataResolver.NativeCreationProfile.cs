@@ -56,6 +56,11 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         return true;
     }
 
+    // Implant catalogs use base files. The native package validated above has
+    // only a lifestyle amendment. No other selected directory is interchangeable.
+    internal static bool HasOnlyNativeLifestylePackage(ICharacterSourceDataContext context, string settingsKey)
+        => context is SourceDataContext source && source.HasOnlyNativeLifestylePackage(settingsKey);
+
     // Common live/capture/retained context boundary. Read both declarations from
     // the SAME source snapshot, after selected-settings amendments were resolved.
     // An explicitly cloned resolver is configuration, never capability authority.
@@ -95,6 +100,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
     private sealed partial class SourceDataContext : ICurrentKarmaQualityPromptSource2742
     {
+        internal bool HasOnlyNativeLifestylePackage(string settingsKey)
+            => !_sourceInputs.HasSourceDrift && !_catalog.Overlays.Any(pack => pack.Enabled)
+                && NativeSr5CreationProfiles.IsNativeProfile(settingsKey)
+                && _settingsProfileId == settingsKey && _customDirectories.Count == 1
+                && _customDirectories[0].Name == NativeSr5CreationProfiles.PackageDirectory;
+
         public bool HasKarmaQualityPrompts2742
             => _sourceInputs.KarmaQualityPromptSchema == CharacterCreationKarmaQualityPrompts.SourceSchema
                 && _buildMethod == CharacterCreationBuildMethods.Karma
