@@ -147,6 +147,9 @@ public static class CharacterCareerGearPurchaseTransaction
         { error = "gear_receipt_capacity_exhausted"; return false; }
         try
         {
+            // Computing the auxiliary digest serializes the whole saved history.
+            // Bind every choice to the same snapshot and check it again after both source reads.
+            string auxiliaryDigest = saved.Document.AuxiliaryStateDigest;
             var context = resolver.TryCreateContext(saved.Document.Content);
             if (!TryReadCatalogInputs(context, saved.Document.Content, out var sources, out string settings, out string authority, out error)) return false;
             if (sources.Count == 0) { error = "gear_catalog_empty"; return false; }
@@ -162,7 +165,7 @@ public static class CharacterCareerGearPurchaseTransaction
             {
                 string ruleDigest = rulesWriter.Digest(source);
                 var binding = new CharacterCareerGearPurchaseBinding(owner.NormalizedValue, saved.Id, saved.ContentRevision,
-                    payloadDigest, saved.Document.AuxiliaryStateDigest, ruleDigest, runtimeDigest);
+                    payloadDigest, auxiliaryDigest, ruleDigest, runtimeDigest);
                 var row = CharacterCreationLegacySourceProjector.DescribeCareerGearCatalogRow(source, pricing, binding);
                 ratingChoices += row.Ratings?.Values.Count ?? 0;
                 if (ratingChoices > 16_384) { error = "gear_catalog_rating_budget_exceeded"; return false; }
@@ -181,8 +184,10 @@ public static class CharacterCareerGearPurchaseTransaction
                 { error = "gear_source_changed"; return false; }
             }
             string digest = Hash("chummer.core.sr5-career-gear-catalog/v1\0" + JsonSerializer.Serialize(rules));
+            if (saved.Document.AuxiliaryStateDigest != auxiliaryDigest)
+            { error = "gear_source_changed"; return false; }
             catalog = new(new(owner.NormalizedValue, saved.Id, saved.ContentRevision, payloadDigest,
-                saved.Document.AuxiliaryStateDigest, digest, runtimeDigest), Array.AsReadOnly(rows.ToArray()));
+                auxiliaryDigest, digest, runtimeDigest), Array.AsReadOnly(rows.ToArray()));
             error = string.Empty;
             return true;
         }

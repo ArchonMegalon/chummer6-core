@@ -1,7 +1,10 @@
 using System.Reflection;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
@@ -14,6 +17,81 @@ public sealed class CharacterCareerGearCatalogValidationTests
     private const string Settings = "<settings><multiplyrestrictedcost>True</multiplyrestrictedcost>"
         + "<restrictedcostmultiplier>2</restrictedcostmultiplier><multiplyforbiddencost>False</multiplyforbiddencost>"
         + "<nuyenformat>#,0.00</nuyenformat></settings>";
+
+    [TestMethod]
+    public void Catalog_binds_every_selection_to_one_workspace_and_rejects_auxiliary_drift()
+    {
+        var extra = new Dictionary<string, System.Text.Json.JsonElement>();
+        var document = new WorkspaceDocument(new WorkspaceDocumentState("sr5", 1, "workspace",
+            "<character><created>True</created><nuyen>1000</nuyen><gears/><expenses/></character>")
+        {
+            AuxiliaryState = new() { ExtensionData = extra }
+        });
+        var saved = new WorkspaceStoredDocument(new("catalog-validation"), document, 1, 1, DateTimeOffset.UnixEpoch);
+        string digest = CharacterCareerGearPurchaseTransaction.Hash("catalog-fixture");
+        Guid secondId = Guid.Parse("96bfda25-960d-493d-970e-33a90ecb3653");
+        CharacterCareerGearPurchaseSource[] sources =
+        [
+            new(SourceId, "Catalog probe", "SR5", Source("100", "0"), digest, digest, digest),
+            new(secondId, "Catalog probe 2", "SR5", Source("200", "0")
+                .Replace(SourceId.ToString(), secondId.ToString()).Replace("Catalog probe", "Catalog probe 2"),
+                digest, digest, digest)
+        ];
+        var read = typeof(CharacterCareerGearPurchaseTransaction)
+            .GetMethod("TryReadCatalog", BindingFlags.Static | BindingFlags.NonPublic)!;
+        string original = document.AuxiliaryStateDigest;
+        var resolver = new GearCatalogResolver(sources);
+        object?[] args = [OwnerScope.LocalSingleUser, saved, resolver, digest, null, null];
+        Assert.IsTrue((bool)read.Invoke(null, args)!, args[5] as string);
+        Assert.AreEqual(2, resolver.Reads);
+        var catalog = (CharacterCareerGearPurchaseCatalog)args[4]!;
+        Assert.AreEqual(original, catalog.Snapshot.AuxiliaryStateDigest);
+        Assert.AreEqual(2, catalog.Rows.Count);
+        foreach (var row in catalog.Rows)
+        {
+            Assert.IsTrue(row.Supported);
+            Assert.IsNotNull(row.Selection);
+            Assert.AreEqual(row.SourceId, row.Selection!.SourceId);
+            Assert.AreEqual(original, row.Selection.Binding.AuxiliaryStateDigest);
+        }
+
+        // The resolver returns identical sources. Only the auxiliary state changes under the catalog.
+        var changing = new GearCatalogResolver(sources, () => extra["other"] = System.Text.Json.JsonSerializer.SerializeToElement(1));
+        args[2] = changing;
+        Assert.IsFalse((bool)read.Invoke(null, args)!);
+        Assert.AreEqual(2, changing.Reads);
+        Assert.AreNotEqual(original, document.AuxiliaryStateDigest);
+        Assert.IsNull(args[4]);
+        Assert.AreEqual("gear_source_changed", args[5]);
+    }
+
+    private sealed class GearCatalogResolver(IReadOnlyList<CharacterCareerGearPurchaseSource> sources,
+        Action? onSecondRead = null) : ICharacterSourceDataResolver, ICharacterSourceDataContext
+    {
+        public int Reads { get; private set; }
+
+        public ICharacterSourceDataContext TryCreateContext(string characterXml) => this;
+
+        public bool TryResolveCareerSettingsProfile(out string settingsXml, out string authorityState)
+        {
+            settingsXml = Settings;
+            authorityState = "catalog-test";
+            return true;
+        }
+
+        public bool TryResolveCareerGearPurchaseCatalog(out IReadOnlyList<CharacterCareerGearPurchaseSource> result)
+        {
+            if (++Reads == 2) onSecondRead?.Invoke();
+            result = sources;
+            return true;
+        }
+
+        public bool TryResolveCyberwareGradeDeviceRating(string gradeName, string improvementSource, out int deviceRating)
+            => throw new NotSupportedException();
+
+        public bool TryResolveVehicleModBonuses(string sourceId, string name, out CharacterVehicleModSourceBonuses bonuses)
+            => throw new NotSupportedException();
+    }
 
     [TestMethod]
     public void Catalog_rule_bytes_match_the_single_purchase_for_every_row_and_settings_snapshot()
