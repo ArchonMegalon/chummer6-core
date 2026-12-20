@@ -139,9 +139,10 @@ public static class CharacterCareerGearPurchaseTransaction
 
     internal static bool TryReadCatalog(OwnerScope owner, WorkspaceStoredDocument saved,
         ICharacterSourceDataResolver resolver, string runtimeDigest,
-        out CharacterCareerGearPurchaseCatalog? catalog, out string error)
+        out CharacterCareerGearPurchaseCatalog? catalog, out string error, CancellationToken cancellationToken)
     {
         catalog = null;
+        cancellationToken.ThrowIfCancellationRequested();
         if (!TryReadWorkspace(owner, saved, runtimeDigest, out _, out _, out _, out error)) return false;
         if (saved.Document.AuxiliaryState.CharacterCareerGearPurchaseReceipts is { Count: >= MaximumReceipts })
         { error = "gear_receipt_capacity_exhausted"; return false; }
@@ -150,8 +151,9 @@ public static class CharacterCareerGearPurchaseTransaction
             // Computing the auxiliary digest serializes the whole saved history.
             // Bind every choice to the same snapshot and check it again after both source reads.
             string auxiliaryDigest = saved.Document.AuxiliaryStateDigest;
+            cancellationToken.ThrowIfCancellationRequested();
             var context = resolver.TryCreateContext(saved.Document.Content);
-            if (!TryReadCatalogInputs(context, saved.Document.Content, out var sources, out string settings, out string authority, out error)) return false;
+            if (!TryReadCatalogInputs(context, saved.Document.Content, out var sources, out string settings, out string authority, out error, cancellationToken)) return false;
             if (sources.Count == 0) { error = "gear_catalog_empty"; return false; }
             // All ratings in this catalog share one settings snapshot. Retain the original
             // settings for the rule digests and the independent source check below.
@@ -163,6 +165,7 @@ public static class CharacterCareerGearPurchaseTransaction
             int ratingChoices = 0;
             foreach (var source in sources)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string ruleDigest = rulesWriter.Digest(source);
                 var binding = new CharacterCareerGearPurchaseBinding(owner.NormalizedValue, saved.Id, saved.ContentRevision,
                     payloadDigest, auxiliaryDigest, ruleDigest, runtimeDigest);
@@ -172,20 +175,23 @@ public static class CharacterCareerGearPurchaseTransaction
                 rows.Add(row);
                 rules.Add(ruleDigest);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             // Re-read the same context: source capture must detect drift during enumeration/projection.
-            if (!TryReadCatalogInputs(context, saved.Document.Content, out var after, out string settingsAfter, out string authorityAfter, out _)
+            if (!TryReadCatalogInputs(context, saved.Document.Content, out var after, out string settingsAfter, out string authorityAfter, out _, cancellationToken)
                 || settings != settingsAfter || authority != authorityAfter || after.Count != sources.Count)
             { error = "gear_source_changed"; return false; }
             // Compare both reads with the values actually presented. A resolver may
             // reuse a mutable child list when resolving the second set of sources.
             for (int i = 0; i < sources.Count; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (rules[i] != rulesWriter.Digest(sources[i]) || rules[i] != rulesWriter.Digest(after[i]))
                 { error = "gear_source_changed"; return false; }
             }
             string digest = Hash("chummer.core.sr5-career-gear-catalog/v1\0" + JsonSerializer.Serialize(rules));
             if (saved.Document.AuxiliaryStateDigest != auxiliaryDigest)
             { error = "gear_source_changed"; return false; }
+            cancellationToken.ThrowIfCancellationRequested();
             catalog = new(new(owner.NormalizedValue, saved.Id, saved.ContentRevision, payloadDigest,
                 auxiliaryDigest, digest, runtimeDigest), Array.AsReadOnly(rows.ToArray()));
             error = string.Empty;
@@ -193,20 +199,30 @@ public static class CharacterCareerGearPurchaseTransaction
         }
         catch (Exception ex) when (ex is XmlException or InvalidDataException or FormatException or OverflowException
             or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-        { error = "gear_catalog_input_unresolved"; return false; }
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            error = "gear_catalog_input_unresolved";
+            return false;
+        }
     }
 
     private static bool TryReadCatalogInputs(ICharacterSourceDataContext? context, string characterXml,
-        out IReadOnlyList<CharacterCareerGearPurchaseSource> sources, out string settings, out string authority, out string error)
+        out IReadOnlyList<CharacterCareerGearPurchaseSource> sources, out string settings, out string authority, out string error,
+        CancellationToken cancellationToken)
     {
         sources = [];
         settings = authority = string.Empty;
         error = "gear_source_unavailable";
-        if (context is null || !context.TryResolveCareerSettingsProfile(out settings, out authority)
-            || settings is not { Length: > 0 and <= 1_048_576 } || string.IsNullOrWhiteSpace(settings)
+        cancellationToken.ThrowIfCancellationRequested();
+        if (context is null) return false;
+        bool hasProfile = context.TryResolveCareerSettingsProfile(out settings, out authority);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!hasProfile || settings is not { Length: > 0 and <= 1_048_576 } || string.IsNullOrWhiteSpace(settings)
             || authority is not { Length: > 0 and <= 2_097_152 } || string.IsNullOrWhiteSpace(authority)) return false;
         error = "gear_catalog_source_unavailable";
-        if (!context.TryResolveCareerGearPurchaseCatalog(out var resolved) || resolved is null) return false;
+        bool hasCatalog = context.TryResolveCareerGearPurchaseCatalog(out var resolved);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!hasCatalog || resolved is null) return false;
         if (resolved.Count > 4096) { error = "gear_catalog_row_limit"; return false; }
         if (resolved.Any(source => !IsValidSource(source)) || resolved.Select(source => source.SourceId).Distinct().Count() != resolved.Count)
             return false;
@@ -216,8 +232,14 @@ public static class CharacterCareerGearPurchaseTransaction
             || source.ProfileDigest != resolved[0].ProfileDigest || source.CustomDataDigest != resolved[0].CustomDataDigest))
         { error = "gear_catalog_source_identity_mismatch"; return false; }
         sources = Array.AsReadOnly(resolved.OrderBy(source => source.SourceId)
-            .Select(source => CharacterCreationLegacySourceProjector.BindCareerAutosoftSource(CharacterCreationLegacySourceProjector.BindCareerIncludedSource(
-                CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context), context), context, characterXml)).ToArray());
+            .Select(source =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var ammunition = CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context);
+                var included = CharacterCreationLegacySourceProjector.BindCareerIncludedSource(ammunition, context);
+                return CharacterCreationLegacySourceProjector.BindCareerAutosoftSource(included, context, characterXml);
+            }).ToArray());
+        cancellationToken.ThrowIfCancellationRequested();
         error = string.Empty;
         return true;
     }

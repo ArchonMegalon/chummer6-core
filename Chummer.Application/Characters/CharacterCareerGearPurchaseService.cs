@@ -12,7 +12,12 @@ public sealed class CharacterCareerGearPurchaseService(
     private readonly ICharacterSourceDataResolver _sources = sourceResolver ?? throw new ArgumentNullException(nameof(sourceResolver));
 
     public CharacterCareerGearPurchaseCatalogResult QueryCatalog(OwnerScope owner, CharacterCareerGearPurchaseCatalogQuery query)
+        => QueryCatalog(owner, query, CancellationToken.None);
+
+    public CharacterCareerGearPurchaseCatalogResult QueryCatalog(OwnerScope owner, CharacterCareerGearPurchaseCatalogQuery query,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (!CharacterCareerGearPurchaseTransaction.IsValidOwner(owner) || query is null
             || !CharacterAfterRunSettlementServiceIntegrity.IsValidWorkspaceId(query.WorkspaceId)
             || query.ExpectedWorkspaceRevision is <= 0 or long.MaxValue)
@@ -20,6 +25,7 @@ public sealed class CharacterCareerGearPurchaseService(
         if (_store is not ICharacterCareerGearPurchaseAtomicCommitCapability atomic || !atomic.CareerGearPurchaseGuardsInstalled)
             return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, null, ["gear_atomic_commit_unavailable"]);
         var read = ReadStore(owner, query.WorkspaceId);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!read.Success || read.Value is not { } saved)
         {
             var failure = MapReadFailure(read);
@@ -30,16 +36,20 @@ public sealed class CharacterCareerGearPurchaseService(
         if (!CharacterCareerGearPurchaseTransaction.IsValidHistory(saved))
             return new(CharacterCareerGearPurchaseOutcome.Corrupt, null, saved.ContentRevision, ["gear_history_invalid"]);
         if (!CharacterCareerGearPurchaseTransaction.TryReadCatalog(owner, saved, _sources, atomic.CareerGearPurchaseRuntimeDigest,
-            out var catalog, out string error))
+            out var catalog, out string error, cancellationToken))
             return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, saved.ContentRevision, [error]);
+        cancellationToken.ThrowIfCancellationRequested();
         var after = ReadStore(owner, query.WorkspaceId);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!after.Success || after.Value is not { } current)
         {
             var failure = MapReadFailure(after);
             return new(failure.Outcome, null, failure.CurrentWorkspaceRevision, [failure.Error ?? "gear_workspace_unavailable"]);
         }
-        if (!CharacterCareerGearPurchaseTransaction.IsWorkspaceCurrent(current, catalog!.Snapshot)
-            || !atomic.CareerGearPurchaseGuardsInstalled || atomic.CareerGearPurchaseRuntimeDigest != catalog.Snapshot.RuntimeDigest)
+        bool unchanged = CharacterCareerGearPurchaseTransaction.IsWorkspaceCurrent(current, catalog!.Snapshot)
+            && atomic.CareerGearPurchaseGuardsInstalled && atomic.CareerGearPurchaseRuntimeDigest == catalog.Snapshot.RuntimeDigest;
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!unchanged)
             return new(CharacterCareerGearPurchaseOutcome.Conflict, null, current.ContentRevision, ["gear_catalog_snapshot_changed"]);
         return new(CharacterCareerGearPurchaseOutcome.Available, catalog, saved.ContentRevision, []);
     }
