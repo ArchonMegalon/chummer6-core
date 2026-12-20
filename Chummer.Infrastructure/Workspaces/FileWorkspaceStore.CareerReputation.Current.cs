@@ -52,10 +52,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
             ?? throw new IOException("reputation_current_resolution_unavailable");
     }
 
-    private string ReputationRuntime(GearCurrentEnvironment? current, WorkspaceStoredDocument saved, string path, OwnerContextStamp stamp)
+    private string ReputationRuntime(GearCurrentEnvironment? current, WorkspaceStoredDocument saved, string path,
+        OwnerContextStamp stamp, string? historicalModuleDigest = null)
         => CharacterCareerReputationTransaction.Hash(System.Text.Json.JsonSerializer.Serialize(new
         {
-            Runtime = CareerReputationRuntimeDigest, stamp.Owner, stamp.AuthorityInstanceId, stamp.TransitionRevision,
+            Runtime = historicalModuleDigest ?? CareerReputationRuntimeDigest, stamp.Owner, stamp.AuthorityInstanceId, stamp.TransitionRevision,
             Slot = ReadContinuationSlotUnderLease(path), Incarnation = saved.LocalHistory?.IncarnationId,
             Capture = current?.Capture.IntegrityDigest, Profile = current?.Execution.ExecutionProfile,
             ProfileFingerprint = current?.Execution.ExecutionProfileFingerprint
@@ -115,13 +116,14 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
 
     public bool CanRetireExpiredReview(IOwnerContextLeaseAccessor owners, IOwnerContextLease lease,
         CharacterCareerReputationCommand command, string originalAuthorityId, long originalTransitionRevision,
-        ICharacterSourceDataResolver sources)
+        ICharacterSourceDataResolver sources, string? originalModuleDigest = null)
     {
         static bool CanonicalAuthority(string value) => Guid.TryParseExact(value, "N", out var id)
             && id != Guid.Empty && id.ToString("N") == value;
 
         if (!CharacterCareerReputationTransaction.IsConfirmedCommand(command)
-            || !CanonicalAuthority(originalAuthorityId) || originalTransitionRevision < 0)
+            || !CanonicalAuthority(originalAuthorityId) || originalTransitionRevision < 0
+            || originalModuleDigest is not null && !CharacterCareerReputationTransaction.IsDigest(originalModuleDigest))
             return false;
         var stamp = lease.Stamp;
         if (!ReputationOwnerCurrent(owners, lease, stamp) || !CanonicalAuthority(stamp.AuthorityInstanceId)
@@ -143,7 +145,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
 
             // Historical hash inputs only: the sole lease belongs to the current trusted owner.
             var historical = new OwnerContextStamp(stamp.Owner, originalAuthorityId, originalTransitionRevision);
-            string originalRuntime = ReputationRuntime(current, saved, path, historical);
+            // An upgrade changes the module IDs. Restore only that historical
+            // input, then verify the complete bound digest and the original quote.
+            string originalRuntime = ReputationRuntime(current, saved, path, historical, originalModuleDigest);
             string activeRuntime = ReputationRuntime(current, saved, path, stamp);
             if (originalRuntime != command.Binding.RuntimeDigest || activeRuntime == originalRuntime) return false;
             var captured = new ReputationSourceCapture(ReputationSources(current, sources));

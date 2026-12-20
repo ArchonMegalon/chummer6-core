@@ -16,10 +16,13 @@ public sealed class WorkspaceCharacterCareerReputationService(
     private readonly IWorkspaceStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly ICharacterSourceDataResolver _sources = sourceResolver ?? throw new ArgumentNullException(nameof(sourceResolver));
 
+    public string? ReviewModuleDigest
+        => (_store as ICharacterCareerReputationAtomicCommitCapability)?.CareerReputationRuntimeDigest;
+
     public bool CanRetireExpiredReview(CharacterCareerReputationCommand command, string originalAuthorityId,
-        long originalTransitionRevision)
+        long originalTransitionRevision, string? originalModuleDigest = null)
         => owners is not null && Current((capability, lease) => capability.CanRetireExpiredReview(
-            owners, lease, command, originalAuthorityId, originalTransitionRevision, _sources), _ => false);
+            owners, lease, command, originalAuthorityId, originalTransitionRevision, _sources, originalModuleDigest), _ => false);
 
     public CharacterCareerReputationReadResult Read(CharacterWorkspaceId workspaceId)
     {

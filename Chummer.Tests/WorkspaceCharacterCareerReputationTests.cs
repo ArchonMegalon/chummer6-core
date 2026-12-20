@@ -36,6 +36,9 @@ public sealed class WorkspaceCharacterCareerReputationTests
         var owners = new RetirementOwners(ownerA);
         var service = new WorkspaceCharacterCareerReputationService(f.Store, f.Resolver, owners);
         var original = owners.Capture();
+        string? moduleDigest = service.ReviewModuleDigest;
+        Assert.AreEqual(f.Store.CareerReputationRuntimeDigest, moduleDigest);
+        Assert.IsTrue(CharacterCareerReputationTransaction.IsDigest(moduleDigest));
         var preview = service.Preview(new(f.Id, Guid.NewGuid(),
             CharacterCareerReputationOperation.AdjustManualAwards, new(1)));
         Assert.AreEqual(CharacterCareerReputationOutcome.Available, preview.Outcome, preview.Error);
@@ -56,6 +59,12 @@ public sealed class WorkspaceCharacterCareerReputationTests
         Assert.IsTrue(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
         Assert.AreEqual(acquisitions + 1, owners.Acquisitions);
         Assert.AreEqual(owners.Capture(), owners.LastAcquired);
+        Assert.IsTrue(service.CanRetireExpiredReview(command, original.AuthorityInstanceId,
+            original.TransitionRevision, moduleDigest));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId,
+            original.TransitionRevision, CharacterCareerReputationTransaction.Hash("another build")));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId,
+            original.TransitionRevision, "invalid"));
         Assert.AreEqual(CharacterCareerReputationOutcome.Conflict, service.Commit(command).Outcome);
         Assert.AreEqual(CharacterCareerReputationOutcome.NotFound,
             service.Lookup(f.Id, command.Request.OperationId, CharacterCareerReputationTransaction.CommandDigest(command)).Outcome);
@@ -86,6 +95,8 @@ public sealed class WorkspaceCharacterCareerReputationTests
         owners.Switch(ownerB);
         owners.Switch(ownerA);
         Assert.IsFalse(service.CanRetireExpiredReview(freshCommand, active.AuthorityInstanceId, active.TransitionRevision));
+        Assert.IsFalse(service.CanRetireExpiredReview(freshCommand, active.AuthorityInstanceId,
+            active.TransitionRevision, moduleDigest));
         Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
 
         // The same content and revision in a new slot/incarnation cannot retire the old review.
