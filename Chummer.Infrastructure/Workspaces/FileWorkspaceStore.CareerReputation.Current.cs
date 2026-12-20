@@ -52,10 +52,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
             ?? throw new IOException("reputation_current_resolution_unavailable");
     }
 
-    private string ReputationRuntime(GearCurrentEnvironment? current, WorkspaceStoredDocument saved, string path, OwnerContextStamp stamp)
+    private string ReputationRuntime(GearCurrentEnvironment? current, WorkspaceStoredDocument saved, string path,
+        OwnerContextStamp stamp, string? historicalModuleDigest = null)
         => CharacterCareerReputationTransaction.Hash(System.Text.Json.JsonSerializer.Serialize(new
         {
-            Runtime = CareerReputationRuntimeDigest, stamp.Owner, stamp.AuthorityInstanceId, stamp.TransitionRevision,
+            Runtime = historicalModuleDigest ?? CareerReputationRuntimeDigest, stamp.Owner, stamp.AuthorityInstanceId, stamp.TransitionRevision,
             Slot = ReadContinuationSlotUnderLease(path), Incarnation = saved.LocalHistory?.IncarnationId,
             Capture = current?.Capture.IntegrityDigest, Profile = current?.Execution.ExecutionProfile,
             ProfileFingerprint = current?.Execution.ExecutionProfileFingerprint
@@ -111,6 +112,55 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
         return ReadReputation(owners, lease, id,
             (saved, _, _) => CharacterCareerReputationTransaction.Lookup(saved, operationId, commandDigest),
             WorkspaceCharacterCareerReputationService.MapReadFailure);
+    }
+
+    public bool CanRetireExpiredReview(IOwnerContextLeaseAccessor owners, IOwnerContextLease lease,
+        CharacterCareerReputationCommand command, string originalAuthorityId, long originalTransitionRevision,
+        ICharacterSourceDataResolver sources, string? originalModuleDigest = null)
+    {
+        static bool CanonicalAuthority(string value) => Guid.TryParseExact(value, "N", out var id)
+            && id != Guid.Empty && id.ToString("N") == value;
+
+        if (!CharacterCareerReputationTransaction.IsConfirmedCommand(command)
+            || !CanonicalAuthority(originalAuthorityId) || originalTransitionRevision < 0
+            || originalModuleDigest is not null && !CharacterCareerReputationTransaction.IsDigest(originalModuleDigest))
+            return false;
+        var stamp = lease.Stamp;
+        if (!ReputationOwnerCurrent(owners, lease, stamp) || !CanonicalAuthority(stamp.AuthorityInstanceId)
+            || (stamp.AuthorityInstanceId == originalAuthorityId
+                && stamp.TransitionRevision <= originalTransitionRevision)) return false;
+
+        return ReadReputation(owners, lease, command.Request.WorkspaceId, (saved, current, path) =>
+        {
+            if (saved.ContentRevision != command.Binding.WorkspaceRevision
+                || saved.SavedRevision != command.Binding.WorkspaceRevision
+                || string.IsNullOrWhiteSpace(saved.LocalHistory?.IncarnationId)) return false;
+            string? slot = ReadContinuationSlotUnderLease(path);
+            if (string.IsNullOrWhiteSpace(slot)) return false;
+            string recordDigest = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
+            var lookup = CharacterCareerReputationTransaction.Lookup(saved, command.Request.OperationId,
+                CharacterCareerReputationTransaction.CommandDigest(command));
+            if (lookup.Outcome != CharacterCareerReputationOutcome.NotFound
+                || lookup.CurrentWorkspaceRevision != command.Binding.WorkspaceRevision) return false;
+
+            // Historical hash inputs only: the sole lease belongs to the current trusted owner.
+            var historical = new OwnerContextStamp(stamp.Owner, originalAuthorityId, originalTransitionRevision);
+            // An upgrade changes the module IDs. Restore only that historical
+            // input, then verify the complete bound digest and the original quote.
+            string originalRuntime = ReputationRuntime(current, saved, path, historical, originalModuleDigest);
+            string activeRuntime = ReputationRuntime(current, saved, path, stamp);
+            if (originalRuntime != command.Binding.RuntimeDigest || activeRuntime == originalRuntime) return false;
+            var captured = new ReputationSourceCapture(ReputationSources(current, sources));
+            if (!CharacterCareerReputationProjector.TryRead(saved, captured, out var snapshot, out _)
+                || !CharacterCareerReputationTransaction.TryBuild(saved, snapshot!, command, originalRuntime,
+                    out _, out _)) return false;
+
+            current?.ValidateReadObservation();
+            return captured.IsCurrent(snapshot!.RuleStateDigest)
+                && ReadContinuationSlotUnderLease(path) == slot
+                && CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)) == recordDigest
+                && ReputationOwnerCurrent(owners, lease, stamp);
+        }, _ => false);
     }
 
     public CharacterCareerReputationResult CommitCareerReputation(IOwnerContextLeaseAccessor owners,

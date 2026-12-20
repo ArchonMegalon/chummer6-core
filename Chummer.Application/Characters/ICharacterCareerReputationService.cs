@@ -10,6 +10,11 @@ public interface ICharacterCareerReputationService
     CharacterCareerReputationPreviewResult Preview(CharacterCareerReputationRequest request);
     CharacterCareerReputationResult Commit(CharacterCareerReputationCommand command, CancellationToken cancellationToken = default);
     CharacterCareerReputationResult Lookup(CharacterWorkspaceId workspaceId, Guid operationId, string commandDigest);
+    // Preserve this build input with a pending review. It can only be used
+    // to prove a retired approval had no effect, never to authorize a write.
+    string? ReviewModuleDigest => null;
+    bool CanRetireExpiredReview(CharacterCareerReputationCommand command, string originalAuthorityId,
+        long originalTransitionRevision, string? originalModuleDigest = null) => false;
 }
 
 /// <summary>
