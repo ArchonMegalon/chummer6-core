@@ -16,6 +16,11 @@ public sealed class WorkspaceCharacterCareerReputationService(
     private readonly IWorkspaceStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly ICharacterSourceDataResolver _sources = sourceResolver ?? throw new ArgumentNullException(nameof(sourceResolver));
 
+    public bool CanRetireExpiredReview(CharacterCareerReputationCommand command, string originalAuthorityId,
+        long originalTransitionRevision)
+        => owners is not null && Current((capability, lease) => capability.CanRetireExpiredReview(
+            owners, lease, command, originalAuthorityId, originalTransitionRevision, _sources), _ => false);
+
     public CharacterCareerReputationReadResult Read(CharacterWorkspaceId workspaceId)
     {
         if (owners is not null)

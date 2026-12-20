@@ -8,6 +8,9 @@ namespace Chummer.Application.Characters;
 /// current workspace; receipt lookup is read-only and requires the same fresh authority.</summary>
 public interface ICharacterCareerReputationCurrentCapability
 {
+    bool CanRetireExpiredReview(IOwnerContextLeaseAccessor owners, IOwnerContextLease lease,
+        CharacterCareerReputationCommand command, string originalAuthorityId, long originalTransitionRevision,
+        ICharacterSourceDataResolver sources) => false;
     CharacterCareerReputationReadResult ReadCareerReputation(IOwnerContextLeaseAccessor owners,
         IOwnerContextLease lease, CharacterWorkspaceId id, ICharacterSourceDataResolver sources);
     CharacterCareerReputationPreviewResult PreviewCareerReputation(IOwnerContextLeaseAccessor owners,

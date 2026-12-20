@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Workspaces;
@@ -19,6 +20,110 @@ namespace Chummer.Tests;
 [TestClass]
 public sealed class WorkspaceCharacterCareerReputationTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Expired_review_is_a_pure_read_after_owner_round_trip_or_cold_start(bool coldStart)
+    {
+        using var f = new Fixture();
+        var ownerA = new OwnerScope("reputation-retirement-a");
+        var ownerB = new OwnerScope("reputation-retirement-b");
+        var document = f.Saved().Document;
+        Assert.IsTrue(f.Store.CreateWorkspaceDocument(ownerA, f.Id, document).Success);
+        Assert.IsTrue(f.Store.SaveCheckpoint(ownerA, f.Id, 1).Success);
+        Assert.IsTrue(f.Store.CreateWorkspaceDocument(ownerB, f.Id, document).Success);
+        Assert.IsTrue(f.Store.SaveCheckpoint(ownerB, f.Id, 1).Success);
+        var owners = new RetirementOwners(ownerA);
+        var service = new WorkspaceCharacterCareerReputationService(f.Store, f.Resolver, owners);
+        var original = owners.Capture();
+        var preview = service.Preview(new(f.Id, Guid.NewGuid(),
+            CharacterCareerReputationOperation.AdjustManualAwards, new(1)));
+        Assert.AreEqual(CharacterCareerReputationOutcome.Available, preview.Outcome, preview.Error);
+        var command = preview.Preview!.Command with { ExplicitlyConfirmed = true };
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+        Assert.IsFalse(f.Service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+        owners.Switch(ownerB);
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+        owners.Switch(ownerA);
+        if (coldStart)
+        {
+            owners = new RetirementOwners(ownerA);
+            service = new(new FileWorkspaceStore(f.StorePath), f.Resolver, owners);
+        }
+        var before = Directory.GetFiles(f.StorePath, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => path, File.ReadAllBytes);
+        int acquisitions = owners.Acquisitions;
+        Assert.IsTrue(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+        Assert.AreEqual(acquisitions + 1, owners.Acquisitions);
+        Assert.AreEqual(owners.Capture(), owners.LastAcquired);
+        Assert.AreEqual(CharacterCareerReputationOutcome.Conflict, service.Commit(command).Outcome);
+        Assert.AreEqual(CharacterCareerReputationOutcome.NotFound,
+            service.Lookup(f.Id, command.Request.OperationId, CharacterCareerReputationTransaction.CommandDigest(command)).Outcome);
+        Assert.IsFalse(service.CanRetireExpiredReview(command, Guid.NewGuid().ToString("N"), original.TransitionRevision));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision + 1));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, -1));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, Guid.Empty.ToString("N"), original.TransitionRevision));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId.ToUpperInvariant(), original.TransitionRevision));
+        Assert.IsFalse(service.CanRetireExpiredReview(command with { ExplicitlyConfirmed = false },
+            original.AuthorityInstanceId, original.TransitionRevision));
+        Assert.IsFalse(service.CanRetireExpiredReview(command with { ExpectedPreviewDigest = new string('a', 64) },
+            original.AuthorityInstanceId, original.TransitionRevision));
+        Assert.AreEqual(before.Count, Directory.GetFiles(f.StorePath, "*", SearchOption.AllDirectories).Length);
+        foreach (var pair in before) CollectionAssert.AreEqual(pair.Value, File.ReadAllBytes(pair.Key));
+
+        owners.Disabled = true;
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+        owners.Disabled = false;
+        owners.StaleLease = true;
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+        owners.StaleLease = false;
+
+        var fresh = service.Preview(command.Request);
+        Assert.AreEqual(CharacterCareerReputationOutcome.Available, fresh.Outcome, fresh.Error);
+        var active = owners.Capture();
+        var freshCommand = fresh.Preview!.Command with { ExplicitlyConfirmed = true };
+        Assert.AreEqual(CharacterCareerReputationOutcome.Applied, service.Commit(freshCommand).Outcome);
+        owners.Switch(ownerB);
+        owners.Switch(ownerA);
+        Assert.IsFalse(service.CanRetireExpiredReview(freshCommand, active.AuthorityInstanceId, active.TransitionRevision));
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+
+        // The same content and revision in a new slot/incarnation cannot retire the old review.
+        Assert.IsTrue(f.Store.Delete(ownerA, f.Id, 2).Success);
+        Assert.IsTrue(f.Store.CreateWorkspaceDocument(ownerA, f.Id, document).Success);
+        Assert.IsTrue(f.Store.SaveCheckpoint(ownerA, f.Id, 1).Success);
+        Assert.IsFalse(service.CanRetireExpiredReview(command, original.AuthorityInstanceId, original.TransitionRevision));
+    }
+
+    private sealed class RetirementOwners(OwnerScope owner) : IOwnerContextLeaseAccessor
+    {
+        private OwnerContextStamp _stamp = new(owner, Guid.NewGuid().ToString("N"), 0);
+        public OwnerScope Current => _stamp.Owner;
+        public bool Disabled { get; set; }
+        public bool StaleLease { get; set; }
+        public int Acquisitions { get; private set; }
+        public OwnerContextStamp LastAcquired { get; private set; }
+        public OwnerContextStamp Capture() => Disabled ? default : _stamp;
+        public void Switch(OwnerScope next) => _stamp = _stamp with
+            { Owner = next, TransitionRevision = _stamp.TransitionRevision + 1 };
+        public bool TryAcquire(OwnerContextStamp expected,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
+        {
+            lease = null;
+            if (Disabled || expected != _stamp) return false;
+            Acquisitions++;
+            LastAcquired = expected;
+            lease = new RetirementLease(StaleLease
+                ? expected with { TransitionRevision = expected.TransitionRevision + 1 } : expected);
+            return true;
+        }
+        private sealed class RetirementLease(OwnerContextStamp stamp) : IOwnerContextLease
+        {
+            public OwnerContextStamp Stamp => stamp;
+            public void Dispose() { }
+        }
+    }
+
     [TestMethod]
     public void Imported_reputation_receipts_cannot_recover_or_replay_a_local_commit()
     {

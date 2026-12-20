@@ -10,6 +10,7 @@ public interface ICharacterCareerReputationService
     CharacterCareerReputationPreviewResult Preview(CharacterCareerReputationRequest request);
     CharacterCareerReputationResult Commit(CharacterCareerReputationCommand command, CancellationToken cancellationToken = default);
     CharacterCareerReputationResult Lookup(CharacterWorkspaceId workspaceId, Guid operationId, string commandDigest);
+    bool CanRetireExpiredReview(CharacterCareerReputationCommand command, string originalAuthorityId, long originalTransitionRevision) => false;
 }
 
 /// <summary>
