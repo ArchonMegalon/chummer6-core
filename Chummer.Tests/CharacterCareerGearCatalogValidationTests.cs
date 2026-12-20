@@ -41,7 +41,7 @@ public sealed class CharacterCareerGearCatalogValidationTests
             .GetMethod("TryReadCatalog", BindingFlags.Static | BindingFlags.NonPublic)!;
         string original = document.AuxiliaryStateDigest;
         var resolver = new GearCatalogResolver(sources);
-        object?[] args = [OwnerScope.LocalSingleUser, saved, resolver, digest, null, null];
+        object?[] args = [OwnerScope.LocalSingleUser, saved, resolver, digest, null, null, CancellationToken.None];
         Assert.IsTrue((bool)read.Invoke(null, args)!, args[5] as string);
         Assert.AreEqual(2, resolver.Reads);
         var catalog = (CharacterCareerGearPurchaseCatalog)args[4]!;
@@ -65,8 +65,49 @@ public sealed class CharacterCareerGearCatalogValidationTests
         Assert.AreEqual("gear_source_changed", args[5]);
     }
 
+    [TestMethod]
+    public void Leaving_the_gear_catalog_stops_before_a_second_source_read()
+        => AssertCanceledCatalog(available: true);
+
+    [TestMethod]
+    public void A_canceled_catalog_is_not_reported_as_missing_when_the_resolver_returns_false()
+        => AssertCanceledCatalog(available: false);
+
+    [TestMethod]
+    public void A_canceled_catalog_is_not_reported_as_unavailable_when_the_resolver_throws()
+        => AssertCanceledCatalog(available: false, throwOnRead: true);
+
+    private static void AssertCanceledCatalog(bool available, bool throwOnRead = false)
+    {
+        using var cancel = new CancellationTokenSource();
+        var document = new WorkspaceDocument("<character><created>True</created><nuyen>1000</nuyen></character>", "sr5");
+        var saved = new WorkspaceStoredDocument(new("catalog-cancel"), document, 1, 1, DateTimeOffset.UnixEpoch);
+        string digest = CharacterCareerGearPurchaseTransaction.Hash("catalog-cancel");
+        CharacterCareerGearPurchaseSource source = new(SourceId, "Catalog probe", "SR5",
+            Source("100", "0"), digest, digest, digest);
+        var resolver = new GearCatalogResolver([source], onFirstRead: () =>
+        {
+            cancel.Cancel();
+            if (throwOnRead) throw new IOException("Catalog closed");
+        }, available: available);
+        var read = typeof(CharacterCareerGearPurchaseTransaction)
+            .GetMethod("TryReadCatalog", BindingFlags.Static | BindingFlags.NonPublic)!;
+        object?[] args = [OwnerScope.LocalSingleUser, saved, resolver, digest, null, null, cancel.Token];
+        try
+        {
+            read.Invoke(null, args);
+            Assert.Fail("A canceled catalog query must stop.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is OperationCanceledException canceled)
+        {
+            Assert.AreEqual(cancel.Token, canceled.CancellationToken);
+        }
+        Assert.AreEqual(1, resolver.Reads);
+        Assert.IsNull(args[4]);
+    }
+
     private sealed class GearCatalogResolver(IReadOnlyList<CharacterCareerGearPurchaseSource> sources,
-        Action? onSecondRead = null) : ICharacterSourceDataResolver, ICharacterSourceDataContext
+        Action? onSecondRead = null, Action? onFirstRead = null, bool available = true) : ICharacterSourceDataResolver, ICharacterSourceDataContext
     {
         public int Reads { get; private set; }
 
@@ -81,9 +122,10 @@ public sealed class CharacterCareerGearCatalogValidationTests
 
         public bool TryResolveCareerGearPurchaseCatalog(out IReadOnlyList<CharacterCareerGearPurchaseSource> result)
         {
-            if (++Reads == 2) onSecondRead?.Invoke();
+            if (++Reads == 1) onFirstRead?.Invoke();
+            else if (Reads == 2) onSecondRead?.Invoke();
             result = sources;
-            return true;
+            return available;
         }
 
         public bool TryResolveCyberwareGradeDeviceRating(string gradeName, string improvementSource, out int deviceRating)

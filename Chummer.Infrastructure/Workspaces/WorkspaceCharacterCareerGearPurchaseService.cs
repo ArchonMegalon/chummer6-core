@@ -61,8 +61,19 @@ public sealed class WorkspaceCharacterCareerGearPurchaseService(IWorkspaceStore 
         }
     }
     public CharacterCareerGearPurchaseCatalogResult QueryCatalog(OwnerScope owner, CharacterCareerGearPurchaseCatalogQuery query)
-        => WithOwner(owner, (files, authority, lease) => files.QueryCurrentCareerGearPurchase(authority, lease, sources, query),
+        => QueryCatalog(owner, query, CancellationToken.None);
+
+    public CharacterCareerGearPurchaseCatalogResult QueryCatalog(OwnerScope owner, CharacterCareerGearPurchaseCatalogQuery query,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = WithOwner(owner, (files, authority, lease) =>
+            files.QueryCurrentCareerGearPurchase(authority, lease, sources, query, cancellationToken),
             new CharacterCareerGearPurchaseCatalogResult(CharacterCareerGearPurchaseOutcome.Conflict, null, null, ["gear_owner_changed"]));
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
+
     public CharacterCareerGearPurchasePreviewResult Preview(OwnerScope owner, CharacterCareerGearPurchaseRequest request,
         CharacterCareerGearPurchaseCatalogSelection selection)
         => selection is null ? new(CharacterCareerGearPurchaseOutcome.Conflict) : PreviewCore(owner, request, selection);

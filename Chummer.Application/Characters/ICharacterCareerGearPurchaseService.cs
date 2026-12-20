@@ -7,6 +7,16 @@ namespace Chummer.Application.Characters;
 public interface ICharacterCareerGearPurchaseService
 {
     CharacterCareerGearPurchaseCatalogResult QueryCatalog(OwnerScope owner, CharacterCareerGearPurchaseCatalogQuery query);
+
+    CharacterCareerGearPurchaseCatalogResult QueryCatalog(OwnerScope owner, CharacterCareerGearPurchaseCatalogQuery query,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = QueryCatalog(owner, query);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
+
     CharacterCareerGearPurchasePreviewResult Preview(OwnerScope owner, CharacterCareerGearPurchaseRequest request,
         CharacterCareerGearPurchaseCatalogSelection selection);
     CharacterCareerGearPurchasePreviewResult Preview(OwnerScope owner, CharacterCareerGearPurchaseRequest request);

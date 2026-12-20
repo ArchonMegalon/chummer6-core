@@ -46,8 +46,10 @@ public sealed partial class FileWorkspaceStore
     }
 
     internal CharacterCareerGearPurchaseCatalogResult QueryCurrentCareerGearPurchase(IOwnerContextLeaseAccessor owners,
-        IOwnerContextLease lease, ICharacterSourceDataResolver sources, CharacterCareerGearPurchaseCatalogQuery query)
+        IOwnerContextLease lease, ICharacterSourceDataResolver sources, CharacterCareerGearPurchaseCatalogQuery query,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (query is null || !CharacterAfterRunSettlementServiceIntegrity.IsValidWorkspaceId(query.WorkspaceId))
             return new(CharacterCareerGearPurchaseOutcome.Conflict, null, null, ["gear_catalog_query_invalid"]);
         try
@@ -57,8 +59,9 @@ public sealed partial class FileWorkspaceStore
             if (path is null || !File.Exists(path)) return new(CharacterCareerGearPurchaseOutcome.Missing, null, null, []);
             using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
             string binding = PurchaseCurrentBinding(path, lease);
-            var read = ReadPurchaseUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment);
+            var read = ReadPurchaseUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment, cancellationToken);
             using var current = environment;
+            cancellationToken.ThrowIfCancellationRequested();
             if (!CareerGearPurchaseGuardsInstalled || !read.Success || read.Value is not { } saved
                 || !Purchase.IsValidHistory(saved) || HasPendingGearEquipment(saved))
                 return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, null, ["gear_workspace_unavailable"]);
@@ -66,13 +69,19 @@ public sealed partial class FileWorkspaceStore
                 return new(CharacterCareerGearPurchaseOutcome.Conflict, null, saved.ContentRevision, ["gear_catalog_revision_conflict"]);
             var resolver = PurchaseSources(current, sources);
             using var scope = (resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
-            if (!Purchase.TryReadCatalog(lease.Stamp.Owner, saved, scope ?? resolver, binding, out var catalog, out string error))
+            if (!Purchase.TryReadCatalog(lease.Stamp.Owner, saved, scope ?? resolver, binding, out var catalog, out string error, cancellationToken))
                 return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, saved.ContentRevision, [error]);
+            cancellationToken.ThrowIfCancellationRequested();
             ObservePurchase(path, binding, owners, lease, current);
+            cancellationToken.ThrowIfCancellationRequested();
             return new(CharacterCareerGearPurchaseOutcome.Available, catalog, saved.ContentRevision, []);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception ex) when (PurchaseExpected(ex))
-        { return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, null, ["gear_current_catalog_unavailable"]); }
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, null, ["gear_current_catalog_unavailable"]);
+        }
     }
 
     internal CharacterCareerGearPurchasePreviewResult PreviewCurrentCareerGearPurchase(IOwnerContextLeaseAccessor owners,
