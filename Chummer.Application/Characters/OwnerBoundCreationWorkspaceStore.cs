@@ -310,6 +310,11 @@ internal sealed class OwnerBoundCreationWorkspaceStore(
             : UnavailableMutation();
     }
 
+    // Vehicle observations in a saved proposal must match the admitted owner.
+    // Never infer that identity from the proposal itself.
+    internal string? AdmittedOwnerId(CharacterWorkspaceId id)
+        => IsActive && id == workspaceId ? owner.Owner.Value : null;
+
     public WorkspaceStoreReadResult Get(CharacterWorkspaceId id)
     {
         if (!IsActive || id != workspaceId)

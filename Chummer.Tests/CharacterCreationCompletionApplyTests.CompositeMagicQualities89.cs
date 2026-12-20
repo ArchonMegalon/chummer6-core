@@ -15,6 +15,129 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationCompletionApplyTests
 {
     [TestMethod]
+    public void Composite89_v4_saved_quality_ordinary_load_preserves_source_context_without_stage_write()
+    {
+        using var context = ReadyContext.Create(includeGearReview: true,
+            buildMethod: CharacterCreationBuildMethods.Priority,
+            wrapResolver: resolver => resolver.ForCreationSourceExecution(
+                CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
+                ?? throw new InvalidOperationException("The stock Core resolver must admit V4 execution."));
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var stamp = owners.Capture();
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        var prepared = new OwnerBoundCharacterCreationCompletionReader(store, owners, context.Resolver, context.Queries)
+            .LoadCompletionInputsWithInitiativeSourceExecution(stamp, new(context.WorkspaceId),
+                includeLoadout: true, includeSourcebooks: true);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, prepared.Outcome, string.Join(",", prepared.Blockers));
+        Assert.IsNotNull(prepared.Value);
+        var inputs = prepared.Value.Inputs;
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, inputs.RuleSourceExecutionSchema);
+        Assert.IsNotNull(inputs.OriginalCharacter);
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1, inputs.OriginalCharacter.Schema);
+        Assert.IsNotNull(inputs.SourcebookSelection);
+        Assert.IsNotNull(inputs.EffectivePolicy?.SettingObservations);
+        Assert.IsNotNull(inputs.Skills.KarmaPurchasePolicy);
+        Assert.IsNotNull(inputs.Loadout);
+
+        // The typed finalization fixture authors the ordinary empty drafts. Only
+        // the owner-bound composite save below selects this stock, source-priced quality.
+        var baseline = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs);
+        Assert.AreEqual(0, baseline.QualityOptionIds.Count);
+        var quality = inputs.Lifestyles.Qualities.Authority.Options.Single(row => row.IsSelectable && row.Name == "Ambidextrous");
+        Assert.AreEqual(4, quality.KarmaCost);
+        var choices = baseline with
+        {
+            QualityOptionIds = [quality.OptionId],
+            Loadout = inputs.Loadout.OriginalSelections,
+            SkillKarmaPurchases = []
+        };
+        var proposal = new CharacterCreationCompletionReviewRequest(inputs.SnapshotDigest, choices)
+        {
+            PolicyRequirement = CharacterCreationPolicyRequirement.None,
+            EffectivePolicyDigest = inputs.EffectivePolicy!.PolicyDigest,
+            PolicyConsumptionSchema = CharacterCreationPolicyConsumption.SchemaV1,
+            CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
+            OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
+            RuleSourceExecutionSchema = inputs.RuleSourceExecutionSchema,
+            RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
+            SourcebookSelection = inputs.SourcebookSelection,
+            AdditionalConsumerExecutionSchema = CharacterCreationCompletionReviewSchemas.AdditionalConsumerExecutionV1,
+            MaximumAttributesDefaultExecutionSchema = CharacterCreationCompletionReviewSchemas.MaximumAttributesDefaultExecutionV1
+        };
+        var completion = Service(context, store, owners);
+        var reviewed = completion.ReviewDraft(stamp, context.WorkspaceId, proposal);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, reviewed.Outcome, string.Join(",", reviewed.Blockers));
+        Assert.IsNotNull(reviewed.Value);
+        var applied = completion.ApplyDraft(stamp, Draft56Command(reviewed.Value, "composite89-v4-saved-quality"));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, applied.Outcome, string.Join(",", applied.Blockers));
+        Assert.IsNotNull(applied.Value);
+
+        var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        var saved = cold.Get(context.WorkspaceId);
+        Assert.IsTrue(saved.Success, saved.Error);
+        Assert.IsNotNull(saved.Value);
+        var before = saved.Value;
+        var entry = before.Document.AuxiliaryState.CharacterCreationCompletionDrafts!.Single();
+        Assert.AreEqual(applied.Value.ReceiptDigest, entry.Receipt.ReceiptDigest);
+        var savedRequest = entry.Baseline.Review.Review.Request;
+        Assert.AreEqual(proposal.RuleSourceExecutionSchema, savedRequest.RuleSourceExecutionSchema);
+        Assert.AreEqual(proposal.OriginalCharacterExecutionSchema, savedRequest.OriginalCharacterExecutionSchema);
+        Assert.AreEqual(proposal.RuleSourceCaptureDigest, savedRequest.RuleSourceCaptureDigest);
+        Assert.AreEqual(proposal.SourcebookSelection, savedRequest.SourcebookSelection);
+        CollectionAssert.AreEqual(choices.QualityOptionIds.ToArray(), savedRequest.Selections.QualityOptionIds.ToArray());
+        var ordinary = before.Document.AuxiliaryState.CharacterCreationQualitiesDraft;
+        Assert.IsNotNull(ordinary);
+        Assert.AreEqual(0, ordinary.SelectedOptionIds.Count);
+        var files = Snapshot(context);
+
+        // This is the ordinary stage entry point, with no source execution flags
+        // supplied by the caller and no synthetic authority or replacement draft.
+        var loaded = new OwnerBoundCharacterCreationQualitiesService(cold, owners, context.Queries, context.Resolver)
+            .Load(stamp, new(context.WorkspaceId));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, loaded.Outcome, string.Join(",", loaded.Blockers));
+        Assert.IsNotNull(loaded.Value);
+        var state = loaded.Value;
+        Assert.AreEqual(0, loaded.Blockers.Count, string.Join(",", loaded.Blockers));
+        Assert.IsTrue(state.CanEdit, string.Join(",", state.Blockers));
+        Assert.AreEqual(0, state.Blockers.Count);
+        Assert.IsTrue(state.Preview.CanConfirm, string.Join(",", state.Preview.Blockers));
+        Assert.AreEqual(0, state.Preview.Blockers.Count);
+        CollectionAssert.AreEqual(choices.QualityOptionIds.ToArray(), state.Preview.Selections.Select(row => row.OptionId).ToArray());
+        Assert.AreEqual(context.WorkspaceId, state.Binding.WorkspaceId);
+        Assert.AreEqual(before.ContentRevision, state.Binding.ContentRevision);
+        Assert.AreEqual(before.SavedRevision, state.Binding.SavedRevision);
+        Assert.AreEqual(before.Document.AuxiliaryStateDigest, state.Binding.AuxiliaryStateDigest);
+        Assert.AreEqual(CharacterCreationBuildMethods.Priority, state.Binding.BuildMethod);
+        Assert.AreEqual(state.Binding, state.Preview.Binding);
+        Assert.AreEqual(state.Authority.AuthorityDigest, state.Preview.AuthorityDigest);
+        Assert.IsTrue(CharacterCreationQualitiesRules.IsCanonicalDigest(state.Preview.CompositeReviewDigest));
+        Assert.AreEqual(CharacterCreationQualitiesRules.ComputePreviewDigest(state.Preview), state.Preview.PreviewDigest);
+        Assert.AreEqual(CharacterCreationQualitiesRules.ComputeStateDigest(state), state.SnapshotDigest);
+        Assert.IsNotNull(state.PendingDraft);
+        Assert.AreEqual(ordinary.DraftDigest, state.PendingDraft.DraftDigest);
+        Assert.AreEqual(0, state.PendingDraft.SelectedOptionIds.Count);
+
+        // Independently validate the exact saved choices against current sources;
+        // a merely nonempty digest must not stand in for the shared review.
+        var observed = OwnerBoundCharacterCreationCompletionReader.ObserveCompositeWithSources(
+            before, context.Resolver, context.Queries, default, out var currentInputs, out var currentSources,
+            admittedOwnerId: stamp.Owner.Value);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, observed.Outcome, string.Join(",", observed.Blockers));
+        Assert.AreEqual(0, observed.Blockers.Count);
+        Assert.IsNotNull(observed.Value);
+        Assert.AreEqual(0, observed.Value.Blockers.Count);
+        Assert.IsNotNull(currentSources);
+        Assert.IsNotNull(currentInputs);
+        Assert.IsNotNull(currentInputs.OriginalCharacter);
+        Assert.IsNotNull(currentInputs.SourcebookSelection);
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, currentInputs.RuleSourceExecutionSchema);
+        Assert.AreEqual(currentInputs.Lifestyles.Qualities.Binding, state.Binding);
+        Assert.AreEqual(observed.Value.ReviewDigest, state.Preview.CompositeReviewDigest);
+        AssertUnchanged(context, files, "Ordinary V4 qualities load must not mutate any saved stage or receipt");
+        Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    [TestMethod]
     [DataRow(true)]
     [DataRow(false)]
     public void Composite89_nonempty_stage_edit_preserves_paid_choices_and_cold_finish(bool magic)

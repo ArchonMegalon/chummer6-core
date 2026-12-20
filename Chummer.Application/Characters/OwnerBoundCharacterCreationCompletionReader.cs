@@ -630,8 +630,14 @@ public sealed partial class OwnerBoundCharacterCreationCompletionReader(
         var previous = entry.Baseline.Review.Review.Request;
         CharacterCreationRuleSourceCapture? capture = null;
         var loaded = LoadFromObservation(new WorkspaceContinuationReadView(workspace), resolver, queries,
-            new(workspace.Id) { IncludeKarmaPurchasePolicy = historical.Skills.KarmaPurchasePolicy is not null
-                || composite.Selections.SkillKarmaPurchases is not null }, cancellationToken,
+            new(workspace.Id)
+            {
+                IncludeKarmaPurchasePolicy = historical.Skills.KarmaPurchasePolicy is not null
+                    || composite.Selections.SkillKarmaPurchases is not null,
+                // Even a reviewed decision to buy no vehicles needs a current catalog
+                // before we can reobserve that decision for the admitted owner below.
+                IncludeVehicleCompletion = composite.Selections.Vehicles is not null
+            }, cancellationToken,
             includeLoadout: historical.Loadout is not null || composite.Selections.Loadout is not null,
             includeEffectivePolicy: historical.EffectivePolicy is not null,
             includeConsumerPolicy: historical.EffectivePolicy?.Consumers is not null,
