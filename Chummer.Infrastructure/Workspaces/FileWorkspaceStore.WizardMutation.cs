@@ -77,7 +77,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 completeReadObservation: true, cancellationToken: cancellationToken,
                 // The nested read still reopens the private archive and compares
                 // every byte. Only this call can borrow the decoded current capture.
-                lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection);
+                lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection or WorkspaceRunContacts);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return WizardRefused();
             // Only a successfully admitted unbound observation can select the old
@@ -96,7 +96,11 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             }
             void CheckRead()
             {
-                cancellationToken.ThrowIfCancellationRequested(); current.ValidateReadObservation();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (request.Action is WorkspaceRunContacts)
+                    current.ValidateCompleteReadObservation(cancellationToken);
+                else
+                    current.ValidateReadObservation();
                 if (!IsCurrentSaveOwner(owners, expected, lease)) throw new IOException("Wizard owner changed.");
             }
             var prior = WorkspaceWizardTransaction.Lookup(saved, expected.Owner.NormalizedValue, request);
