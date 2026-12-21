@@ -181,10 +181,41 @@ public sealed class OwnerBoundCharacterCareerMagicReader(IWorkspaceStore store, 
         // Power purchases still require their own retained transaction admission. This
         // read admits the grade wizard, without manufacturing spendable power plans.
         if (adept) blockers.Add("power_retained_transaction_unavailable");
+        IReadOnlyList<CharacterCareerInitiationMetamagicRecompilation>? metamagics = null;
+        if (applicable && !resonance && proof is { Magic: { IsSupported: true } magic })
+        {
+            // This owner graph already ran ReadCurrentGrades5719 against the same
+            // saved document and retained source context. Its live checks include
+            // the entire grade proof and SourceDigest, not just displayed effects.
+            var grades = proof.Retained7552.Owners?.RetainedGrades5719;
+            if (grades is { Resonance: false } && grades.Grade == magic.Grade)
+            {
+                if (context is not ICharacterCareerInitiationSourceContext gradeContext
+                    || !gradeContext.TryResolveCareerInitiationSources(out var catalog) || catalog is null
+                    || grades.SourceDigest != CharacterCareerInitiationRules.Digest(catalog)) return null;
+                metamagics = Array.AsReadOnly(grades.Owners.Select(row =>
+                {
+                    var effects = Array.AsReadOnly(row.Effects.ToArray());
+                    return new CharacterCareerInitiationMetamagicRecompilation(row.Id, row.SourceId,
+                        row.SavedXml, row.SourceXml, effects, effects);
+                }).ToArray());
+            }
+            else if (grades is null && magic.Grade == 0
+                && CharacterCareerMagicEvaluator.ValidateInitiationState(root) == 0
+                && root.Elements("metamagics").All(row => !row.HasElements && !row.HasAttributes
+                    && string.IsNullOrWhiteSpace(row.Value)))
+                metamagics = [];
+        }
+        // Keep the new rows inside the existing retained owner/source admission.
+        // The store also compares fresh/repeated reads and fences the environment.
+        if (proof is not null && !proof.Matches(saved, context)) return null;
         return new(CharacterCareerMagicReadBinding.Create(owner, saved), applicable, allows && applicable,
             adept, null, adept ? CharacterCareerPowerGraph.UnavailableOwnedRows(root,
                 "power_retained_transaction_unavailable") : [], [], blockers.AsReadOnly())
-        { Family = resonance ? CharacterCareerInitiationFamily.Resonance : CharacterCareerInitiationFamily.Magic };
+        {
+            Family = resonance ? CharacterCareerInitiationFamily.Resonance : CharacterCareerInitiationFamily.Magic,
+            OwnedMetamagics = metamagics
+        };
     }
 
     private WorkspaceStoredDocument? Get(OwnerContextStamp owner, CharacterWorkspaceId workspace)

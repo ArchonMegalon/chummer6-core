@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
@@ -25,6 +26,24 @@ public sealed partial class CharacterCareerInitiationTests
             ReopenPersistedGradeEnvironment(directory);
         }
         finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [TestMethod]
+    public void Magic_read_keeps_unavailable_owned_metamagics_distinct_from_an_empty_set()
+    {
+        using var f = new Fixture();
+        var sources = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(f.Root, f.Root, null));
+        var reader = new OwnerBoundCharacterCareerMagicReader(f.Store, f.Owners, sources,
+            new OwnerBoundCharacterCareerPowerService(f.Store, f.Owners, new OwnerManagedCareerPowerAuthorityResolver(sources)));
+        var read = reader.Read(f.Owners.Capture(), f.Id);
+        Assert.IsNotNull(read);
+        Assert.IsNull(read.OwnedMetamagics, "An ordinary read without retained grade proof must not claim an empty set.");
+        var historical = JsonSerializer.SerializeToNode(read)!;
+        Assert.IsNull(historical[nameof(CharacterCareerMagicRead.OwnedMetamagics)]);
+        Assert.IsNull(historical.Deserialize<CharacterCareerMagicRead>()!.OwnedMetamagics);
+        var empty = JsonSerializer.SerializeToNode(read with { OwnedMetamagics = [] })!;
+        Assert.AreEqual(0, empty[nameof(CharacterCareerMagicRead.OwnedMetamagics)]!.AsArray().Count);
+        Assert.AreEqual(0, empty.Deserialize<CharacterCareerMagicRead>()!.OwnedMetamagics!.Count);
     }
 
     [TestMethod]
@@ -284,22 +303,44 @@ public sealed partial class CharacterCareerInitiationTests
         var store = OpenGradeStore(path);
         var before = SnapshotGradeFiles(path);
         var service = new OwnerBoundCharacterCareerInitiationService(store, owners, new CharacterCareerInitiationAuthorityResolver(ambient));
-        // A portable import preserves historical receipts without making them
-        // locally replayable. Only the post-import purchase can replay here.
-        Assert.AreEqual(CharacterCareerInitiationOutcome.IdempotencyConflict, service.Commit(owners.Capture(), fixture.First).Outcome);
-        Assert.AreEqual(CharacterCareerInitiationOutcome.Replayed, service.Commit(owners.Capture(), fixture.Second!).Outcome);
         var reader = new OwnerBoundCharacterCareerMagicReader(store, owners, ambient,
             new OwnerBoundCharacterCareerPowerService(store, owners, new OwnerManagedCareerPowerAuthorityResolver(ambient)));
+        // The first Magic read after reopening needs neither a quote nor a replay.
         var magic = reader.Read(owners.Capture(), fixture.Workspace);
         Assert.IsNotNull(magic);
         Assert.IsTrue(magic.Applicable && magic.AllowsOwnerManagedTransactions);
         Assert.AreEqual(0, magic.Blockers.Count, string.Join(";", magic.Blockers));
+        Assert.IsNotNull(magic.OwnedMetamagics);
+        Assert.AreEqual(2, magic.OwnedMetamagics.Count);
+        var owned = magic.OwnedMetamagics.Single(row => row.InstanceId == fixture.EffectOwner);
+        Assert.AreEqual(Centering, owned.SourceId);
+        var instance = XElement.Parse(owned.InstanceXml);
+        Assert.AreEqual(fixture.EffectOwner.ToString("D"), instance.Element("guid")!.Value);
+        Assert.AreEqual("1", instance.Element("grade")!.Value);
+        Assert.AreEqual("Centering (grade-effects fixture)", instance.Element("name")!.Value);
+        Assert.AreEqual(XElement.Parse(fixture.Character).Element("metamagics")!.Elements().Single()
+            .ToString(SaveOptions.DisableFormatting), owned.InstanceXml);
+        CollectionAssert.AreEqual(owned.EffectsBefore.ToArray(), owned.EffectsAfter.ToArray());
+        var visibleEffect = XElement.Parse(owned.EffectsAfter.Single());
+        Assert.AreEqual(fixture.EffectOwner.ToString("D"), visibleEffect.Element("sourcename")!.Value);
+        Assert.AreEqual("Metamagic", visibleEffect.Element("improvementsource")!.Value);
+        Assert.AreEqual("Skill", visibleEffect.Element("improvementttype")!.Value);
+        Assert.AreEqual("Perception", visibleEffect.Element("improvedname")!.Value);
+        Assert.AreEqual("2", visibleEffect.Element("val")!.Value);
+        Assert.AreEqual("0", visibleEffect.Element("addtorating")!.Value);
+        Assert.AreEqual(JsonSerializer.Serialize(magic), JsonSerializer.Serialize(reader.Read(owners.Capture(), fixture.Workspace)));
+        AssertGradeFiles(before, path);
+        // A portable import preserves historical receipts without making them
+        // locally replayable. Only the post-import purchase can replay here.
+        Assert.AreEqual(CharacterCareerInitiationOutcome.IdempotencyConflict, service.Commit(owners.Capture(), fixture.First).Outcome);
+        Assert.AreEqual(CharacterCareerInitiationOutcome.Replayed, service.Commit(owners.Capture(), fixture.Second!).Outcome);
         // This public store lookup supplies the retained resolver. The test never
         // restores an archive or creates an overlay resolver for the subject.
         var visible = store.WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (saved, retained) =>
         {
             Assert.AreEqual(fixture.AfterCharacter, saved.Document.Content);
             Assert.AreEqual(fixture.AfterAuxiliaryDigest, saved.Document.AuxiliaryStateDigest);
+            Assert.AreEqual(CharacterCareerMagicReadBinding.Create(owners.Capture(), saved), magic.Binding);
             Assert.IsFalse(saved.CanReplayReceipt(fixture.First.TargetWorkspaceRevision));
             Assert.IsTrue(saved.CanReplayReceipt(fixture.Second!.TargetWorkspaceRevision));
             Assert.IsTrue(CharacterCareerInitiationRules.Same(fixture.First,
@@ -318,6 +359,9 @@ public sealed partial class CharacterCareerInitiationTests
             var reviewed = fixture.Second!.Quote.RecompiledMetamagics!.Single();
             Assert.AreEqual(reviewed.SourceXml, effectOwner.SourceXml);
             CollectionAssert.AreEqual(reviewed.EffectsAfter.ToArray(), effectOwner.Effects.ToArray());
+            Assert.AreEqual(effectOwner.SourceXml, owned.SourceXml);
+            Assert.AreEqual(effectOwner.SavedXml, owned.InstanceXml);
+            CollectionAssert.AreEqual(effectOwner.Effects.ToArray(), owned.EffectsAfter.ToArray());
             Assert.AreEqual("1", XElement.Parse(effectOwner.SavedXml).Element("grade")!.Value);
             string name = XElement.Parse(effectOwner.SourceXml).Element("name")!.Value;
             Assert.AreEqual("Centering (grade-effects fixture)", name);
@@ -326,6 +370,9 @@ public sealed partial class CharacterCareerInitiationTests
             Assert.AreEqual("Perception", effect.Element("improvedname")!.Value);
             Assert.AreEqual("2", effect.Element("val")!.Value);
             Assert.AreEqual("0", effect.Element("addtorating")!.Value);
+            var staleEffects = new XElement(root);
+            CharacterCareerInitiationProjection.OwnedEffects(staleEffects, fixture.EffectOwner).Single().SetElementValue("val", 1);
+            Assert.ThrowsExactly<InvalidDataException>(() => CharacterCareerInitiationProjection.ReadCurrentGrades5719(staleEffects, settings, context));
             // Removing the early guard must not admit a forged Art source.
             var forged = new XElement(root);
             forged.Element("arts")!.Elements().First().SetElementValue("sourceid", Guid.NewGuid());
@@ -338,12 +385,22 @@ public sealed partial class CharacterCareerInitiationTests
         Assert.AreEqual(0, ambient.Reads);
         AssertGradeFiles(before, path);
         foreach (var archive in fixture.Archives) Assert.AreEqual(archive.Value, GradeFileHash(Path.Combine(path, archive.Key)));
+        foreach (string fault in new[] { "missing", "foreign", "stale", "owner", "digest", "source", "source-missing" })
+            AssertBadGradeBinding(directory, fault, owners, fixture, null);
+        var staleOwner = owners.Capture();
+        owners.Set(new OwnerScope("foreign-magic-reader"));
+        Assert.IsNull(reader.Read(staleOwner, fixture.Workspace));
+        Assert.IsNull(reader.Read(owners.Capture(), fixture.Workspace));
+        owners.Set(OwnerScope.LocalSingleUser);
+        Assert.IsNull(reader.Read(staleOwner, fixture.Workspace), "Returning to an owner must not revive an old read stamp.");
+        Assert.AreEqual(0, ambient.Reads);
+        AssertGradeFiles(before, path);
         File.WriteAllText(Path.Combine(directory, "visible.json"), JsonSerializer.Serialize(visible));
     }
 
     private static void AssertBadGradeBinding(string directory, string fault,
         CharacterCreationAttributesServiceTests.AllocationOwners owners, PersistedGradeEnvironmentFixture fixture,
-        CharacterCareerInitiationPlan plan)
+        CharacterCareerInitiationPlan? plan)
     {
         string copy = Path.Combine(directory, fault);
         string original = Path.Combine(directory, "store");
@@ -358,15 +415,41 @@ public sealed partial class CharacterCareerInitiationTests
             var store = OpenGradeStore(copy);
             string record = GradeRecordPath(copy, fixture.Workspace);
             var json = JsonNode.Parse(File.ReadAllText(record))!;
-            if (fault == "missing") json["RetainedRuleSources"]!["CurrentEnvironment"] = null;
-            else json["RetainedRuleSources"]!["CurrentEnvironment"]!["WorkspaceId"] = JsonSerializer.SerializeToNode(new CharacterWorkspaceId("foreign-grade-runner"));
+            var environment = json["RetainedRuleSources"]!["CurrentEnvironment"]!;
+            switch (fault)
+            {
+                case "missing": json["RetainedRuleSources"]!["CurrentEnvironment"] = null; break;
+                case "foreign": environment["WorkspaceId"] = JsonSerializer.SerializeToNode(new CharacterWorkspaceId("foreign-grade-runner")); break;
+                case "stale": environment["ContentRevision"] = environment["ContentRevision"]!.GetValue<long>() - 1; break;
+                case "owner": environment["OwnerId"] = "foreign-grade-owner"; break;
+                case "digest": environment["CharacterDigest"] = fixture.Binding.CharacterDigest; break;
+                case "source":
+                case "source-missing":
+                    string captureDigest = ReadGradeEnvironment(copy, fixture.Workspace).CaptureDigest.Replace("sha256:", "");
+                    string archive = Path.Combine(copy, SnapshotGradeFiles(copy).Single(row => row.Value == captureDigest).Key);
+                    if (fault == "source-missing") File.Delete(archive);
+                    else
+                    {
+                        byte[] bytes = File.ReadAllBytes(archive);
+                        bytes[^1] ^= 1;
+                        File.WriteAllBytes(archive, bytes);
+                    }
+                    break;
+                default: Assert.Fail("Unknown grade binding fault: " + fault); break;
+            }
             File.WriteAllText(record, json.ToJsonString());
             var before = SnapshotGradeFiles(copy);
             var ambient = new NoAmbientGradeSources();
-            var service = new OwnerBoundCharacterCareerInitiationService(store, owners, new CharacterCareerInitiationAuthorityResolver(ambient));
-            Assert.IsNull(service.Read(owners.Capture(), fixture.Workspace, BenefitSelection(Masking)));
-            var result = service.Commit(owners.Capture(), plan);
-            Assert.IsFalse(result.Outcome is CharacterCareerInitiationOutcome.Applied or CharacterCareerInitiationOutcome.Replayed);
+            var reader = new OwnerBoundCharacterCareerMagicReader(store, owners, ambient,
+                new OwnerBoundCharacterCareerPowerService(store, owners, new OwnerManagedCareerPowerAuthorityResolver(ambient)));
+            Assert.IsNull(reader.Read(owners.Capture(), fixture.Workspace), fault);
+            if (plan is not null)
+            {
+                var service = new OwnerBoundCharacterCareerInitiationService(store, owners, new CharacterCareerInitiationAuthorityResolver(ambient));
+                Assert.IsNull(service.Read(owners.Capture(), fixture.Workspace, BenefitSelection(Masking)));
+                var result = service.Commit(owners.Capture(), plan);
+                Assert.IsFalse(result.Outcome is CharacterCareerInitiationOutcome.Applied or CharacterCareerInitiationOutcome.Replayed);
+            }
             Assert.AreEqual(0, ambient.Reads);
             AssertGradeFiles(before, copy);
         }
