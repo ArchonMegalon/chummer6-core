@@ -17,4 +17,10 @@ public sealed record CharacterCareerMagicRead(CharacterCareerMagicBinding Bindin
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public CharacterCareerInitiationFamily Family { get; init; }
+
+    /// <summary>Current owned SR5 metamagics under Binding; null means unavailable, not empty.
+    /// InstanceXml retains the original owner, name and acquisition grade. Both effect arrays
+    /// contain the same current effects: this read does not describe a proposed grade purchase.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCareerInitiationMetamagicRecompilation>? OwnedMetamagics { get; init; }
 }
