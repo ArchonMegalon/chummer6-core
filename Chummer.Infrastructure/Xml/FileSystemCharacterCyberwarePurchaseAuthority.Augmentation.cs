@@ -563,6 +563,84 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority : ICha
 
     private static readonly Guid ExConQualityId = new("4fe8fa5e-e31b-4126-a880-3e719a0a5820");
 
+    private static readonly Guid ErasedQualityId = new("07f1833e-e5e0-41e1-91de-9044b2f48367");
+
+    private static bool TryReadNativeErasedCyberwareState(XElement character,
+        ICharacterSourceDataContext context, ref string authority)
+    {
+        // This is the one ordinary native Career graph whose saved effect is proven
+        // to affect reputation only. Do not turn it into a type/name allowlist or
+        // admit additional qualities, conditional effects, or price/Essence stacks.
+        if (!ExactLeaf(character, "gameedition", "SR5")
+            || !TryReadScalar(character, "settings", out string profileId)
+            || !NativeSr5CreationProfiles.IsNativeProfile(profileId)
+            || !ExactLeaf(character, "settings", profileId)
+            || character.Elements().Count(node => node.Name.LocalName == "created") != 1
+            || !TryReadBoolean(character, "created", out bool created) || !created
+            || !TrySingleRow("qualities", "quality", out var quality)
+            || !TrySingleRow("improvements", "improvement", out var effect)
+            || !Guid.TryParseExact(ReadOptionalScalar(quality, "guid"), "D", out var owner)
+            || owner == Guid.Empty
+            || character.Descendants().Count(node => node.Name.LocalName == "guid"
+                && Guid.TryParse(node.Value, out var id) && id == owner) != 1)
+            return false;
+
+        try
+        {
+            var sourceId = ErasedQualityId;
+            if (!ExactLeaf(quality, "sourceid", sourceId.ToString("D"))
+                || !context.TryResolveCareerQualitySource(sourceId, out var source) || source is null
+                || source.SourceId != sourceId || source.Name != "Erased" || source.SourceBook != "RF"
+                || !CharacterCreationFinalizationDigest.IsCanonical(source.SourceInputsDigest)
+                || !CharacterCreationFinalizationDigest.IsCanonical(source.ProfileInputsDigest)
+                || !CharacterCreationFinalizationDigest.IsCanonical(source.CustomDataInputsDigest)) return false;
+
+            // Compare the entire enabled, unambiguous resolved source, including its
+            // sole bonus. A renamed or amended definition cannot grant this exception.
+            var canonical = XElement.Parse("""
+                <quality><id>07f1833e-e5e0-41e1-91de-9044b2f48367</id><name>Erased</name>
+                <karma>8</karma><category>Positive</category><bonus><erased /></bonus>
+                <source>RF</source><page>146</page></quality>
+                """);
+            if (!XNode.DeepEquals(XElement.Parse(source.RawSourceXml), canonical)) return false;
+
+            // Rebuild using the same writer as Career. The current comparators check
+            // the complete instance and all owned effects without editing saved XML.
+            if (!CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(
+                    source.RawSourceXml, sourceId, owner, null, true, out _, out var expected, out var effects)
+                || effects.Length != 1 || !ExactLeaf(effects[0], "improvementttype", "Erased")
+                || quality.Descendants().Any(n => n.Name.Namespace != XNamespace.None || n.HasAttributes
+                    || n.Nodes().Any(node => node is not (XText or XElement)))
+                || quality.Elements().Any(n => (n.Name.LocalName is "notes" or "notesColor" or "print") && n.HasElements)
+                || quality.Element("print") is not null && !TryReadBoolean(quality, "print", out _)
+                || effect.Elements().Any(n => n.Name.Namespace != XNamespace.None || n.Nodes().Any(node => node is not XText))
+                || !CharacterCurrentRuleEnvironmentConsumers.SameCurrentInstance1960(quality, expected)
+                || !CharacterCurrentRuleEnvironmentConsumers.SameCurrentEffects1960([effect], effects))
+                return false;
+
+            authority += "\0" + AugmentationDigest(new { Schema = "native-cyberware-erased/v1", Source = source });
+            return true;
+        }
+        catch (Exception exception) when (IsAugmentationDataFailure(exception))
+        {
+            return false;
+        }
+
+        bool TrySingleRow(string container, string name, out XElement row)
+        {
+            row = null!;
+            if (character.Elements().Where(node => node.Name.LocalName == container).ToArray() is not [var group]
+                || group.Name != container || group.HasAttributes || group.Nodes().ToArray() is not [XElement child]
+                || child.Name != name || child.HasAttributes || child.Nodes().Any(node => node is not XElement)) return false;
+            row = child;
+            return true;
+        }
+
+        static bool ExactLeaf(XElement parent, string name, string expected)
+            => parent.Elements().Count(node => node.Name.LocalName == name) == 1
+                && TryReadScalar(parent, name, out string value) && value == expected;
+    }
+
     private static bool HasSelectedAugmentationCustomData(XElement root)
     {
         var containers = root.Elements("customdatadirectorynames").Take(2).ToArray();

@@ -19,6 +19,8 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
     private const string SimrigId = "ed88f785-7d61-43ec-b4ed-0ebb94736f5e";
     private const string SkilljackId = "d31497dd-2be9-4b8a-808f-3ced36287c0c";
     private const string StandardGradeId = "23382221-fd16-44ec-8da7-9b935ed2c1ee";
+    private const string TasteBoosterId = "99128200-57f7-4ea1-ba48-7bae7215d6bb";
+    private const string ErasedId = "07f1833e-e5e0-41e1-91de-9044b2f48367";
     private const string HoleSourceId = "b57eadaa-7c3b-4b80-8d79-cbbd922c1196";
     private static readonly Guid s_InstanceId = Guid.Parse("11111111-1111-4111-8111-111111111111");
     private static readonly Guid s_ExpenseId = Guid.Parse("22222222-2222-4222-8222-222222222222");
@@ -87,6 +89,338 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
             Assert.AreEqual(xml, afterReview.Document.Content, "Review must not purchase or save anything.");
             Assert.AreEqual(reopened.ContentRevision, afterReview.ContentRevision);
             Assert.AreEqual(reopened.SavedRevision, afterReview.SavedRevision);
+        });
+    }
+
+    [TestMethod]
+    public void Native_priority_career_reopen_with_Erased_can_purchase_discounted_Taste_Booster()
+    {
+        WithNativePrioritySource(dataPath =>
+        {
+            string directory = Path.Combine(Path.GetDirectoryName(dataPath)!, "workspaces");
+            var store = new FileWorkspaceStore(directory);
+            string xml = NativePriorityCareerWithErasedXml(dataPath);
+            var id = store.Create(new WorkspaceDocument(xml, RulesetId: "sr5"));
+            var initial = store.Get(id).Value!;
+            Assert.IsTrue(store.SaveCheckpoint(id, initial.ContentRevision).Success);
+            var reopened = new FileWorkspaceStore(directory).Get(id).Value!;
+            Assert.AreEqual(xml, reopened.Document.Content);
+            Assert.AreEqual(reopened.ContentRevision, reopened.SavedRevision);
+            var before = XElement.Parse(reopened.Document.Content);
+            Assert.AreEqual("True", before.Element("created")!.Value);
+            Assert.AreEqual("0", before.Element("karma")!.Value);
+            Assert.IsNull(before.Element("excon"));
+            Assert.IsFalse(before.Element("cyberwares")!.HasElements);
+            var quality = before.Element("qualities")!.Elements("quality").Single();
+            var effect = before.Element("improvements")!.Elements("improvement").Single();
+            Assert.AreEqual(ErasedId, quality.Element("sourceid")!.Value);
+            Assert.AreEqual("Erased", quality.Element("name")!.Value);
+            Assert.AreEqual("Selected", quality.Element("qualitysource")!.Value);
+            Assert.IsTrue(XNode.DeepEquals(XElement.Parse("<bonus><erased /></bonus>"), quality.Element("bonus")));
+            Assert.AreEqual("Erased", effect.Element("improvementttype")!.Value);
+            Assert.AreEqual("Quality", effect.Element("improvementsource")!.Value);
+            Assert.AreEqual(quality.Element("guid")!.Value, effect.Element("sourcename")!.Value);
+            Assert.AreEqual("1", effect.Element("enabled")!.Value);
+            Assert.AreEqual("0", effect.Element("val")!.Value);
+
+            // Both the phone's ordinary Cyberware API and the typed augmentation API must
+            // admit this saved graph without dropping its unrelated quality effect.
+            var authority = CreateAuthority(dataPath: dataPath);
+            var ordinary = authority.Prepare(reopened.Document.Content, reopened.ContentRevision);
+            Assert.IsTrue(ordinary.Exact, string.Join("; ", ordinary.Blockers));
+            Assert.IsFalse(ordinary.ExCon);
+            var ordinarySelection = new CharacterCyberwarePurchaseSelection(new(Guid.Parse(TasteBoosterId)),
+                new(Guid.Parse(StandardGradeId)), 2, 0, false, -20m, false);
+            var ordinaryQuote = authority.Quote(ordinary, ordinarySelection);
+            Assert.IsTrue(ordinaryQuote.Exact, ordinaryQuote.BlockReason);
+            Assert.AreEqual(6_000m, ordinaryQuote.BaseCost);
+            Assert.AreEqual(4_800m, ordinaryQuote.ChargedCost);
+            Assert.AreEqual(0.2m, ordinaryQuote.InstalledEssence);
+
+            var ordinaryPurchased = authority.Commit(reopened.Document.Content, reopened.ContentRevision,
+                Command(ordinary, ordinaryQuote, ordinarySelection));
+            Assert.IsTrue(ordinaryPurchased.Committed, ordinaryPurchased.BlockReason);
+            Assert.AreEqual(reopened.ContentRevision + 1, ordinaryPurchased.NewContentRevision);
+            Assert.AreEqual(-4_800m, ordinaryPurchased.NuyenDelta);
+            var ordinarySaved = XElement.Parse(ordinaryPurchased.CharacterXml);
+            Assert.AreEqual(221m, decimal.Parse(ordinarySaved.Element("nuyen")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("0", ordinarySaved.Element("karma")!.Value);
+            Assert.IsTrue(XNode.DeepEquals(before.Element("qualities"), ordinarySaved.Element("qualities")));
+            Assert.IsTrue(XNode.DeepEquals(before.Element("improvements"), ordinarySaved.Element("improvements")));
+            var ordinaryWare = ordinarySaved.Element("cyberwares")!.Elements("cyberware").Single();
+            Assert.AreEqual(s_InstanceId.ToString("D"), ordinaryWare.Element("guid")!.Value);
+            Assert.AreEqual(TasteBoosterId, ordinaryWare.Element("sourceid")!.Value);
+            var ordinaryExpense = ordinarySaved.Element("expenses")!.Elements("expense").Single();
+            Assert.AreEqual(s_ExpenseId.ToString("D"), ordinaryExpense.Element("guid")!.Value);
+            Assert.AreEqual(-4_800m, decimal.Parse(ordinaryExpense.Element("amount")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("Nuyen", ordinaryExpense.Element("type")!.Value);
+            Assert.AreEqual("AddCyberware", ordinaryExpense.Element("undo")!.Element("nuyentype")!.Value);
+            Assert.AreEqual(ordinaryWare.Element("guid")!.Value, ordinaryExpense.Element("undo")!.Element("objectid")!.Value);
+            Assert.IsNotNull(ordinaryPurchased.UndoReceipt);
+            var ordinaryReceipt = ordinaryPurchased.UndoReceipt!;
+            Assert.AreEqual(s_InstanceId, ordinaryReceipt.InstanceId.Value);
+            Assert.AreEqual(s_ExpenseId, ordinaryReceipt.ExpenseId);
+            Assert.AreEqual(ordinaryPurchased.NewContentRevision, ordinaryReceipt.ContentRevision);
+            Assert.AreEqual(ordinaryPurchased.NewCharacterDigest, ordinaryReceipt.CharacterDigest);
+
+            var ordinaryUndoAuthority = CreateAuthority(dataPath: dataPath);
+            AssertUndoBlocked(ordinaryUndoAuthority, ordinaryPurchased.CharacterXml,
+                ordinaryPurchased.NewContentRevision + 1, ordinaryReceipt);
+            var ordinaryUndone = ordinaryUndoAuthority.Undo(ordinaryPurchased.CharacterXml,
+                ordinaryPurchased.NewContentRevision, new CharacterCyberwarePurchaseUndoCommand(ordinaryReceipt));
+            Assert.IsTrue(ordinaryUndone.Committed, ordinaryUndone.BlockReason);
+            Assert.AreEqual(ordinaryPurchased.NewContentRevision + 1, ordinaryUndone.NewContentRevision);
+            Assert.AreEqual(4_800m, ordinaryUndone.NuyenDelta);
+            var ordinaryRestored = XElement.Parse(ordinaryUndone.CharacterXml);
+            Assert.AreEqual(5_021m, decimal.Parse(ordinaryRestored.Element("nuyen")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("0", ordinaryRestored.Element("karma")!.Value);
+            Assert.IsFalse(ordinaryRestored.Element("cyberwares")!.Elements("cyberware").Any());
+            Assert.IsFalse(ordinaryRestored.Element("expenses")!.Elements("expense").Any());
+            Assert.IsTrue(XNode.DeepEquals(before.Element("qualities"), ordinaryRestored.Element("qualities")));
+            Assert.IsTrue(XNode.DeepEquals(before.Element("improvements"), ordinaryRestored.Element("improvements")));
+
+            var preparation = authority.PrepareAugmentation(reopened.Document.Content, reopened.ContentRevision,
+                CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+            Assert.AreEqual(0, preparation.Blockers.Count);
+            Assert.AreEqual(NativeSr5CreationProfiles.Priority, preparation.SettingsProfileId);
+            Assert.AreEqual(5_021m, preparation.AvailableNuyen);
+            Assert.IsFalse(preparation.ExCon);
+            Assert.IsNull(preparation.EssenceHoleRating);
+            Assert.IsNull(preparation.EssenceAntiHoleRating);
+            var selection = AugmentationSelection(preparation, "Taste Booster", "Standard") with
+                { Rating = 2, MarkupPercent = -20m };
+            Assert.AreEqual(Guid.Parse(TasteBoosterId), selection.SourceId);
+            Assert.AreEqual(Guid.Parse(StandardGradeId), selection.GradeId);
+            var quote = authority.QuoteAugmentation(preparation, selection);
+            Assert.IsTrue(quote.Allowed, quote.BlockReason);
+            Assert.AreEqual("Standard", quote.GradeName);
+            Assert.AreEqual(4_800m, quote.ChargedCost);
+            Assert.AreEqual(-4_800m, quote.NuyenDelta);
+            Assert.AreEqual(0.2m, quote.InstalledEssence);
+            Assert.AreEqual(0, quote.Effects.Count);
+
+            var command = AugmentationCommand(preparation, quote);
+            var purchased = authority.MaterializeAugmentation(reopened.Document.Content, reopened.ContentRevision, command);
+            Assert.IsTrue(purchased.Applied, purchased.BlockReason);
+            var saved = XElement.Parse(purchased.CharacterXml);
+            Assert.AreEqual(221m, decimal.Parse(saved.Element("nuyen")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("0", saved.Element("karma")!.Value);
+            Assert.IsTrue(XNode.DeepEquals(before.Element("qualities"), saved.Element("qualities")));
+            Assert.IsTrue(XNode.DeepEquals(before.Element("improvements"), saved.Element("improvements")));
+            var ware = saved.Element("cyberwares")!.Elements("cyberware").Single();
+            Assert.AreEqual(command.NewInstanceIds.Single().ToString("D"), ware.Element("guid")!.Value);
+            Assert.AreEqual(TasteBoosterId, ware.Element("sourceid")!.Value);
+            Assert.AreEqual("Taste Booster", ware.Element("name")!.Value);
+            Assert.AreEqual("2", ware.Element("rating")!.Value);
+            Assert.AreEqual("Standard", ware.Element("grade")!.Value);
+            Assert.AreEqual("0.2", ware.Element("ess")!.Value);
+            var expense = saved.Element("expenses")!.Elements("expense").Single();
+            Assert.AreEqual(-4_800m, decimal.Parse(expense.Element("amount")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("Nuyen", expense.Element("type")!.Value);
+            Assert.AreEqual(ware.Element("guid")!.Value, expense.Element("undo")!.Element("objectid")!.Value);
+            var afterPurchase = CreateAuthority(dataPath: dataPath).PrepareAugmentation(purchased.CharacterXml,
+                reopened.ContentRevision + 1, CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(afterPurchase.Exact, string.Join("; ", afterPurchase.Blockers));
+
+            var afterReview = new FileWorkspaceStore(directory).Get(id).Value!;
+            Assert.AreEqual(xml, afterReview.Document.Content, "Review and materialization must not write the workspace.");
+            Assert.AreEqual(reopened.ContentRevision, afterReview.ContentRevision);
+            Assert.AreEqual(reopened.SavedRevision, afterReview.SavedRevision);
+        });
+    }
+
+    [TestMethod]
+    public void Native_priority_Erased_discounted_Taste_Booster_store_commit_recovers_original_receipt_after_reopen()
+    {
+        WithNativePrioritySource(dataPath =>
+        {
+            string directory = Path.Combine(Path.GetDirectoryName(dataPath)!, "workspaces");
+            var owner = OwnerScope.LocalSingleUser;
+            var store = new FileWorkspaceStore(directory);
+            string xml = NativePriorityCareerWithErasedXml(dataPath);
+            var before = XElement.Parse(xml);
+            var id = store.Create(new WorkspaceDocument(xml, RulesetId: "sr5"));
+            var initial = store.Get(id).Value!;
+            Assert.IsTrue(store.SaveCheckpoint(id, initial.ContentRevision).Success);
+            var saved = store.Get(id).Value!;
+            var authority = CreateAuthority(dataPath: dataPath);
+            var preparation = authority.PrepareAugmentation(saved.Document.Content, saved.ContentRevision,
+                CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(preparation.Exact, string.Join("; ", preparation.Blockers));
+            var selection = AugmentationSelection(preparation, "Taste Booster", "Standard") with
+                { Rating = 2, MarkupPercent = -20m };
+            var quote = authority.QuoteAugmentation(preparation, selection);
+            Assert.IsTrue(quote.Allowed, quote.BlockReason);
+            Assert.AreEqual(4_800m, quote.ChargedCost);
+            var command = AugmentationCommand(preparation, quote) with
+                { Binding = new(owner.NormalizedValue, id.Value, Guid.NewGuid()) };
+
+            var result = store.CommitAugmentationPurchase(owner, id, command, authority);
+            Assert.IsFalse(result.RejectedBeforeWrite, result.RejectionReason);
+            var committed = store.Get(id).Value!;
+            var original = authority.LookupAugmentation(committed.Document.Content, command);
+            Assert.IsTrue(original.AlreadyApplied, original.BlockReason);
+            Assert.IsNotNull(original.Receipt);
+
+            // A returned write alone is not success: recover the original command
+            // and its durable receipt through fresh store and authority instances.
+            var reopenedStore = new FileWorkspaceStore(directory);
+            var reopened = reopenedStore.Get(id).Value!;
+            var recoveredAuthority = CreateAuthority(dataPath: dataPath);
+            var recovered = recoveredAuthority.LookupAugmentation(reopened.Document.Content, command);
+            Assert.IsTrue(recovered.AlreadyApplied, recovered.BlockReason);
+            Assert.IsFalse(recovered.Applied);
+            Assert.IsNotNull(recovered.Receipt);
+            Assert.AreEqual(System.Text.Json.JsonSerializer.Serialize(original.Receipt),
+                System.Text.Json.JsonSerializer.Serialize(recovered.Receipt));
+            var receipt = recovered.Receipt!;
+            Assert.AreEqual(command.Binding, receipt.Binding);
+            Assert.AreEqual(Guid.Parse(TasteBoosterId), receipt.SourceId);
+            Assert.AreEqual(Guid.Parse(StandardGradeId), receipt.GradeId);
+            Assert.AreEqual(command.NewExpenseId, receipt.ExpenseId);
+            Assert.IsTrue(command.NewInstanceIds.SequenceEqual(receipt.InstanceIds));
+            Assert.AreEqual(-4_800m, receipt.NuyenDelta);
+            Assert.AreEqual(saved.ContentRevision, receipt.PreviousContentRevision);
+            Assert.AreEqual(saved.ContentRevision + 1, receipt.NewContentRevision);
+            Assert.AreEqual(receipt.NewContentRevision, reopened.ContentRevision);
+            Assert.AreEqual(reopened.ContentRevision, reopened.SavedRevision);
+            Assert.AreEqual(committed.Document.Content, reopened.Document.Content);
+            var coldRecovery = recoveredAuthority.LookupAugmentation(reopened.Document.Content, command.Binding);
+            Assert.IsTrue(coldRecovery.AlreadyApplied, coldRecovery.BlockReason);
+            Assert.AreEqual(receipt.ReceiptDigest, coldRecovery.Receipt!.ReceiptDigest);
+            Assert.IsNotNull(coldRecovery.Receipt.Command);
+            Assert.AreEqual(selection, coldRecovery.Receipt.Command!.Selection);
+
+            var replay = reopenedStore.CommitAugmentationPurchase(owner, id, command, recoveredAuthority);
+            Assert.IsFalse(replay.RejectedBeforeWrite, replay.RejectionReason);
+            var afterReplay = new FileWorkspaceStore(directory).Get(id).Value!;
+            Assert.AreEqual(reopened.Document.Content, afterReplay.Document.Content);
+            Assert.AreEqual(reopened.ContentRevision, afterReplay.ContentRevision);
+            Assert.AreEqual(reopened.SavedRevision, afterReplay.SavedRevision);
+            var purchased = XElement.Parse(afterReplay.Document.Content);
+            Assert.AreEqual(221m, decimal.Parse(purchased.Element("nuyen")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("0", purchased.Element("karma")!.Value);
+            Assert.IsTrue(XNode.DeepEquals(before.Element("qualities"), purchased.Element("qualities")));
+            Assert.IsTrue(XNode.DeepEquals(before.Element("improvements"), purchased.Element("improvements")));
+            var ware = purchased.Element("cyberwares")!.Elements("cyberware").Single();
+            Assert.AreEqual(command.NewInstanceIds.Single().ToString("D"), ware.Element("guid")!.Value);
+            Assert.AreEqual(TasteBoosterId, ware.Element("sourceid")!.Value);
+            Assert.AreEqual("2", ware.Element("rating")!.Value);
+            Assert.AreEqual("Standard", ware.Element("grade")!.Value);
+            Assert.AreEqual("0.2", ware.Element("ess")!.Value);
+            var expense = purchased.Element("expenses")!.Elements("expense").Single();
+            Assert.AreEqual(command.NewExpenseId.ToString("D"), expense.Element("guid")!.Value);
+            Assert.AreEqual(-4_800m, decimal.Parse(expense.Element("amount")!.Value, CultureInfo.InvariantCulture));
+            Assert.AreEqual("Nuyen", expense.Element("type")!.Value);
+            Assert.AreEqual(ware.Element("guid")!.Value, expense.Element("undo")!.Element("objectid")!.Value);
+            Assert.AreEqual(command.Binding.OperationId.ToString("D"),
+                purchased.Element("augmentationpurchases")!.Elements("purchase").Single().Attribute("operation")!.Value);
+        });
+    }
+
+    [DataTestMethod]
+    [DataRow("missing-quality")]
+    [DataRow("duplicate-quality")]
+    [DataRow("empty-quality-id")]
+    [DataRow("unknown-quality-source")]
+    [DataRow("wrong-quality-name")]
+    [DataRow("wrong-quality-definition")]
+    [DataRow("forged-quality-bonus")]
+    [DataRow("missing-effect")]
+    [DataRow("duplicate-effect")]
+    [DataRow("unknown-effect")]
+    [DataRow("extra-price-effect")]
+    [DataRow("extra-essence-effect")]
+    [DataRow("wrong-owner")]
+    [DataRow("empty-owner")]
+    [DataRow("malformed-owner")]
+    [DataRow("duplicate-owner")]
+    [DataRow("wrong-source")]
+    [DataRow("disabled-effect")]
+    [DataRow("malformed-enabled")]
+    [DataRow("duplicate-enabled")]
+    [DataRow("nested-enabled")]
+    [DataRow("missing-value")]
+    [DataRow("malformed-value")]
+    [DataRow("forged-value")]
+    [DataRow("forged-target")]
+    public void Native_priority_Erased_does_not_admit_unproven_effects_or_quality_bindings(string mutation)
+    {
+        WithNativePrioritySource(dataPath =>
+        {
+            string baselineXml = NativePriorityCareerWithErasedXml(dataPath);
+            var authority = CreateAuthority(dataPath: dataPath);
+            var baseline = authority.PrepareAugmentation(baselineXml, 1, CharacterAugmentationKind.Cyberware);
+            Assert.IsTrue(baseline.Exact, string.Join("; ", baseline.Blockers));
+            var selection = AugmentationSelection(baseline, "Taste Booster", "Standard") with
+                { Rating = 2, MarkupPercent = -20m };
+            Assert.IsTrue(authority.QuoteAugmentation(baseline, selection).Allowed);
+            var root = XElement.Parse(baselineXml);
+            var quality = root.Element("qualities")!.Elements("quality").Single();
+            var effect = root.Element("improvements")!.Elements("improvement").Single();
+            switch (mutation)
+            {
+                case "missing-quality": quality.Remove(); break;
+                case "duplicate-quality": quality.AddAfterSelf(new XElement(quality)); break;
+                case "empty-quality-id": quality.SetElementValue("guid", Guid.Empty); break;
+                case "unknown-quality-source": quality.SetElementValue("sourceid", s_InstanceId); break;
+                case "wrong-quality-name": quality.SetElementValue("name", "Forged Erased"); break;
+                case "wrong-quality-definition":
+                    var context = new FileSystemCharacterSourceDataResolver(new OverlayCatalog(dataPath, enabled: false))
+                        .TryCreateContext(baselineXml);
+                    Assert.IsNotNull(context);
+                    Assert.IsTrue(context.TryResolveCareerQualitySource(Guid.Parse("68cfe94a-fa7e-4129-a9b9-b5d73e3ced99"), out var alternate));
+                    Assert.IsNotNull(alternate);
+                    Assert.AreEqual("Ambidextrous", alternate.Name);
+                    Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(alternate.RawSourceXml,
+                        alternate.SourceId, Guid.Parse(quality.Element("guid")!.Value), 2, true,
+                        out _, out var alternateQuality, out _));
+                    // A valid canonical quality identity cannot authorize another quality's effect.
+                    quality.ReplaceWith(alternateQuality);
+                    break;
+                case "forged-quality-bonus": quality.Element("bonus")!.Add(new XElement("cyberwareesscost", "50")); break;
+                case "missing-effect": effect.Remove(); break;
+                case "duplicate-effect": effect.AddAfterSelf(new XElement(effect)); break;
+                case "unknown-effect": effect.SetElementValue("improvementttype", "UnknownEffect"); break;
+                case "extra-price-effect":
+                case "extra-essence-effect":
+                    var extra = new XElement(effect);
+                    extra.SetElementValue("improvementttype", mutation == "extra-price-effect" ? "BlackMarketDiscount" : "CyberwareEssCost");
+                    extra.SetElementValue("improvedname", mutation == "extra-price-effect" ? "Electronics" : string.Empty);
+                    extra.SetElementValue("val", mutation == "extra-price-effect" ? "0" : "50");
+                    effect.AddAfterSelf(extra);
+                    break;
+                case "wrong-owner": effect.SetElementValue("sourcename", s_InstanceId); break;
+                case "empty-owner": effect.SetElementValue("sourcename", Guid.Empty); break;
+                case "malformed-owner": effect.SetElementValue("sourcename", "not-a-guid"); break;
+                case "duplicate-owner": effect.Add(new XElement(effect.Element("sourcename")!)); break;
+                case "wrong-source": effect.SetElementValue("improvementsource", "Cyberware"); break;
+                case "disabled-effect": effect.SetElementValue("enabled", "False"); break;
+                case "malformed-enabled": effect.SetElementValue("enabled", "unknown"); break;
+                case "duplicate-enabled": effect.Add(new XElement(effect.Element("enabled")!)); break;
+                case "nested-enabled": effect.Element("enabled")!.ReplaceNodes(new XElement("value", "1")); break;
+                case "missing-value": effect.Element("val")!.Remove(); break;
+                case "malformed-value": effect.SetElementValue("val", "not-a-number"); break;
+                case "forged-value": effect.SetElementValue("val", "1"); break;
+                case "forged-target": effect.SetElementValue("target", "ESS"); break;
+                default: Assert.Fail($"Unknown mutation: {mutation}"); break;
+            }
+            string xml = root.ToString(SaveOptions.DisableFormatting);
+            var preparation = authority.PrepareAugmentation(xml, 1, CharacterAugmentationKind.Cyberware);
+            Assert.IsFalse(preparation.Exact, mutation);
+            Assert.IsTrue(preparation.Blockers.Count > 0, mutation);
+            var quote = authority.QuoteAugmentation(preparation, selection);
+            Assert.IsFalse(quote.Allowed, mutation);
+            Assert.AreEqual(preparation.Blockers[0], quote.BlockReason);
+            Assert.AreEqual(xml, preparation.CharacterXml);
+
+            var ordinary = authority.Prepare(xml, 1);
+            Assert.IsFalse(ordinary.Exact, mutation);
+            var ordinaryQuote = authority.Quote(ordinary, new(new(Guid.Parse(TasteBoosterId)),
+                new(Guid.Parse(StandardGradeId)), 2, 0, false, -20m, false));
+            Assert.IsFalse(ordinaryQuote.Exact, mutation);
+            Assert.AreEqual(ordinary.Blockers[0], ordinaryQuote.BlockReason);
         });
     }
 
@@ -1411,6 +1745,35 @@ public sealed class FileSystemCharacterCyberwarePurchaseAuthorityTests
         root.Element("customdatadirectorynames")!.Add(new XElement("directoryname", NativeSr5CreationProfiles.PackageDirectory));
         root.Add(new XElement(CharacterCreationLifestyleMechanicsRules.CapabilityElement, CharacterCreationLifestyleMechanicsRules.Capability),
             new XElement("qualities"));
+        return root.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static string NativePriorityCareerWithErasedXml(string dataPath)
+    {
+        var root = XElement.Parse(NativePriorityCareerXml());
+        var resolver = new FileSystemCharacterSourceDataResolver(new OverlayCatalog(dataPath, enabled: false));
+        var context = resolver.TryCreateContext(root.ToString(SaveOptions.DisableFormatting));
+        Assert.IsNotNull(context);
+        Assert.IsTrue(context.TryResolveCareerQualitySource(Guid.Parse(ErasedId), out var source));
+        Assert.IsNotNull(source);
+        Assert.AreEqual("Erased", source.Name);
+        Assert.AreEqual("RF", source.SourceBook);
+        Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(source.RawSourceXml,
+            source.SourceId, Guid.Parse("44444444-4444-4444-8444-444444444444"), null, true,
+            out var definition, out var quality, out var improvements));
+        Assert.AreEqual(8, definition.BaseKarma);
+        Assert.IsTrue(CharacterCareerQualityRules.TryCalculateOrdinaryCurrentPrice(CharacterCareerQualityOperation.AcquireLevel,
+            definition, new CharacterCareerQualitySettings(1, false, false), 0, out int cost, out int karmaDelta));
+        Assert.AreEqual(16, cost);
+        Assert.AreEqual(-16, karmaDelta);
+        Assert.AreEqual(1, improvements.Length);
+        // Purchase-relevant state after Career acquisition (16 -> 0 Karma) and
+        // the subsequent +1 Nuyen adjustment. Keep the production writer's full
+        // quality/effect shape, including enabled=1 and its quality-instance owner.
+        root.SetElementValue("karma", 16 + karmaDelta);
+        root.SetElementValue("nuyen", "5021");
+        root.Element("qualities")!.Add(quality);
+        root.Element("improvements")!.Add(improvements);
         return root.ToString(SaveOptions.DisableFormatting);
     }
 
