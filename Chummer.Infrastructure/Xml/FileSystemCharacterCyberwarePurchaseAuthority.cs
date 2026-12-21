@@ -61,6 +61,7 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
         decimal nuyen = 0m;
         bool exCon = false;
         bool adapsin = false;
+        bool savedImprovementsRequireProof = false;
         int? hole = null;
         int? antiHole = null;
         var settings = new CharacterCyberwarePurchaseSettings(false, false, 0m, false, 0m, 0, false, []);
@@ -82,9 +83,13 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
             if ((legacyV1 || !NativeSr5CreationProfiles.IsNativeProfile(profileId))
                 && !TryReadBoolean(root, "excon", out exCon))
                 blockers.Add("The saved character has no unique Ex-Con availability state.");
-            if (root.Elements("improvements").Take(2).Count() > 1
-                || !creation && !installedCommerce && !(augmentation && adapsin)
-                    && root.Elements("improvements").Any(container => container.Elements().Any()))
+            savedImprovementsRequireProof = !creation && !installedCommerce && !(augmentation && adapsin)
+                && (root.Elements("improvements").Any(container => container.Elements().Any())
+                    // The owner also requires proof if its expected effect went missing.
+                    || !legacyV1 && NativeSr5CreationProfiles.IsNativeProfile(profileId)
+                        && root.Elements("qualities").Elements("quality").Elements("sourceid")
+                            .Any(id => Guid.TryParse(id.Value, out var value) && value == ErasedQualityId));
+            if (root.Elements("improvements").Take(2).Count() > 1)
             {
                 blockers.Add(CharacterCyberwarePurchaseBlockers.ImprovementsUnsupported);
             }
@@ -190,6 +195,13 @@ public sealed partial class FileSystemCharacterCyberwarePurchaseAuthority :
                     blockers.Add(catalogBlocker ?? CharacterCyberwarePurchaseBlockers.SourceAuthorityUnavailable);
             }
         }
+
+        // Keep v1's blanket blocker and all historical formulas. Only a source-bound,
+        // native Career quality graph proven irrelevant to price and Essence may pass.
+        if (savedImprovementsRequireProof
+            && (legacyV1 || context is null
+                || !TryReadNativeErasedCyberwareState(root!, context, ref settingsAuthority)))
+            blockers.Add(CharacterCyberwarePurchaseBlockers.ImprovementsUnsupported);
 
         if (entries.Count == 0)
             blockers.Add(CharacterCyberwarePurchaseBlockers.CatalogEmpty);
