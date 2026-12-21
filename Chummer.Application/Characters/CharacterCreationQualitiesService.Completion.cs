@@ -11,14 +11,21 @@ public sealed partial class CharacterCreationQualitiesService
         WorkspaceStoredDocument workspace)
     {
         using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
-        var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForCompositeEdit(workspace, _resolver, _completionQueries);
-        if (loaded.Value is not { Skills.CompositeBaseline: { } baseline } inputs)
-            return new(loaded.Outcome, null, loaded.Blockers);
+        if (_completionQueries is null)
+            return Blocked<CharacterCreationQualitiesState>(CharacterCreationFoundationOutcomes.Blocked,
+                CharacterCreationCompositeBaselineReader.RebaseRequired);
+
+        // A saved proposal can require the original character, live sourcebooks and a
+        // versioned rules evaluation. Observe its exact choices under the current lease.
+        // This digest is for display only. Preview and commit admit edits separately.
+        var reviewed = OwnerBoundCharacterCreationCompletionReader.ObserveCompositeWithInputs(
+            workspace, _resolver, _completionQueries, CancellationToken.None, out var inputs,
+            (_store as OwnerBoundCreationWorkspaceStore)?.AdmittedOwnerId(workspace.Id));
+        if (inputs?.Skills.CompositeBaseline is not { } baseline)
+            return new(reviewed.Outcome, null, reviewed.Blockers);
         var qualities = inputs.Lifestyles.Qualities;
         var preview = CharacterCreationQualitiesRules.Evaluate(new(
             qualities.Binding, qualities.Authority, baseline.Selections.QualityOptionIds));
-        var reviewed = OwnerBoundCharacterCreationCompletionReader.ReviewCompositeEdit(
-            workspace, inputs, baseline.Selections, CharacterCreationCompositeEditStage.None);
         // The ordinary draft, if present, is historical. Bind the effective
         // choices to the same full review that validated this saved build.
         if (reviewed is { Outcome: CharacterCreationFoundationOutcomes.Success, Blockers.Count: 0, Value: { } accepted }
@@ -36,7 +43,10 @@ public sealed partial class CharacterCreationQualitiesService
         var state = new CharacterCreationQualitiesState(CharacterCreationQualitiesSchemas.StateV1,
             qualities.Binding, qualities.Authority, qualities.PrerequisiteDraft, qualities.Attributes.PendingDraft,
             workspace.Document.AuxiliaryState.CharacterCreationQualitiesDraft, preview, blockers,
-            blockers.Length == 0, string.Empty);
+            blockers.Length == 0, string.Empty)
+        {
+            IsAugmentationContextLocked = CharacterCreationAugmentationContextLock.IsLocked(workspace)
+        };
         state = state with { SnapshotDigest = CharacterCreationQualitiesRules.ComputeStateDigest(state) };
         return new(CharacterCreationFoundationOutcomes.Success, state, blockers);
     }
