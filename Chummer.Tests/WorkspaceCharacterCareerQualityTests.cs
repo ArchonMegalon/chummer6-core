@@ -598,7 +598,9 @@ public sealed class WorkspaceCharacterCareerQualityTests
         Assert.AreEqual(correction.TargetWorkspaceRevision, restored.Binding.WorkspaceRevision);
         Assert.AreEqual(JsonSerializer.Serialize(post), JsonSerializer.Serialize(f.Saved()), "Pure inverse must not claim persistence.");
         int admissions = f.Authority.OpenCount;
-        f.Authority.Current = false;
+        // The inverse needs a live source catalog, but must never ask for
+        // a new purchase decision or reprice a retained effect.
+        f.Authority.CommandCurrent = false;
         var applied = f.Service.Correct(f.Owners.Capture(), correction);
         Assert.AreEqual(CharacterCareerQualityCommitOutcome.Applied, applied.Outcome, applied.Error);
         var durable = f.Saved();
@@ -790,6 +792,21 @@ public sealed class WorkspaceCharacterCareerQualityTests
         Assert.AreEqual(CharacterCareerQualityCommitOutcome.Conflict, service.Correct(f.Owners.Capture(), correction).Outcome);
         Assert.AreEqual(0, adapter.Commits);
         Assert.AreEqual(0, adapter.Reads);
+    }
+
+    [TestMethod]
+    public void Correction_requires_live_source_catalog_even_when_the_inverse_is_retained()
+    {
+        using var f = new Fixture();
+        var purchase = f.Commit(f.Plan());
+        Assert.AreEqual(CharacterCareerQualityCommitOutcome.Applied, purchase.Outcome);
+        var saved = f.Saved();
+        var correction = Correction(saved, purchase.Entry!);
+        f.Authority.Current = false;
+        var result = f.Service.Correct(f.Owners.Capture(), correction);
+        Assert.AreEqual(CharacterCareerQualityCommitOutcome.Unavailable, result.Outcome);
+        Assert.IsNull(result.Entry);
+        Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(f.Saved()));
     }
 
     [TestMethod]
@@ -988,6 +1005,7 @@ public sealed class WorkspaceCharacterCareerQualityTests
         private static readonly string Digest = CharacterCareerQualityGraph.Hash("synthetic quality authority");
         public CharacterCareerQualitySource Source { get; }
         public bool Current = true;
+        public bool CommandCurrent = true;
         public int OpenCount, DisposeCount;
         public TestAuthority(bool negative, bool firstLevel)
         {
@@ -1002,23 +1020,50 @@ public sealed class WorkspaceCharacterCareerQualityTests
         public ICharacterCareerQualityAdmission? Open(OwnerScope owner, WorkspaceStoredDocument saved,
             CharacterCareerQualityIdentity identity, CharacterCareerQualityOperation operation, string runtimeFingerprint)
         {
+            var input = Project(owner, saved, identity, operation, runtimeFingerprint);
+            Interlocked.Increment(ref OpenCount);
+            return new Admission(this, input);
+        }
+
+        // The current store re-reads the live catalog after committing. Keep this
+        // independent of command admission so replay cannot reopen a purchase.
+        public ICharacterCareerQualityCatalogAdmission Read(OwnerScope owner, WorkspaceStoredDocument saved,
+            string runtimeFingerprint)
+        {
+            var identity = new CharacterCareerQualityIdentity(Guid.Parse("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"), Source.SourceId);
+            var candidate = Project(owner, saved, identity, CharacterCareerQualityOperation.AcquireLevel, runtimeFingerprint);
+            return new Catalog(this, candidate);
+        }
+
+        private sealed class Catalog(TestAuthority authority, CharacterCareerQualityInput input)
+            : ICharacterCareerQualityCatalogAdmission
+        {
+            private bool disposed;
+            public CharacterCareerQualityExecutionBinding Binding => input.Binding;
+            public IReadOnlyList<CharacterCareerQualityInput> Candidates { get; } = [input];
+            public bool IsCurrent() => !disposed && authority.Current;
+            public void Dispose() => disposed = true;
+        }
+
+        private CharacterCareerQualityInput Project(OwnerScope owner, WorkspaceStoredDocument saved,
+            CharacterCareerQualityIdentity identity, CharacterCareerQualityOperation operation, string runtimeFingerprint)
+        {
             Assert.IsTrue(CharacterCareerQualityGraph.TryProject(saved.Document.Content, Source, identity, operation, null, out var graph));
-            var input = new CharacterCareerQualityInput(operation, identity, true, "sr5", true, true,
+            return new CharacterCareerQualityInput(operation, identity, true, "sr5", true, true,
                 operation == CharacterCareerQualityOperation.AcquireLevel, operation != CharacterCareerQualityOperation.AcquireLevel,
                 true, false, false, 0, graph!.KarmaBefore, graph.Extra, graph.SourceName, graph.Definition, new(1, false, false),
                 new(true, true, true, true, true, true, [], [], Digest), graph.Effects, graph.InstancesBefore,
                 new(owner.NormalizedValue, saved.Id.Value, saved.ContentRevision, saved.SavedRevision, runtimeFingerprint, Digest),
                 graph.SourceState, "synthetic-rule-profile");
-            Interlocked.Increment(ref OpenCount);
-            return new Admission(this, input);
         }
+
         private sealed class Admission(TestAuthority authority, CharacterCareerQualityInput input) : ICharacterCareerQualityAdmission
         {
             private bool disposed;
             public CharacterCareerQualityInput Input => input;
             public CharacterCareerQualitySource Source => authority.Source;
             public int? ResolvedArmCount => null;
-            public bool IsCurrent() => !disposed && authority.Current;
+            public bool IsCurrent() => !disposed && authority.Current && authority.CommandCurrent;
             public void Dispose() { if (!disposed) { disposed = true; Interlocked.Increment(ref authority.DisposeCount); } }
         }
     }

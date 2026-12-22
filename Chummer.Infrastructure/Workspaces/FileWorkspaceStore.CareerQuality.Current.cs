@@ -12,7 +12,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
     private T WithQualityEnvironment<T>(IOwnerContextAccessor owners, OwnerContextStamp stamp, IOwnerContextLease lease,
         CharacterWorkspaceId id, ICharacterCareerQualityAuthorityResolver authority,
         Func<WorkspaceStoredDocument, ICharacterCareerQualityAuthorityResolver, string, GearCurrentEnvironment?, string,
-            IReadOnlyList<DelegatedGmCharacterEditLedgerEntry>, T> action, CancellationToken token)
+            IReadOnlyList<DelegatedGmCharacterEditLedgerEntry>, T> action, CancellationToken token,
+        bool completeReadObservation = false, Func<WorkspaceStoreReadResult, T>? onCorrupt = null)
     {
         token.ThrowIfCancellationRequested();
         ValidateQualityOwner(owners, stamp, lease);
@@ -21,8 +22,21 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
         // Preview and receipt recovery share this path. Neither may delete an
         // interrupted writer's temporary record while observing its outcome.
         using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
-        var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out var ledger, out var environment);
+        // Preview and recovery may share admission within this read. Their final
+        // observation must run after the query, while the lease is still held.
+        var read = completeReadObservation
+            ? ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
+                deferFreeSpriteReadObservation: true, out var ledger, out var environment,
+                completeReadObservation: true, cancellationToken: token, lendCurrentRecoveryCapture: true)
+            : ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out ledger, out environment);
         using var current = environment;
+        // An explicitly corrupt record refused before dispatch has a known
+        // outcome. A failed observation after a write remains uncertain.
+        if (read.Outcome == WorkspaceOperationOutcome.Corrupt && onCorrupt is not null)
+        {
+            ValidateQualityOwner(owners, stamp, lease);
+            return onCorrupt(read);
+        }
         if (!read.Success || read.Value is not { } saved)
             throw new InvalidOperationException("quality_current_workspace_unavailable");
         var exact = authority;
@@ -40,6 +54,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
         }
         string runtime = QualityRuntime(current, path, stamp);
         var result = action(saved, exact, runtime, current, path, ledger);
+        if (completeReadObservation)
+            ValidateQualityObservation(stamp, saved, current, path, token);
         ValidateQualityOwner(owners, stamp, lease);
         return result;
     }
@@ -66,18 +82,20 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
         => error is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or OperationCanceledException;
 
     private void ValidateQualityObservation(OwnerContextStamp owner, WorkspaceStoredDocument saved,
-        GearCurrentEnvironment? current, string path)
+        GearCurrentEnvironment? current, string path, CancellationToken token)
     {
         if (current is not null)
         {
             // This existing fence rechecks storage after the query collaborator,
             // including timestamp, owner transition and retained source bytes.
-            current.ValidateFreeSpriteReadObservation();
+            current.ValidateCompleteReadObservation(token);
             return;
         }
+        token.ThrowIfCancellationRequested();
         var after = ReadWorkspaceUnderLease(owner.Owner, saved.Id, path, out _);
         if (!after.Success || JsonSerializer.Serialize(after.Value) != JsonSerializer.Serialize(saved))
             throw new IOException("quality_workspace_changed_during_read");
+        token.ThrowIfCancellationRequested();
     }
 
     public CharacterCareerQualityWorkspaceSnapshot? ReadCurrentCareerQuality(IOwnerContextAccessor owners,
@@ -86,12 +104,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
     {
         try
         {
-            return WithQualityEnvironment(owners, expectedOwner, ownerLease, workspace, authority, (saved, exact, runtime, current, path, _) =>
-            {
-                var result = OwnerBoundCharacterCareerQualityService.ReadSaved(expectedOwner.Owner, saved, runtime, exact, cancellationToken);
-                ValidateQualityObservation(expectedOwner, saved, current, path);
-                return result;
-            }, cancellationToken);
+            return WithQualityEnvironment(owners, expectedOwner, ownerLease, workspace, authority,
+                (saved, exact, runtime, _, _, _) =>
+                    OwnerBoundCharacterCareerQualityService.ReadSaved(expectedOwner.Owner, saved, runtime, exact, cancellationToken),
+                cancellationToken, completeReadObservation: true);
         }
         catch (Exception ex) when (QualityCurrentFailure(ex)) { return null; }
     }
@@ -105,13 +121,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
         try
         {
             return WithQualityEnvironment(owners, expectedOwner, ownerLease, new(original.WorkspaceId), authority,
-                (saved, exact, runtime, current, path, _) =>
-                {
-                    var result = OwnerBoundCharacterCareerQualityService.RecoverSavedReceipt(expectedOwner.Owner, saved, original,
-                        runtime, exact, cancellationToken);
-                    ValidateQualityObservation(expectedOwner, saved, current, path);
-                    return result;
-                }, cancellationToken);
+                (saved, exact, runtime, _, _, _) =>
+                    OwnerBoundCharacterCareerQualityService.RecoverSavedReceipt(expectedOwner.Owner, saved, original,
+                        runtime, exact, cancellationToken),
+                cancellationToken, completeReadObservation: true);
         }
         catch (Exception ex) when (QualityCurrentFailure(ex))
         { return new(CharacterCareerQualityCommitOutcome.Unavailable, Error: "quality_current_recovery_unavailable"); }
@@ -150,7 +163,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
                         admission.IsCurrent, () => ValidateQualityOwner(owners, expectedOwner, ownerLease), cancellationToken);
                     completed = true;
                     return new(CharacterCareerQualityCommitOutcome.Applied, entry, plan.TargetWorkspaceRevision);
-                }, CancellationToken.None);
+                }, CancellationToken.None, onCorrupt: QualityReadFailure);
             if (!completed) return result;
         }
         catch (Exception ex) when (QualityCurrentFailure(ex)) { }
@@ -190,7 +203,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerQualityCurrentC
                         catalog.IsCurrent, () => ValidateQualityOwner(owners, expectedOwner, ownerLease), cancellationToken);
                     completed = true;
                     return new(CharacterCareerQualityCommitOutcome.Applied, entry, correction.TargetWorkspaceRevision);
-                }, CancellationToken.None);
+                }, CancellationToken.None, onCorrupt: QualityCorrectionReadFailure);
             if (!completed) return result;
         }
         catch (Exception ex) when (QualityCurrentFailure(ex)) { }
