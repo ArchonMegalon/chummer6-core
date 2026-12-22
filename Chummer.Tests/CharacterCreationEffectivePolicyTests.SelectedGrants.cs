@@ -6,6 +6,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReadyContext = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
 using K = Chummer.Contracts.Characters.CharacterCreationCompleteObligationKind;
 using C = Chummer.Contracts.Characters.CharacterCreationCompleteCoverage;
+using SourceResolver3637 = Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver;
 
 namespace Chummer.Tests;
 
@@ -359,6 +360,78 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, complete.Outcome);
         AssertGrants368(complete.Value!.CompleteAssessment!, C.Evaluated);
         Assert.AreEqual(original, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value!));
+    }
+
+    [TestMethod]
+    public void TrollGrant3637_Real_priority_grants_require_exact_canonical_delta_anchors()
+    {
+        WithStandardRacialCompletion3595(CharacterCreationBuildMethods.Priority, "Troll", (prepared, queries) =>
+        {
+            var inputs = prepared.Inputs;
+            var request = TrollPriorityRequest3627(inputs);
+            var review = Review695(prepared, request);
+            Assert.IsTrue(SourceResolver3637.TryRestoreRuleSourceCapture(
+                prepared.Execution.ExportPrivateInputs(), inputs.RuleSourceCaptureDigest!, out var capture));
+            var resolution = capture!.CreateExecutionResolution(inputs.RuleSourceExecutionSchema);
+            Assert.IsNotNull(resolution);
+            Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromFull(inputs, out var original));
+            var sourceExecution = new CharacterCreationCompleteRuleSourceExecution(inputs, request, resolution,
+                original!, capture.EffectivePolicyDigest);
+            var authority = CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request, sourceExecution);
+            string seed = CharacterCreationSelectedEffectsConsumer.CompilationSeed(authority);
+            var effects = CharacterCreationSelectedEffectsConsumer.FromFull(inputs, TrollMechanicalInputs3627(review), authority,
+                essence1222: sourceExecution);
+            Assert.IsNotNull(effects, string.Join(",", review.Blockers));
+            var graph = effects.CopyCompiledGraph();
+            var deltas = effects.CopyDeltas();
+            var source = resolution.Resolver.TryCreateContext(inputs.OriginalCharacter!.RawCharacterXml);
+            Assert.IsNotNull(source);
+            var prerequisite = inputs.Skills.PrerequisiteDraft!;
+            var heritage = prerequisite.HeritageSelection!;
+            var racial = heritage.RacialQualitySources!;
+            var qualities = review.UpstreamBudget!.Qualities.Qualities;
+            Assert.IsTrue(racial.Count > 0);
+            Assert.AreEqual(0, qualities.Selections.Count);
+            Assert.IsTrue(CharacterCreationQualityGrantExecution8906.TryMatch(source, prerequisite,
+                inputs.Magic.SelectedTalent, qualities, seed, graph, deltas, out var execution));
+            Assert.IsTrue(CharacterCreationFinalizationDigest.IsCanonical(execution));
+            Assert.AreEqual("source:Rules:4", FindSource696(inputs, review.CompleteAssessment!, "qualities").Id);
+            AssertSource696(inputs, review.CompleteAssessment!, "qualities", C.Evaluated);
+
+            // The real finalizer normalizes the concatenation; this fixture must exercise that difference.
+            Assert.IsTrue(racial.Any(grant => !heritage.SourceAnchorIds.Concat(grant.SourceAnchorIds)
+                .SequenceEqual(deltas.Single(row => row.DeltaId == "racial-quality:" + grant.SourceId).SourceAnchorIds,
+                    StringComparer.Ordinal)));
+            foreach (var grant in racial)
+            {
+                var delta = deltas.Single(row => row.DeltaId == "racial-quality:" + grant.SourceId);
+                var anchors = delta.SourceAnchorIds.ToArray();
+                Assert.IsTrue(anchors.Length > 1, grant.Name);
+                CollectionAssert.AreEqual(anchors.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), anchors);
+                foreach (var (mutation, changed) in new (string, string[])[]
+                {
+                    ("missing", anchors.Skip(1).ToArray()),
+                    ("changed", [anchors[0] + ":changed", .. anchors.Skip(1)]),
+                    ("duplicate", [anchors[0], .. anchors]),
+                    ("reordered", anchors.Reverse().ToArray())
+                })
+                {
+                    var tampered = deltas.Select(row => row.DeltaId == delta.DeltaId
+                        ? row with { SourceAnchorIds = changed } : row).ToArray();
+                    Assert.IsFalse(CharacterCreationQualityGrantExecution8906.TryMatch(source, prerequisite,
+                        inputs.Magic.SelectedTalent, qualities, seed, graph, tampered, out var rejected),
+                        grant.Name + ": " + mutation);
+                    Assert.IsNull(rejected);
+                }
+            }
+
+            var restored = CharacterCreationCompletionReviewService.Review(inputs, request,
+                ruleSources: new CharacterCreationRuleSourceExecutionContext(capture, queries));
+            Assert.IsNotNull(restored.Value, string.Join(",", restored.Blockers));
+            AssertSource696(inputs, restored.Value!.CompleteAssessment!, "qualities", C.Evaluated);
+            Assert.AreEqual(JsonSerializer.Serialize(review.CompleteAssessment),
+                JsonSerializer.Serialize(restored.Value.CompleteAssessment));
+        }, includeLoadout: true);
     }
 
     [TestMethod]
