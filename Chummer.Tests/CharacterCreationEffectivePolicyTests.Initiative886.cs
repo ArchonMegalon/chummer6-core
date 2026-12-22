@@ -19,6 +19,295 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", false, false)]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", true, false)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Troll", false, false)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Troll", true, false)]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Dwarf", false, false)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Dwarf", false, false)]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", false, true)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Dwarf", false, true)]
+    public void Initiative3595_owner_bound_v4_admits_standard_racial_sources_and_rejects_unsupported_wound_policy(
+        string buildMethod, string metatypeName, bool albinism, bool encumbranceWounds)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"chummer-initiative3595-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string coreRoot = Ready886.FindCoreRoot();
+            Assert.IsTrue(CharacterCreationBootstrapProfiles.TryResolveCanonicalSettingsProfileId(buildMethod, out string profileId));
+            if (encumbranceWounds)
+            {
+                string destination = Path.Combine(directory, "source", "data");
+                Directory.CreateDirectory(destination);
+                foreach (string file in Directory.EnumerateFiles(Path.Combine(coreRoot, "Chummer", "data"), "*.xml"))
+                    File.Copy(file, Path.Combine(destination, Path.GetFileName(file)));
+                coreRoot = Path.Combine(directory, "source");
+                string path = Path.Combine(destination, CharacterCreationBootstrapProfiles.SettingsSourceFile(profileId));
+                var settings = XDocument.Load(path);
+                settings.Root!.Element("settings")!.Elements("setting").Single(row => row.Element("id")!.Value == profileId)
+                    .SetElementValue("doencumbrancepenaltywoundmodifier", true);
+                settings.Save(path);
+            }
+            var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(coreRoot, coreRoot, null));
+            var queries = new XmlCharacterFileQueries(new CharacterFileService());
+            var store = new FileWorkspaceStore(directory);
+            var codec = new Sr5WorkspaceCodec(queries, new XmlCharacterSectionQueries(new CharacterSectionService(resolver)),
+                new XmlCharacterMetadataCommands(new CharacterFileService()));
+            var created = new CharacterCreationBootstrapService(store, new RulesetWorkspaceCodecResolver([codec]), queries, resolver)
+                .Create(new(CharacterCreationBootstrapSchemas.RequestV1, CharacterCreationBootstrapStages.AwaitingFoundationSelection,
+                    RulesetDefaults.Sr5, "Initiative regression", "Initiative", buildMethod, profileId));
+            Assert.AreEqual(CharacterCreationBootstrapOutcomes.Success, created.Outcome, string.Join(",", created.Blockers));
+            var id = created.Value!.WorkspaceId;
+            PrepareStandardRacialInitiative3595(store, resolver, queries, id, metatypeName, albinism);
+            var before = store.Get(id).Value!;
+            var draft = before.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft!;
+            var heritage = draft.HeritageSelection!;
+
+            // These legitimate Priority selections are absent from the compatibility catalog.
+            var source = V4Sources905(resolver).TryCreateContext(before.Document.Content)!;
+            Assert.IsTrue(source.TryResolveCreationMetatypeCatalog(out var catalog));
+            Assert.IsTrue(catalog.IsAuthoritative);
+            Assert.IsFalse(catalog.Options.Any(row => row.OptionId == heritage.MetatypeSourceId));
+
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            IOwnerBoundCharacterCreationCompletionReader reader = new OwnerBoundCharacterCreationCompletionReader(store, owners, resolver, queries);
+            foreach (bool sourcebooks in new[] { false, true })
+            {
+                var loaded = reader.LoadCompletionInputsWithInitiativeSourceExecution(owners.Capture(), new(id), includeSourcebooks: sourcebooks);
+                Assert.AreEqual(0, owners.ActiveLeases);
+                if (encumbranceWounds)
+                {
+                    Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, loaded.Outcome);
+                    Assert.IsNull(loaded.Value);
+                    CollectionAssert.AreEqual(new[] { CharacterCreationPhysicalInitiativeAuthority.Unavailable }, loaded.Blockers.ToArray());
+                    continue;
+                }
+                var inputs = Success425(loaded).Inputs;
+                Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, inputs.RuleSourceExecutionSchema);
+                var initiative = inputs.PhysicalInitiative886;
+                Assert.IsNotNull(initiative);
+                Assert.IsTrue(CharacterCreationPhysicalInitiative886.Matches(initiative, draft));
+                Assert.AreEqual(heritage.MetatypeSourceId, initiative.MetatypeSourceId);
+                Assert.AreEqual(heritage.MetatypeSourceNodeDigest, initiative.MetatypeSourceNodeDigest);
+                Assert.AreEqual(1, initiative.BaseDice);
+                Assert.AreEqual(5, initiative.MaximumDice);
+                Assert.AreEqual(2, initiative.Metatype.Minimum);
+                Assert.AreEqual(11, initiative.Metatype.Maximum);
+                Assert.AreEqual(19, initiative.Metatype.AugmentedMaximum);
+            }
+            Assert.AreEqual(JsonSerializer.Serialize(before), JsonSerializer.Serialize(store.Get(id).Value), "Loading must not rewrite the workspace.");
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void PrepareStandardRacialInitiative3595(FileWorkspaceStore store, ICharacterSourceDataResolver resolver,
+        ICharacterFileQueries queries, CharacterWorkspaceId id, string metatypeName, bool albinism)
+    {
+        // Only the pending choices needed by Load: no complete review, finalization or purchase pipeline.
+        var prerequisites = new CharacterCreationPrerequisiteService(store, queries, resolver);
+        var state = Success425(prerequisites.Load(new(id)));
+        var ranks = CharacterCreationPrerequisiteServiceTests.Assign("B", "E", "C", "D", "A");
+        var heritage = state.Authority.Options.Single(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Heritage && row.Rank == "B")
+            .HeritageOptions.Single(row => row.IsEnabled && row.MetatypeName == metatypeName && row.MetavariantSourceId is null);
+        var talent = state.Authority.Options.Single(row => row.CategoryId == CharacterCreationPriorityCategoryIds.Talent && row.Rank == "E")
+            .TalentOptions.Single(row => row.IsEnabled && string.Equals(row.Value, CharacterCreationMagicResonanceKinds.Mundane, StringComparison.OrdinalIgnoreCase));
+        var preview = Success425(prerequisites.Preview(new(state.Binding, ranks)
+        {
+            HeritageSelectionId = heritage.SelectionId, TalentSelectionId = talent.SelectionId,
+            TalentActiveSkillSelectionIds = [], TalentSkillGroupSelectionIds = []
+        }));
+        Success425(prerequisites.Confirm(new(preview.Binding, ranks, preview.PreviewDigest, true)
+        {
+            HeritageSelectionId = heritage.SelectionId, TalentSelectionId = talent.SelectionId,
+            TalentActiveSkillSelectionIds = [], TalentSkillGroupSelectionIds = []
+        }));
+        var attributes = new CharacterCreationAttributesService(store, resolver);
+        var attributeState = Success425(attributes.Load(new(id)));
+        CharacterCreationAttributeAllocation[] allocations = metatypeName == "Troll"
+            ? [new("STR", 5, 0), new("BOD", 4, 0)] : [];
+        var attributePreview = Success425(attributes.Preview(new(attributeState.Binding, allocations)));
+        if (metatypeName == "Troll")
+        {
+            Assert.AreEqual(10, attributePreview.Attributes.Single(row => row.AttributeId == "STR").Current);
+            Assert.AreEqual(9, attributePreview.Attributes.Single(row => row.AttributeId == "BOD").Current);
+        }
+        Assert.AreEqual(1, attributePreview.Attributes.Single(row => row.AttributeId == "REA").Current);
+        Assert.AreEqual(1, attributePreview.Attributes.Single(row => row.AttributeId == "INT").Current);
+        Success425(attributes.Confirm(new(attributePreview.Binding, allocations, attributePreview.PreviewDigest, true)));
+        if (albinism)
+        {
+            var qualities = new CharacterCreationQualitiesService(store, resolver, prerequisites, attributes);
+            var qualityState = Success425(qualities.Load(new(id)));
+            string[] choices = [qualityState.Authority.Options.Single(row => row.IsSelectable && row.Name == "Albinism I").OptionId];
+            var qualityPreview = Success425(qualities.Preview(new(qualityState.Binding, choices)));
+            Success425(qualities.Confirm(new(qualityPreview.Binding, choices, qualityPreview.PreviewDigest,
+                "initiative3595-albinism", Guid.NewGuid(), true)));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Dwarf", true)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Dwarf", true)]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", true)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, "Troll", true)]
+    [DataRow(CharacterCreationBuildMethods.Priority, "Troll", false)]
+    public void Initiative3595_standard_racial_metatype_cost_settings_require_lifecycle_admission(
+        string buildMethod, string metatypeName, bool lifecycle)
+    {
+        WithStandardRacialCompletion3595(buildMethod, metatypeName, (prepared, _) =>
+        {
+            var request = MetatypeCostRequest3595(prepared.Inputs) with
+            { LifecycleResultSchema = lifecycle ? CharacterCreationCompletionReviewSchemas.LifecycleResultV1 : null };
+            var result = CharacterCreationCompleteAssessmentService.AssessAuthority(prepared.Inputs, request,
+                ruleSources: prepared.Execution);
+            Assert.IsNotNull(result.Value, string.Join(",", result.Blockers));
+            Assert.AreEqual(CharacterCreationCompletePhase.Authority, result.Value.Phase);
+            foreach (var (leaf, observation) in MetatypeCostSettings3595(prepared.Inputs))
+            {
+                var row = result.Value.Obligations.Single(row => row.Kind == CharacterCreationCompleteObligationKind.Setting
+                    && row.Setting == observation);
+                Assert.AreEqual(CharacterCreationSettingConsumer.None, row.Consumer, leaf.Name.LocalName);
+                Assert.AreEqual(lifecycle ? CharacterCreationCompleteEvaluability.CandidateDependent
+                    : CharacterCreationCompleteEvaluability.Unsupported, row.Evaluability, leaf.Name.LocalName);
+                Assert.AreEqual(lifecycle ? CharacterCreationCompleteReason.CandidateEvaluationRequired
+                    : CharacterCreationCompleteReason.OpaqueSource, row.Reason, leaf.Name.LocalName);
+                Assert.AreEqual(CharacterCreationCompleteCoverage.Pending, row.Coverage, leaf.Name.LocalName);
+                Assert.IsNull(row.EvaluationDigest, "Admission alone must not certify consumption.");
+            }
+        });
+    }
+
+    [TestMethod]
+    public void Initiative3595_standard_racial_metatype_cost_settings_consume_exact_retained_leaves()
+    {
+        // One real review covers the execution bridge; the four admission rows above
+        // use AssessAuthority without repeating completion, replay or finalization graphs.
+        WithStandardRacialCompletion3595(CharacterCreationBuildMethods.SumToTen, "Troll", (prepared, queries) =>
+        {
+            var inputs = prepared.Inputs;
+            var request = MetatypeCostRequest3595(inputs);
+            // This fixture stops at attributes. Only the complete review needs
+            // a native language before it can evaluate the selected profile.
+            var native = inputs.Skills.Authority.KnowledgeSkills.First(row => row.CanBeNativeLanguage);
+            request = request with { Selections = request.Selections with
+                { SkillAllocations = [new(native.SourceSkillId, CharacterCreationSkillKinds.Knowledge, null, null, true)] } };
+            var capture = RestoreObserved839(prepared);
+            var result = CharacterCreationCompletionReviewService.Review(inputs, request,
+                ruleSources: new CharacterCreationRuleSourceExecutionContext(capture, queries));
+            Assert.IsNotNull(result.Value?.CompleteAssessment, string.Join(",", result.Blockers));
+            var assessment = result.Value!.CompleteAssessment!;
+            Assert.AreEqual(true, assessment.MechanicalSucceeded, string.Join(",", result.Blockers));
+            var invocation = capture.Invocations.Single();
+            Assert.IsTrue(invocation.HasLifecycleResultV1);
+            var draft = inputs.Skills.PrerequisiteDraft!;
+            Assert.AreEqual(draft.DraftDigest, invocation.CreationDraft718!.DraftDigest);
+            var report = capture.Reports.Single(row => row.Scope == "profile");
+            foreach (var (leaf, observation) in MetatypeCostSettings3595(inputs))
+            {
+                var row = assessment.Obligations.Single(row => row.Kind == CharacterCreationCompleteObligationKind.Setting
+                    && row.Setting == observation);
+                Assert.AreEqual(CharacterCreationCompleteEvaluability.CandidateDependent, row.Evaluability, leaf.Name.LocalName);
+                string profileDigest = CharacterCreationFinalizationDigest.Compute(leaf.Parent!.ToString(SaveOptions.DisableFormatting));
+                var parent = report.Operations.Single(operation => operation.SourceDigest == profileDigest
+                    && operation.Disposition == D886.Structural);
+                string path = parent.Path + SourcePath839(leaf)["/chummer[0]".Length..];
+                var operation = report.Operations.Single(operation => operation.Path == path);
+                Assert.AreEqual(observation.SourceValueDigest, operation.SourceDigest);
+                var tree = report.Operations.Where(operation => operation.Path == path
+                    || operation.Path.StartsWith(path + "/", StringComparison.Ordinal)).ToArray();
+                Assert.AreEqual(2, tree.Length, "The exact scalar element and text must both be consumed.");
+                foreach (var consumed in tree)
+                {
+                    Assert.AreEqual(D886.Compiled, consumed.Disposition, leaf.Name.LocalName);
+                    Assert.AreEqual(leaf.Value, consumed.ConsumedValue718);
+                    Assert.IsTrue(CharacterCreationFinalizationDigest.IsCanonical(consumed.ExecutionDigest));
+                    Assert.IsNotNull(consumed.OperationResult718);
+                    using var output = JsonDocument.Parse(consumed.OperationResult718);
+                    var value = output.RootElement;
+                    Assert.AreEqual("canonical-selected-metatype-catalogue-cost", value.GetProperty("Operation").GetString());
+                    Assert.IsTrue(value.GetProperty("Enabled").GetBoolean());
+                    Assert.AreEqual(1, value.GetProperty("Multiplier").GetInt32());
+                    Assert.AreEqual(draft.HeritageSelection!.MetatypeSourceId, value.GetProperty("OptionId").GetString());
+                    // Stock Troll catalogue Karma is 90, independently of its Priority budget.
+                    Assert.AreEqual(90, value.GetProperty("BaseKarma").GetInt32());
+                    Assert.AreEqual(90, value.GetProperty("KarmaCost").GetInt32());
+                    Assert.AreEqual(draft.DraftDigest, value.GetProperty("DraftDigest").GetString());
+                    Assert.AreEqual(inputs.EffectivePolicy!.SettingsProfileId,
+                        value.GetProperty("SourceContext").GetProperty("SettingsProfileId").GetString());
+                    Assert.AreEqual(inputs.EffectivePolicy.ProfileInputsDigest,
+                        value.GetProperty("SourceContext").GetProperty("RawProfileInputsDigest").GetString());
+                }
+                Assert.AreEqual(CharacterCreationCompleteCoverage.Evaluated, row.Coverage, leaf.Name.LocalName + " " + string.Join(",", result.Blockers));
+                Assert.IsTrue(CharacterCreationFinalizationDigest.IsCanonical(row.EvaluationDigest), leaf.Name.LocalName);
+            }
+        }, includeLoadout: true);
+    }
+
+    private static CharacterCreationCompletionReviewRequest MetatypeCostRequest3595(CharacterCreationCompletionReviewInputs inputs)
+        => SourceRequest696(inputs) with
+        {
+            ProfileSettingsExecutionSchema = CharacterCreationCompletionReviewSchemas.ProfileSettingsExecutionV1,
+            LifecycleResultSchema = CharacterCreationCompletionReviewSchemas.LifecycleResultV1
+        };
+
+    private static (XElement Leaf, CharacterCreationSettingObservation Observation)[] MetatypeCostSettings3595(
+        CharacterCreationCompletionReviewInputs inputs)
+    {
+        var profile = XElement.Parse(inputs.Magic.Authority.MysticAdeptPowerPointPolicy!.CanonicalSourceXml,
+            LoadOptions.PreserveWhitespace);
+        Assert.IsTrue(bool.Parse(profile.Element("metatypecostskarma")!.Value));
+        Assert.AreEqual("1", profile.Element("metatypecostskarmamultiplier")!.Value);
+        return new[] { "metatypecostskarma", "metatypecostskarmamultiplier" }.Select(field =>
+        {
+            var leaf = profile.Elements(field).Single();
+            string digest = CharacterCreationFinalizationDigest.Compute(leaf.ToString(SaveOptions.DisableFormatting));
+            var observation = inputs.EffectivePolicy!.SettingObservations!.Settings.Single(row => row.SourceValueDigest == digest);
+            Assert.AreEqual(CharacterCreationObservedSetting.Opaque, observation.Key);
+            Assert.AreEqual(CharacterCreationSettingObservationState.Opaque, observation.State);
+            return (leaf, observation);
+        }).ToArray();
+    }
+
+    private static void WithStandardRacialCompletion3595(string buildMethod, string metatypeName,
+        Action<CharacterCreationRuleSourcePreparation, ICharacterFileQueries> inspect, bool includeLoadout = false)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"chummer-initiative3595-policy-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string coreRoot = Ready886.FindCoreRoot();
+            Assert.IsTrue(CharacterCreationBootstrapProfiles.TryResolveCanonicalSettingsProfileId(buildMethod, out string profileId));
+            var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(coreRoot, coreRoot, null));
+            var queries = new XmlCharacterFileQueries(new CharacterFileService());
+            var store = new FileWorkspaceStore(directory);
+            var codec = new Sr5WorkspaceCodec(queries, new XmlCharacterSectionQueries(new CharacterSectionService(resolver)),
+                new XmlCharacterMetadataCommands(new CharacterFileService()));
+            var created = new CharacterCreationBootstrapService(store, new RulesetWorkspaceCodecResolver([codec]), queries, resolver)
+                .Create(new(CharacterCreationBootstrapSchemas.RequestV1, CharacterCreationBootstrapStages.AwaitingFoundationSelection,
+                    RulesetDefaults.Sr5, "Metatype cost regression", "Metatype cost", buildMethod, profileId));
+            Assert.AreEqual(CharacterCreationBootstrapOutcomes.Success, created.Outcome, string.Join(",", created.Blockers));
+            var id = created.Value!.WorkspaceId;
+            PrepareStandardRacialInitiative3595(store, resolver, queries, id, metatypeName, albinism: false);
+            var before = store.Get(id).Value!;
+            var heritage = before.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft!.HeritageSelection!;
+            var source = V4Sources905(resolver).TryCreateContext(before.Document.Content)!;
+            Assert.IsTrue(source.TryResolveCreationMetatypeCatalog(out var catalog));
+            Assert.IsTrue(catalog.IsAuthoritative);
+            Assert.IsFalse(catalog.Options.Any(row => row.OptionId == heritage.MetatypeSourceId));
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            IOwnerBoundCharacterCreationCompletionReader reader = new OwnerBoundCharacterCreationCompletionReader(store, owners, resolver, queries);
+            var prepared = Success425(reader.LoadCompletionInputsWithInitiativeSourceExecution(owners.Capture(), new(id), includeLoadout: includeLoadout));
+            Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, prepared.Inputs.RuleSourceExecutionSchema);
+            Assert.AreEqual(0, owners.ActiveLeases);
+            inspect(prepared, queries);
+            Assert.AreEqual(JsonSerializer.Serialize(before), JsonSerializer.Serialize(store.Get(id).Value),
+                "Policy assessment and source execution must not rewrite the workspace.");
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
     public void Cyclops_racial_effects_require_the_exact_compiled_pair_and_owner()
     {
         using var context = Ready886.Create(true, metatypeName: "Troll", metavariantName: "Cyclops",

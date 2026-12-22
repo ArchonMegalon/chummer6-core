@@ -40,9 +40,17 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             }
             else
             {
-                if (heritage.MetavariantName is not null || RawSource718(node) != heritage.MetatypeSourceNodeDigest
-                    || catalog.Options.Where(o => o.OptionId == heritage.MetatypeSourceId).ToArray() is not [var standard]) return false;
-                option = standard;
+                if (heritage.MetavariantName is not null || RawSource718(node) != heritage.MetatypeSourceNodeDigest)
+                    return false;
+                var matches = catalog.Options.Where(o => o.OptionId == heritage.MetatypeSourceId).ToArray();
+                if (matches is [var standard])
+                    option = standard;
+                else
+                {
+                    if (matches.Length != 0 || catalog.SourceContext.MinimumInitiativeDiceFallback != minimum
+                        || !TryResolveStandardRacialSource(node, heritage, out option)) return false;
+                    option = option with { Initiative = option.Initiative with { MinimumDiceFallback = minimum } };
+                }
             }
             if (!option.IsEnabled || option.Blockers.Count != 0 || option.Initiative.MinimumDiceFallback != minimum) return false;
             // Weight/armor encumbrance is a separate consumer; never silently substitute zero.
@@ -53,6 +61,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 _rawProfileInputsDigest, draft.DraftDigest, heritage.MetatypeSourceId, heritage.MetatypeSourceNodeDigest,
                 $"source:{metatypeSource.Kind}:{metatypeSource.Order}", metatypeSource.ContentDigest!, option.Initiative, maximum);
             return true;
+        }
+
+        // The legacy Priority catalog omits base Dwarf and Troll. Only when
+        // there was no catalog match, reproject the exact source that the
+        // prerequisite admitted. A disabled or ambiguous row cannot fall back.
+        private bool TryResolveStandardRacialSource(XElement node, CharacterCreationPriorityHeritageSelection heritage,
+            out CharacterCreationMetatypeOptionProjection option)
+        {
+            option = null!;
+            return _sourceInputs.CreationSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                && _buildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen
+                && heritage is { MetavariantSourceId: null, MetavariantName: null, MetatypeName: "Dwarf" or "Troll",
+                    HalvesNormalAttributePoints: false }
+                && RawSource718(node) == heritage.MetatypeSourceNodeDigest
+                && !node.DescendantNodes().OfType<XProcessingInstruction>().Any()
+                && CharacterCreationMetatypeCatalogProjector.TryProjectPriorityRacialOption(node,
+                    _enabledSourcebooks.ToArray(), out option, _sourceInputs.CreationSourceExecutionSchema)
+                && option.OptionId == heritage.MetatypeSourceId && option.Label == heritage.MetatypeName
+                && option.Attributes.SequenceEqual(heritage.Attributes) && option.Movement == heritage.Movement
+                && option.BaseBonuses == heritage.BaseBonuses;
         }
 
         private bool TryResolveInitiativeMetatypeSource886(string sourceId, out XElement? source)
