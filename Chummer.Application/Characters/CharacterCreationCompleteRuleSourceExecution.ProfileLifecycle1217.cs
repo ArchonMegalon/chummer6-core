@@ -60,13 +60,17 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 add("metatypecostskarma", null, calculation, true);
                 add("metatypecostskarmamultiplier", null, calculation, multiplier);
             }
-            else if (heritage.MetavariantSourceId is not null
+            else if ((heritage.MetavariantSourceId is not null
+                    || request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                    && draft.BuildMethod is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen
+                    && heritage is { MetatypeName: "Dwarf" or "Troll", MetavariantName: null, HalvesNormalAttributePoints: false }
+                    && !metatypes.Options.Any(o => o.OptionId == heritage.MetatypeSourceId))
                 && metatypes.SourceContext.RawMetatypesXmlDigest == prerequisite.RawMetatypesXmlDigest
                 && metatypes.SourceContext.EffectiveMetatypesInputsDigest == prerequisite.EffectiveMetatypesInputsDigest)
             {
-                // The freshly executed prerequisite binds the exact nested
+                // The freshly executed prerequisite binds the exact selected
                 // occurrence. This is only a candidate capability: the retained
-                // source executor must resolve that child and execute its checked
+                // source executor must reproject it and execute its checked
                 // BP * multiplier; neither parent BP nor Priority Karma substitutes.
                 var candidate = new { metatypes.SourceContext, heritage.MetatypeSourceId,
                     heritage.MetavariantSourceId, heritage.MetatypeSourceNodeDigest, draft.DraftDigest };

@@ -234,6 +234,252 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(10, resistance!.DicePool);
     }
 
+    [TestMethod]
+    public void TrollMechanics3627_standard_priority_consumes_racial_armor_reach_and_actual_lifestyle_price()
+    {
+        TrollMechanics3627_WithVerifiedGraph(fixture =>
+        {
+            var heritage = fixture.Inputs.Skills.PrerequisiteDraft!.HeritageSelection!;
+            Assert.AreEqual("Troll", heritage.MetatypeName);
+            Assert.IsNull(heritage.MetavariantSourceId);
+            Assert.AreEqual(1, heritage.BaseBonuses!.Armor);
+            Assert.AreEqual(1, heritage.BaseBonuses.Reach);
+            Assert.AreEqual(100, heritage.BaseBonuses.LifestyleCostPercent);
+            AssertMechanics695(fixture.Review.CompleteAssessment!);
+
+            var matched = CharacterCreationPhysicalInitiative886.MatchRacialEffects718(
+                fixture.Graph, fixture.Inputs.Skills.PrerequisiteDraft);
+            Assert.AreEqual(3, matched.Length);
+            Assert.IsTrue(TrollMechanics3627_Evaluate(fixture, fixture.Graph, fixture.Consumers, out var calculation));
+            Assert.AreEqual(3, calculation!.Effects.Count);
+            foreach (var (type, value) in new[] { ("Armor", 1), ("Reach", 1), ("LifestyleCost", 100) })
+            {
+                var effect = matched.Single(row => row.Element("improvementttype")!.Value == type);
+                Assert.AreEqual(value, (int)effect.Element("val")!, type);
+                Assert.AreEqual("Metatype", effect.Element("improvementsource")!.Value, type);
+                Assert.AreEqual(heritage.MetatypeSourceId, effect.Element("sourcename")!.Value, type);
+                Assert.AreEqual("1", effect.Element("enabled")!.Value, type);
+                Assert.AreEqual(type == "Armor" ? "group0" : "", effect.Element("unique")?.Value ?? "", type);
+                var consumed = calculation.Effects.Single(row => row.Type == type);
+                Assert.AreEqual(CharacterCreationFinalizationDigest.ComputeUtf8(effect.ToString(SaveOptions.DisableFormatting)),
+                    consumed.NodeDigest, type);
+                var output = JsonSerializer.SerializeToElement(consumed.Result);
+                Assert.IsTrue(CharacterCreationFinalizationDigest.IsCanonical(
+                    output.GetProperty("RacialDeclaration").GetString()), type);
+                if (type == "LifestyleCost")
+                {
+                    Assert.AreEqual("creation-price", consumed.Consumer);
+                    Assert.AreEqual(100, output.GetProperty("Percent").GetInt32());
+                    Assert.AreEqual(2m, output.GetProperty("Multiplier").GetDecimal());
+                    Assert.AreEqual(fixture.Consumers.Lifestyles, output.GetProperty("Consumer").GetString());
+                    Assert.AreEqual(4000m, output.GetProperty("Result").GetProperty("Budget").GetProperty("Used").GetDecimal());
+                }
+                else
+                {
+                    Assert.AreEqual(type == "Armor" ? "racial-armor" : "racial-reach", consumed.Consumer);
+                    Assert.AreEqual(1, output.GetProperty("InherentValue").GetInt32(), type);
+                    Assert.AreEqual(consumed.Index, output.GetProperty("ImprovementIndex").GetInt32(), type);
+                    Assert.AreEqual(type == "Armor" ? "group0" : "", output.GetProperty("UniqueGroup").GetString(), type);
+                }
+            }
+
+            var price = fixture.Consumers.LifestyleResult!;
+            Assert.AreEqual(100m, price.Authority.MetatypeCostPercent);
+            var home = price.Lifestyles.Single();
+            Assert.AreEqual("Low", home.BaseLifestyleName);
+            Assert.AreEqual(2000m, price.Authority.LifestyleOptions.Single(row => row.Name == "Low").BaseCost);
+            Assert.AreEqual(4000m, home.Economics.CostPerIncrement);
+            Assert.AreEqual(4000m, home.Economics.TotalCost);
+            Assert.AreEqual(4000m, price.Budget.Used);
+            Assert.AreEqual(home.Configuration.LifestyleId, price.StartingLifestyleId);
+            Assert.AreEqual(fixture.Review.Lifestyles!.ProposalDigest, price.ProposalDigest);
+        });
+    }
+
+    [TestMethod]
+    public void TrollMechanics3627_rejects_forged_values_owners_sources_and_inactive_effects()
+    {
+        TrollMechanics3627_WithVerifiedGraph(fixture =>
+        {
+            Assert.IsFalse(Mechanics695Execution.TryEvaluateGraph(fixture.Graph, fixture.Review.Skills!,
+                fixture.Inputs.Skills.Authority, fixture.Review.UpstreamBudget!.Qualities.Qualities,
+                fixture.Consumers, fixture.Seed, out var unbound));
+            Assert.IsNull(unbound, "Correct-looking rows and a real price still require the retained racial source.");
+            foreach (string type in new[] { "Armor", "Reach", "LifestyleCost" })
+            foreach (var (field, value) in new[]
+            {
+                ("val", type == "LifestyleCost" ? "200" : "2"),
+                ("sourcename", "00000000-0000-0000-0000-000000003627"),
+                ("improvementsource", "Quality"),
+                ("improvementsource", "Custom"),
+                ("enabled", "0"),
+                ("unique", "group1"),
+                ("improvedname", "forged-target")
+            })
+            {
+                var changed = new XElement(fixture.Graph);
+                changed.Element("improvements")!.Elements("improvement")
+                    .Single(row => row.Element("improvementttype")!.Value == type).SetElementValue(field, value);
+                Assert.IsFalse(TrollMechanics3627_Evaluate(fixture, changed, fixture.Consumers, out var rejected),
+                    $"{type}: {field}={value}");
+                Assert.IsNull(rejected, $"{type}: {field}={value}");
+            }
+            foreach (var (field, value) in new[] { ("metatype", "Human"), ("metavariant", "Cyclops"),
+                ("metatypeguid", "00000000-0000-0000-0000-000000003627") })
+            {
+                var changed = new XElement(fixture.Graph);
+                changed.SetElementValue(field, value);
+                Assert.IsFalse(TrollMechanics3627_Evaluate(fixture, changed, fixture.Consumers, out var rejected), field);
+                Assert.IsNull(rejected, field);
+            }
+        });
+    }
+
+    [TestMethod]
+    public void TrollMechanics3627_rejects_duplicate_and_missing_racial_effects()
+    {
+        TrollMechanics3627_WithVerifiedGraph(fixture =>
+        {
+            foreach (string type in new[] { "Armor", "Reach", "LifestyleCost" })
+            foreach (bool duplicate in new[] { false, true })
+            {
+                var changed = new XElement(fixture.Graph);
+                var effect = changed.Element("improvements")!.Elements("improvement")
+                    .Single(row => row.Element("improvementttype")!.Value == type);
+                if (duplicate) effect.AddAfterSelf(new XElement(effect));
+                else effect.Remove();
+                Assert.IsFalse(TrollMechanics3627_Evaluate(fixture, changed, fixture.Consumers, out var rejected),
+                    $"{type}: duplicate={duplicate}");
+                Assert.IsNull(rejected, $"{type}: duplicate={duplicate}");
+            }
+            var empty = new XElement(fixture.Graph);
+            empty.Element("improvements")!.RemoveNodes();
+            Assert.IsFalse(TrollMechanics3627_Evaluate(fixture, empty, fixture.Consumers, out var missing));
+            Assert.IsNull(missing, "An empty improvement list must not hide all three required racial effects.");
+        });
+    }
+
+    [TestMethod]
+    public void TrollMechanics3627_lifestyle_effect_requires_the_real_matching_price()
+    {
+        TrollMechanics3627_WithVerifiedGraph(fixture =>
+        {
+            // Keep the genuine execution digest: it cannot replace the actual price.
+            var price = fixture.Consumers.LifestyleResult!;
+            var wrongAuthority = price.Authority with { MetatypeCostPercent = 0m };
+            wrongAuthority = wrongAuthority with
+                { AuthorityDigest = CharacterCreationLifestylesRules.ComputeAuthorityDigest(wrongAuthority) };
+            var wrongPrice = price with { Authority = wrongAuthority };
+            wrongPrice = wrongPrice with
+                { ProposalDigest = CharacterCreationLifestylesCompletionRules.ComputeProjectionDigest(wrongPrice) };
+            foreach (var changed in new[]
+            {
+                fixture.Consumers with { LifestyleResult = null },
+                fixture.Consumers with { LifestyleResult = wrongPrice },
+                fixture.Consumers with { LifestyleResult = price with { Budget = price.Budget with { Used = 2000m } } }
+            })
+            {
+                Assert.IsFalse(TrollMechanics3627_Evaluate(fixture, fixture.Graph, changed, out var rejected));
+                Assert.IsNull(rejected);
+            }
+        });
+    }
+
+    private static CharacterCreationCompletionReviewRequest TrollPriorityRequest3627(CharacterCreationCompletionReviewInputs inputs)
+    {
+        var native = inputs.Skills.Authority.KnowledgeSkills.First(row => row.CanBeNativeLanguage);
+        var low = inputs.Lifestyles.Authority.LifestyleOptions.Single(row => row.Name == "Low");
+        var home = new CharacterCreationLifestyleConfiguration(
+            Guid.Parse("00000000-0000-0000-0000-000000003627"), low.OptionId, "Troll home",
+            CharacterCreationLifestyleStyleIds.Standard, low.DefaultIncrementId, 1, 100m, 0, false, false,
+            0, 0, 0, 0, "", "", "", []);
+        var request = MetatypeCostRequest3595(inputs);
+        return request with { Selections = request.Selections with
+        {
+            SkillAllocations = [new(native.SourceSkillId, CharacterCreationSkillKinds.Knowledge, null, null, true)],
+            Lifestyles = [home], StartingLifestyleId = home.LifestyleId
+        } };
+    }
+
+    // ReviewCore consumes the mechanical result before it appends the independent
+    // policy verdict. This fixture has no campaign approval. Keep the real verdict
+    // for the assertions and give the graph compiler only the mechanical inputs.
+    private static CharacterCreationCompletionReview TrollMechanicalInputs3627(CharacterCreationCompletionReview review)
+    {
+        Assert.AreEqual(true, review.CompleteAssessment?.MechanicalSucceeded);
+        CollectionAssert.AreEqual(new[] { CharacterCreationEffectivePolicyContext.CoverageUnavailable },
+            review.Blockers.ToArray());
+        return review with { Blockers = [], CompleteAssessment = null };
+    }
+
+    private static void TrollMechanics3627_WithVerifiedGraph(Action<TrollMechanics3627_Fixture> inspect)
+        => WithStandardRacialCompletion3595(CharacterCreationBuildMethods.Priority, "Troll", (prepared, queries) =>
+        {
+            var inputs = prepared.Inputs;
+            var request = TrollPriorityRequest3627(inputs);
+            var review = Review695(prepared, request);
+            AssertMechanics695(review.CompleteAssessment!);
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+                prepared.Execution.ExportPrivateInputs(), inputs.RuleSourceCaptureDigest!, out var capture));
+            var resolution = capture!.CreateExecutionResolution(inputs.RuleSourceExecutionSchema);
+            Assert.IsNotNull(resolution);
+            Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromFull(inputs, out var original));
+            var sourceExecution = new CharacterCreationCompleteRuleSourceExecution(inputs, request, resolution,
+                original!, capture.EffectivePolicyDigest);
+            var authority = CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request, sourceExecution);
+            string seed = CharacterCreationSelectedEffectsConsumer.CompilationSeed(authority);
+            // Exercise the same final graph used by complete assessment, including
+            // the mundane flags and all compiler-owned racial and movement nodes.
+            var effects = CharacterCreationSelectedEffectsConsumer.FromFull(inputs, TrollMechanicalInputs3627(review), authority,
+                essence1222: sourceExecution);
+            Assert.IsNotNull(effects, string.Join(",", review.Blockers));
+            var graph = effects.CopyCompiledGraph();
+            Assert.AreEqual(0, review.UpstreamBudget!.Qualities.Qualities.Selections.Count);
+            var source = resolution.Resolver.TryCreateContext(inputs.OriginalCharacter!.RawCharacterXml);
+            Assert.IsNotNull(source);
+            Assert.IsTrue(source.TryResolveCareerReputationSettings(out var settings, out _));
+            Assert.IsTrue(CharacterCareerReputationProjector.TryEvaluateGraph(graph, settings!,
+                CharacterCareerReputationProjector.CharacterReputationPhase.Creation, out var reputation, out _));
+            Assert.IsTrue(CharacterCreationSelectedPrerequisiteConsumer.TryCheckFinalGraph(graph,
+                inputs.Skills.PrerequisiteDraft!, inputs.Magic.SelectedTalent.GrantedQualitySources ?? [],
+                review.Skills!.Attributes.Attributes, out var prerequisites));
+            CharacterCreationLifestylesService.CompleteGraphExecution? lifestyleExecution = null;
+            var selections = request.Selections;
+            var priced = CharacterCreationLifestylesService.PreviewCompletion(inputs.Lifestyles, inputs.Magic,
+                selections.AttributeAllocations, selections.MagicSelections, selections.QualityOptionIds,
+                selections.TotalKarmaInvestment, selections.Gear, selections.Lifestyles, selections.StartingLifestyleId,
+                review.Loadout, observeCompleteGraph: observed => lifestyleExecution = observed, completeAuthority: authority);
+            Assert.IsNotNull(priced.Value, string.Join(",", priced.Blockers));
+            Assert.AreEqual(0, priced.Blockers.Count);
+            Assert.IsNotNull(lifestyleExecution);
+            Assert.AreEqual(review.Lifestyles!.ProposalDigest, priced.Value.ProposalDigest);
+            Assert.AreEqual(priced.Value.Authority.AuthorityDigest, lifestyleExecution.CopySourceAuthority718().AuthorityDigest);
+            Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                priced.Value.Lifestyles, lifestyleExecution.CopySourceProjections718()));
+            // Only the lifestyle domain is priced here; no fabricated execution
+            // strings stand in for the source-bound price or racial compiler.
+            var consumers = new Mechanics695Execution.DomainExecutions(null, lifestyleExecution.EvaluationDigest,
+                "", "", "", "", reputation!, review.UpstreamBudget!.Magic, prerequisites,
+                inputs.Skills.MovementCapability, priced.Value, review.Contacts);
+            var fixture = new TrollMechanics3627_Fixture(inputs, review, graph, consumers, seed, sourceExecution);
+            string before = graph.ToString(SaveOptions.DisableFormatting);
+            Assert.IsTrue(TrollMechanics3627_Evaluate(fixture, graph, consumers, out var baseline),
+                "The real evaluator must accept the unmodified Troll before testing rejection cases.");
+            Assert.IsNotNull(baseline);
+            inspect(fixture);
+            Assert.AreEqual(before, graph.ToString(SaveOptions.DisableFormatting));
+            Assert.IsTrue(TrollMechanics3627_Evaluate(fixture, graph, consumers, out _));
+        }, includeLoadout: true);
+
+    private static bool TrollMechanics3627_Evaluate(TrollMechanics3627_Fixture fixture, XElement graph,
+        Mechanics695Execution.DomainExecutions consumers, out Mechanics695Execution.Calculation? result)
+        => Mechanics695Execution.TryEvaluateGraph(graph, fixture.Review.Skills!, fixture.Inputs.Skills.Authority,
+            fixture.Review.UpstreamBudget!.Qualities.Qualities, consumers, fixture.Seed, out result, fixture.SourceExecution);
+
+    private sealed record TrollMechanics3627_Fixture(CharacterCreationCompletionReviewInputs Inputs,
+        CharacterCreationCompletionReview Review, XElement Graph, Mechanics695Execution.DomainExecutions Consumers,
+        string Seed, CharacterCreationCompleteRuleSourceExecution SourceExecution);
+
     private static CharacterCreationRuleSourcePreparation Prepare695(Ready695 context,
         Chummer.Application.Workspaces.IWorkspaceStore store, Owners695 owners)
     {

@@ -66,6 +66,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         public override bool EnableCompleteSkillCapSourceExecution() => inner.EnableCompleteSkillCapSourceExecution();
         public override bool EnableCandidateSourcebookSelection() => inner.EnableCandidateSourcebookSelection();
         public override string? ExecuteAmendmentAbsence954() => inner.ExecuteAmendmentAbsence954();
+        public override bool HasExecutedProfileSetting1203(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationRuleSourceScopeResult report, int operationOrder)
+            => inner.HasExecutedProfileSetting1203(invocation, report, operationOrder);
         public override bool HasExecutedSourceScope955(CharacterCreationRuleSourceScopeInvocation invocation,
             CharacterCreationRuleSourceScopeResult report) => inner.HasExecutedSourceScope955(invocation, report);
         public override CharacterCreationSourcebookSelectionProjection.Result? ConsumeSourcebookSelection(

@@ -78,8 +78,12 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                     actualSkills.Attributes.Attributes, out var prerequisiteChecks)) return null;
             if (!CharacterCreationLegacySourceProjector.TryProjectCompletionQualityEffects(
                     evaluatedQualities.Selections, out var pricedSources)) return null;
+            var trollEffects = Mechanics695Execution.MatchBaseTrollEffects695(graph, Inputs.Skills.PrerequisiteDraft, out _);
+            if (trollEffects.Length != 0 && !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    Inputs.Skills.PrerequisiteDraft, Inputs.Lifestyles.Qualities.PrerequisiteDraft)) return null;
             CharacterCreationLifestylesCompletionProjection? lifestyleResult = null;
-            if (pricedSources.Any(row => row.ImprovementType is "TrustFund" or "LifestyleCost" or "BasicLifestyleCost"))
+            if (trollEffects.Length != 0
+                || pricedSources.Any(row => row.ImprovementType is "TrustFund" or "LifestyleCost" or "BasicLifestyleCost"))
             {
                 CharacterCreationLoadoutCompletionProjection? loadout = null;
                 if (request.Selections.Loadout is not null)
@@ -158,7 +162,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 Consumers = consumers
             });
         }
-        catch (Exception error) when (error is IOException or XmlException or InvalidOperationException
+        catch (Exception error) when (error is IOException or InvalidDataException or XmlException or InvalidOperationException
             or ArgumentException or OverflowException or FormatException or NullReferenceException)
         { return null; }
     }
@@ -219,6 +223,26 @@ internal sealed partial class Mechanics695Execution
             && request.AdditionalConsumerExecutionSchema == CharacterCreationCompletionReviewSchemas.AdditionalConsumerExecutionV1
             && CharacterCreationFinalizationDigest.IsCanonical(request.RuleSourceCaptureDigest);
 
+    internal static XElement[] MatchBaseTrollEffects695(XElement graph, CharacterCreationPrerequisiteDraft? draft,
+        out string? declaration)
+    {
+        declaration = null;
+        if (draft is not { BuildMethod: CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen,
+                HeritageSelection: { MetatypeName: "Troll", MetavariantSourceId: null } heritage }) return [];
+        if (heritage.BaseBonuses is not { Reach: 1, Armor: 1, LifestyleCostPercent: 100 })
+            throw new InvalidDataException();
+        // Recompile and reconcile every racial occurrence, including racial qualities,
+        // before selecting base bonuses. Bind exactly as BindRacialDeclaration718 does.
+        var racial = CharacterCreationPhysicalInitiative886.MatchRacialEffects718(graph, draft);
+        declaration = CharacterCreationFinalizationDigest.Compute(new
+        {
+            draft.DraftDigest, Heritage = draft.HeritageSelection,
+            GraphDigest = CharacterCreationFinalizationDigest.Compute(graph.ToString(SaveOptions.DisableFormatting))
+        });
+        return racial.Where(row => Scalar(row, "improvementsource") == "Metatype"
+            && Scalar(row, "sourcename") == heritage.MetatypeSourceId).ToArray();
+    }
+
     internal static bool TryEvaluateGraph(XElement graph, CharacterCreationAttributeSkillsPreview actual,
         CharacterCreationSkillsAuthority authority, CharacterCreationQualitiesCompletionEvaluation qualities,
         DomainExecutions consumers, string compilationSeed, out Calculation? result, CharacterCreationCompleteRuleSourceExecution? vehicles10802 = null)
@@ -249,6 +273,8 @@ internal sealed partial class Mechanics695Execution
             XElement[] improvements = Rows(graph, "improvements", "improvement");
             if (improvements.Length > 4096 || !CharacterCreationLegacySourceProjector.TryProjectCompletionQualityEffects(
                 qualities.Selections, out var qualityEffects)) return false;
+            var trollEffects = MatchBaseTrollEffects695(graph, vehicles10802?.Inputs.Skills.PrerequisiteDraft,
+                out var racialDeclaration);
             var purchasedImprovements = new List<XElement>();
             var purchasedQualityIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var quality in qualities.Selections.OrderBy(row => row.OptionId, StringComparer.Ordinal))
@@ -276,13 +302,37 @@ internal sealed partial class Mechanics695Execution
             {
                 XElement effect = improvements[index];
                 string type = Scalar(effect, "improvementttype");
-                ValidateImprovement(effect, consumers.MatrixInitiative is not null && type == "MatrixInitiativeDice");
+                bool trollBaseEffect = trollEffects.Any(row => XNode.DeepEquals(row, effect));
+                ValidateImprovement(effect, consumers.MatrixInitiative is not null && type == "MatrixInitiativeDice",
+                    trollBaseEffect && type == "Armor");
                 string name = Scalar(effect, "improvedname");
                 bool enabled = Integer(effect, "enabled") == 1;
                 // Recognition alone never consumes a row. Each branch below
                 // invokes a rule or requires an already completed exact consumer.
                 switch (type)
                 {
+                    case "Reach":
+                    case "Armor":
+                        if (!trollBaseEffect) return false;
+                        decimal inherent = CharacterCareerReputationProjector.ResolvePhysicalChannel886(graph, type,
+                            created: false, out var contributors);
+                        if (inherent != Integer(effect, "val") || !contributors.SetEquals(new[] { index })) return false;
+                        Add(index, effect, type == "Reach" ? "racial-reach" : "racial-armor", new
+                        {
+                            RacialDeclaration = racialDeclaration, UniqueGroup = effect.Element("unique")?.Value ?? "",
+                            InherentValue = decimal.ToInt32(inherent), ImprovementIndex = index
+                        });
+                        break;
+                    case "LifestyleCost" when trollBaseEffect:
+                        if (consumers.LifestyleResult is not { Authority.MetatypeCostPercent: 100m }
+                            || !TryLifestylePrice711(consumers.LifestyleResult, out var racialPrice)) return false;
+                        Add(index, effect, "creation-price", new
+                        {
+                            RacialDeclaration = racialDeclaration, Percent = Integer(effect, "val"),
+                            Multiplier = 1m + Integer(effect, "val") / 100m,
+                            Consumer = consumers.Lifestyles, Result = racialPrice
+                        });
+                        break;
                     case "MatrixInitiativeDice":
                     case "MatrixInitiativeDiceAdd":
                         // The purchased-source reconciliation above binds every
@@ -558,7 +608,7 @@ internal sealed partial class Mechanics695Execution
             || Integer(node, "val") != 0 || Integer(node, "addtorating") != 0
             || Integer(node, "min") != 0 || Integer(node, "max") != 0) throw new InvalidDataException();
     }
-    private static void ValidateImprovement(XElement node, bool executedMatrixDice = false)
+    private static void ValidateImprovement(XElement node, bool executedMatrixDice = false, bool matchedTrollArmor = false)
     {
         string[] fields = ["target", "unique", "improvedname", "sourcename", "min", "max", "aug", "augmax",
             "val", "rating", "exclude", "condition", "improvementttype", "improvementsource", "custom",
@@ -573,13 +623,15 @@ internal sealed partial class Mechanics695Execution
             || Scalar(node, "exclude") != ""
             || (node.Element("unique")?.Value ?? "") is not ("" or "enableattribute" or "enabletab")
                 && !(executedMatrixDice && node.Element("unique")?.Value == "matrixinitiativepass")
+                && !(matchedTrollArmor && node.Element("unique")?.Value == "group0")
             || Integer(node, "aug") != 0 || Integer(node, "augmax") != 0
             || Integer(node, "order") != 0 || Integer(node, "rating") is not (0 or 1))
             throw new InvalidDataException();
         string type = Scalar(node, "improvementttype");
         if (type is not ("Attribute" or "SpecialTab")
             && (Integer(node, "rating") != 1 || (node.Element("unique")?.Value ?? "") != ""
-                && !(executedMatrixDice && node.Element("unique")?.Value == "matrixinitiativepass"))) throw new InvalidDataException();
+                && !(executedMatrixDice && node.Element("unique")?.Value == "matrixinitiativepass")
+                && !(matchedTrollArmor && node.Element("unique")?.Value == "group0"))) throw new InvalidDataException();
         if (!CharacterCreationKnowledgeCategoryRules.IsSupportedType(type)
             && (Integer(node, "min") != 0 || Integer(node, "max") != 0 || Integer(node, "addtorating") != 0))
             throw new InvalidDataException();

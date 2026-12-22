@@ -120,7 +120,7 @@ internal static class CharacterCreationQualityGrantExecution8906
                 || qualityDeltas.Select(row => row.DeltaId).Distinct(StringComparer.Ordinal).Count() != qualityDeltas.Length) return false;
             foreach (var source in racial)
                 if (!MatchesDelta("racial-quality:" + source.SourceId, source,
-                        heritage.SourceAnchorIds.Concat(source.SourceAnchorIds).Distinct(StringComparer.Ordinal).ToArray())) return false;
+                        heritage.SourceAnchorIds.Concat(source.SourceAnchorIds))) return false;
 
             var flags = new HashSet<string>(StringComparer.Ordinal);
             var gear = new List<(XElement Saved, CharacterCreationTalentGearSource Source)>();
@@ -176,11 +176,15 @@ internal static class CharacterCreationQualityGrantExecution8906
             });
             return true;
 
-            bool MatchesDelta(string id, CharacterCreationTalentQualitySource source, IReadOnlyList<string> anchors)
+            // AddDelta stores distinct, ordinally sorted anchors for both origins.
+            // Normalize only the expected references. The stored sequence must match exactly.
+            bool MatchesDelta(string id, CharacterCreationTalentQualitySource source, IEnumerable<string> anchors)
                 => qualityDeltas.Count(row => row.DeltaId == id && row.TargetId == source.SourceId
                     && row.TargetName == source.Name && row.KarmaCost == 0 && row.NuyenCost == 0
                     && row.BeforeValue is null && row.AfterValue == source.Name
-                    && row.SourceAnchorIds.SequenceEqual(anchors, StringComparer.Ordinal)) == 1;
+                    && row.SourceAnchorIds.SequenceEqual(
+                        anchors.Distinct(StringComparer.Ordinal).OrderBy(item => item, StringComparer.Ordinal),
+                        StringComparer.Ordinal)) == 1;
         }
         catch (Exception error) when (error is IOException or XmlException or InvalidOperationException
             or ArgumentException or OverflowException or FormatException)

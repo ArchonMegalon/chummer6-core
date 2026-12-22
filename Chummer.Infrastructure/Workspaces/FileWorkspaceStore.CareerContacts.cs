@@ -197,12 +197,16 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerContactsAtomicC
             string? path = TryGetPath(stamp.Owner, id);
             if (path is null) return new(WorkspaceOperationOutcome.Missing);
             using var operation = AcquireWorkspaceOperation(stamp.Owner, path);
-            var read = ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out _, out var environment);
+            // Share only the complete admission inside this read. History and
+            // the final source/storage observation must pass before returning it.
+            var read = ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
+                deferFreeSpriteReadObservation: true, out _, out var environment,
+                completeReadObservation: true, lendCurrentRecoveryCapture: true);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved) return read;
             if (!CharacterCareerContactsTransaction.IsValidHistory(saved))
                 return new(WorkspaceOperationOutcome.Corrupt, Error: "contact_history_invalid");
-            current?.ValidateReadObservation();
+            current?.ValidateCompleteReadObservation();
             return ContactOwnerCurrent(owners, lease, stamp) ? read : UnavailableRead();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)

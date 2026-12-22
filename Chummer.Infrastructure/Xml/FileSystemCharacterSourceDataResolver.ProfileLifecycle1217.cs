@@ -101,9 +101,20 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             }
             else
             {
-                if (heritage.MetavariantName is not null
-                    || catalog.Options.Where(option => option.OptionId == heritage.MetatypeSourceId).ToArray() is not [var standard]) return;
-                selected = standard;
+                if (heritage.MetavariantName is not null) return;
+                var matches = catalog.Options.Where(o => o.OptionId == heritage.MetatypeSourceId).ToArray();
+                if (matches is [var standard])
+                    selected = standard;
+                else
+                {
+                    if (matches.Length != 0
+                        || catalog.SourceContext.RawMetatypesXmlDigest != authority.RawMetatypesXmlDigest
+                        || catalog.SourceContext.EffectiveMetatypesInputsDigest != authority.EffectiveMetatypesInputsDigest
+                        || !TryResolveInitiativeMetatypeSource886(heritage.MetatypeSourceId, out var node) || node is null
+                        || !TryResolveStandardRacialSource(node, heritage, out selected)) return;
+                    try { selected = selected with { KarmaCost = checked(selected.BaseKarma * multiplier) }; }
+                    catch (OverflowException) { return; }
+                }
             }
             if (!selected.IsEnabled || selected.Blockers.Count != 0 || _sourceInputs.HasSourceDrift) return;
             // ResolveMetatypeProfileAuthority validates the actual Karma-mode
