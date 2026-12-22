@@ -25,7 +25,8 @@ public sealed partial class FileWorkspaceStore
             // have been read and before any data is returned to the caller.
             var read = ReadGearWorkspaceCoreUnderLease(expectedOwner.Owner, id, path, owners, lease, expectedOwner,
                 deferFreeSpriteReadObservation: true, out _, out var environment,
-                completeReadObservation: true, cancellationToken: cancellationToken);
+                completeReadObservation: true, cancellationToken: cancellationToken,
+                lendCurrentRecoveryCapture: true);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || saved.ContentRevision != revision
                 || HasPendingGearEquipment(saved)) return Refused();
@@ -44,7 +45,7 @@ public sealed partial class FileWorkspaceStore
                 return IsCurrentSaveOwner(owners, expectedOwner, lease)
                     ? new(WorkspaceWizardOutcome.Legacy, snapshot) : Refused();
             }
-            current.ValidateReadObservation(cancellationToken);
+            current.ValidateCompleteReadObservation(cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             return IsCurrentSaveOwner(owners, expectedOwner, lease)
                 ? new(WorkspaceWizardOutcome.Available, snapshot) : Refused();

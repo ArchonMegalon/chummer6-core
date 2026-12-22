@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
@@ -57,6 +58,248 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         var stamp = f.Owners.Capture();
         Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
         using (lease) return f.Store.CommitWizardMutation(f.Owners, stamp, lease!, command);
+    }
+
+    private static (int Admissions, int Imports, int Revalidations) ObserveRunContactsSourceReads(
+        Action read, Action<int>? beforeSecondAdmission = null, Action<int>? duringReadRevalidation = null)
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        int admissions = 0, imports = 0, revalidations = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStarted = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread) return;
+                if (activity.OperationName == "record-capture-import") imports++;
+                if (activity.OperationName == "record-rule-sources" && ++admissions == 2)
+                    beforeSecondAdmission?.Invoke(imports);
+                if (activity.OperationName == "retained-read-revalidation")
+                {
+                    revalidations++;
+                    duringReadRevalidation?.Invoke(revalidations);
+                }
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        read();
+        return (admissions, imports, revalidations);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RunContacts2016_read_and_preview_validate_both_sources_but_import_current_capture_once(bool preview)
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var request = RunContactsRequest(f, Guid.NewGuid(), RunContactB);
+        string record = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(record);
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            // Measure one public operation, excluding fixture setup and request reads.
+            var counts = ObserveRunContactsSourceReads(() =>
+            {
+                if (preview)
+                {
+                    var result = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+                    Assert.AreEqual(WorkspaceWizardOutcome.Available, result.Outcome, result.Error);
+                    Assert.IsNotNull(result.Command);
+                    Assert.IsNull(result.Receipt);
+                    Assert.IsNotNull(result.RunContacts);
+                    CollectionAssert.AreEqual(new[] { RunContactB },
+                        result.RunContacts.Selected.Select(contact => contact.ContactId).ToArray());
+                }
+                else
+                {
+                    var result = f.Store.ReadWizardRunContacts(f.Owners, stamp, lease!, f.Id,
+                        request.ExpectedContentRevision);
+                    Assert.AreEqual(WorkspaceWizardOutcome.Available, result.Outcome, result.Error);
+                    Assert.IsNotNull(result.Snapshot);
+                    Assert.IsNull(result.Snapshot.Plan);
+                    CollectionAssert.AreEqual(new[] { RunContactA, RunContactB },
+                        result.Snapshot.Contacts.Select(contact => contact.ContactId).ToArray());
+                }
+            });
+            Assert.AreEqual(2, counts.Admissions, "Both retained source read boundaries must still run.");
+            Assert.AreEqual(1, counts.Imports, "The eligible current capture must be decoded once per read or preview.");
+        }
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void RunContacts2016_read_and_preview_refuse_same_metadata_archive_change_between_admissions(bool preview)
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var reward = Guid.NewGuid();
+        var prior = CommitRunContacts(f, PreviewRunContacts(f, RunContactsRequest(f, reward, RunContactA)));
+        Assert.AreEqual(WorkspaceWizardOutcome.Applied, prior.Outcome, prior.Error);
+        Assert.IsNotNull(prior.Receipt);
+        var saved = f.ReadCurrent();
+        var request = RunContactsRequest(f, reward, RunContactB);
+        string record = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(record);
+        byte[] receipts = JsonSerializer.SerializeToUtf8Bytes(saved.Document.AuxiliaryState.WorkspaceWizardReceipts);
+        using var document = JsonDocument.Parse(before);
+        string digest = document.RootElement.GetProperty("RetainedRuleSources")
+            .GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+        string archive = Directory.GetFiles(f.State, digest["sha256:".Length..] + ".bin", SearchOption.AllDirectories).Single();
+        byte[] originalArchive = File.ReadAllBytes(archive);
+        DateTime timestamp = File.GetLastWriteTimeUtc(archive);
+        Assert.IsTrue(originalArchive.Length > 0);
+        byte[] changedArchive = originalArchive.ToArray();
+        changedArchive[0] ^= 0x40;
+        bool changed = false;
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            try
+            {
+                var counts = ObserveRunContactsSourceReads(() =>
+                {
+                    if (preview)
+                    {
+                        var result = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+                        Assert.AreEqual(WorkspaceWizardOutcome.Rejected, result.Outcome, result.Error);
+                        Assert.IsNull(result.Command);
+                        Assert.IsNull(result.RunContacts);
+                        Assert.IsNull(result.Receipt);
+                    }
+                    else
+                    {
+                        var result = f.Store.ReadWizardRunContacts(f.Owners, stamp, lease!, f.Id,
+                            request.ExpectedContentRevision);
+                        Assert.AreEqual(WorkspaceWizardOutcome.Rejected, result.Outcome, result.Error);
+                        Assert.IsNull(result.Snapshot);
+                    }
+                }, imports =>
+                {
+                    // The first admission has decoded the original. The nested
+                    // admission must compare fresh bytes before borrowing it.
+                    Assert.IsTrue(imports > 0, "Change the archive only after the first admission imported it.");
+                    File.WriteAllBytes(archive, changedArchive);
+                    File.SetLastWriteTimeUtc(archive, timestamp);
+                    changed = true;
+                    Assert.AreEqual(originalArchive.LongLength, new FileInfo(archive).Length);
+                    Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(archive));
+                });
+                Assert.IsTrue(changed, "The second retained source admission must be exercised.");
+                Assert.AreEqual(2, counts.Admissions);
+                CollectionAssert.AreEqual(changedArchive, File.ReadAllBytes(archive));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+            }
+            finally
+            {
+                File.WriteAllBytes(archive, originalArchive);
+                File.SetLastWriteTimeUtc(archive, timestamp);
+            }
+            var lookup = f.Store.LookupWizardMutation(f.Owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.NotFound, lookup.Outcome, lookup.Error);
+            Assert.IsNull(lookup.Receipt);
+        }
+        f.Reopen();
+        var after = f.ReadCurrent();
+        Assert.AreEqual(saved.ContentRevision, after.ContentRevision);
+        Assert.AreEqual(saved.SavedRevision, after.SavedRevision);
+        Assert.AreEqual(saved.Document.AuxiliaryStateDigest, after.Document.AuxiliaryStateDigest);
+        CollectionAssert.AreEqual(new[] { RunContactA }, after.Document.AuxiliaryState.RunContactPlan!.ContactIds.ToArray());
+        CollectionAssert.AreEqual(receipts, JsonSerializer.SerializeToUtf8Bytes(after.Document.AuxiliaryState.WorkspaceWizardReceipts));
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+    }
+
+    [DataTestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void RunContacts2016_read_and_preview_refuse_storage_drift_during_terminal_read_revalidation(
+        bool preview, bool timestampOnly)
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, createImport: RunContactsImport);
+        var saved = f.ReadCurrent();
+        var request = RunContactsRequest(f, Guid.NewGuid(), RunContactB);
+        string record = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(record);
+        DateTime timestamp = File.GetLastWriteTimeUtc(record);
+        // The storage fence hashes the parsed record. Change a covered field,
+        // preserving the timestamp so this case requires the final record read.
+        var changed = System.Text.Json.Nodes.JsonNode.Parse(before)!;
+        Assert.AreEqual(saved.ContentRevision, changed["ContentRevision"]!.GetValue<long>());
+        changed["ContentRevision"] = saved.ContentRevision + 1;
+        byte[] expectedBytes = timestampOnly ? before : JsonSerializer.SerializeToUtf8Bytes(changed);
+        DateTime expectedTimestamp = timestampOnly ? timestamp.AddSeconds(5) : timestamp;
+        bool mutated = false;
+        int terminalRevalidation = preview ? 2 : 1;
+        var stamp = f.Owners.Capture();
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            try
+            {
+                CharacterRunContactsReadResult? readResult = null;
+                WorkspaceWizardResult? previewResult = null;
+                var counts = ObserveRunContactsSourceReads(() =>
+                {
+                    if (preview)
+                        previewResult = f.Store.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+                    else
+                        readResult = f.Store.ReadWizardRunContacts(f.Owners, stamp, lease!, f.Id,
+                            request.ExpectedContentRevision);
+                }, duringReadRevalidation: revalidations =>
+                {
+                    if (revalidations != terminalRevalidation) return;
+                    // This activity starts after the opening storage fence. The
+                    // public read defers its first observation; preview already
+                    // observed once before building the proposed selection.
+                    CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+                    Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(record));
+                    if (!timestampOnly) File.WriteAllBytes(record, expectedBytes);
+                    File.SetLastWriteTimeUtc(record, expectedTimestamp);
+                    mutated = true;
+                });
+                Assert.IsTrue(mutated, "The terminal retained-read revalidation must be reached.");
+                Assert.AreEqual(terminalRevalidation, counts.Revalidations);
+                Assert.AreEqual(2, counts.Admissions, "Both source admissions must precede the terminal observation.");
+                Assert.AreEqual(1, counts.Imports);
+                CollectionAssert.AreEqual(expectedBytes, File.ReadAllBytes(record));
+                Assert.AreEqual(expectedTimestamp, File.GetLastWriteTimeUtc(record));
+                if (preview)
+                {
+                    Assert.IsNotNull(previewResult);
+                    Assert.AreEqual(WorkspaceWizardOutcome.Rejected, previewResult.Outcome, previewResult.Error);
+                    Assert.IsNull(previewResult.Command);
+                    Assert.IsNull(previewResult.RunContacts);
+                    Assert.IsNull(previewResult.Receipt);
+                }
+                else
+                {
+                    Assert.IsNotNull(readResult);
+                    Assert.AreEqual(WorkspaceWizardOutcome.Rejected, readResult.Outcome, readResult.Error);
+                    Assert.IsNull(readResult.Snapshot);
+                }
+            }
+            finally
+            {
+                File.WriteAllBytes(record, before);
+                File.SetLastWriteTimeUtc(record, timestamp);
+            }
+            var lookup = f.Store.LookupWizardMutation(f.Owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.NotFound, lookup.Outcome, lookup.Error);
+            Assert.IsNull(lookup.Command);
+            Assert.IsNull(lookup.Receipt);
+        }
+        f.Reopen();
+        var after = f.ReadCurrent();
+        Assert.AreEqual(saved.ContentRevision, after.ContentRevision);
+        Assert.AreEqual(saved.SavedRevision, after.SavedRevision);
+        Assert.AreEqual(saved.Document.AuxiliaryStateDigest, after.Document.AuxiliaryStateDigest);
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
     }
 
     [TestMethod]
