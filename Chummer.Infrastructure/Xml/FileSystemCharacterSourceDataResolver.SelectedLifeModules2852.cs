@@ -7,10 +7,13 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     private sealed partial class SourceDataContext
     {
         // Live marked sources and explicit retained V7 must project the same
-        // selected inputs. An older retained reader never inherits this grammar
-        // from the character marker (including the observation-only V1 reader).
-        private bool UsesSelectedV7Sources2852 => _sourceInputs.Accounting is { } accounting
-            ? accounting.HasLifestyleMechanics2684 : HasLifestyleMechanics2684;
+        // selected inputs. The exact native V4 input projection also uses these
+        // lifestyle headers at opening and Complete replay; historical readers
+        // never inherit the grammar from a character marker. The pinned package
+        // has no life-module inputs.
+        private bool UsesSelectedV7Sources2852 => (_sourceInputs.Accounting is { } accounting
+            ? accounting.HasLifestyleMechanics2684 : HasLifestyleMechanics2684)
+            || UsesRetainedNativeLifestyleInputProjection4018;
 
         private bool TryReadSelectedLifeModulesDocument2852(out XDocument? document)
         {

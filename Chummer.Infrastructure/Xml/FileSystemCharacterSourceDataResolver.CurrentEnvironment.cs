@@ -158,9 +158,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             using var scope = _sourceInputs.Enter();
             xml = string.Empty;
             digest = string.Empty;
+            bool nativeLifestyle = UsesRetainedNativeLifestyleInputProjection4018;
             if (!TryComputeEffectiveInputDigest(_catalog, "lifestyles.xml", out digest)
                 || !TryLoadEffectiveDocument(_catalog, "lifestyles.xml", out var document)
-                || !TryProjectCurrentSourceDocument("lifestyles.xml", [("lifestyles", "lifestyle")], ref document)
+                || !(nativeLifestyle
+                    ? TryProjectSelectedSourceDocument4018("lifestyles.xml", [("lifestyles", "lifestyle")], ref document)
+                    : TryProjectCurrentSourceDocument("lifestyles.xml", [("lifestyles", "lifestyle")], ref document))
                 || document?.Root is not { } root || _sourceInputs.HasSourceDrift) return false;
             var copy = new XElement(root);
             if (UsesSelectedV7Sources2852)
@@ -241,6 +244,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             (string Container, string Entry)[] groups, ref XDocument? document)
         {
             if (!UsesCurrentCatalogSemantics) return true;
+            return TryProjectSelectedSourceDocument4018(file, groups, ref document);
+        }
+
+        // Shared projection only; callers separately select current semantics or
+        // the exact retained native V4 lifestyle input projection.
+        private bool TryProjectSelectedSourceDocument4018(string file,
+            (string Container, string Entry)[] groups, ref XDocument? document)
+        {
             if (document?.Root is null || _catalog.Overlays.Any(pack => pack.Enabled)) return false;
             var projected = new XDocument(document);
             foreach (var group in groups)

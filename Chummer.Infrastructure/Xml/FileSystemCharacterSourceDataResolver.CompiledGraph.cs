@@ -11,8 +11,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     private sealed partial class RuleSourceAccounting
     {
         public override ICharacterSourceDataResolver? CreateCompiledGraphRead(CharacterCreationCompiledGraphRead invocation)
+            => CreateCompiledGraphReadForOwner(this, invocation);
+
+        private ICharacterSourceDataResolver? CreateCompiledGraphReadForOwner(
+            CharacterCreationRuleSourceResolution owner, CharacterCreationCompiledGraphRead invocation)
         {
-            if (invocation is null || !invocation.IsIssuedFor(this, captureDigest, inputs.CharacterXml)
+            if (invocation is null || !invocation.IsIssuedFor(owner, captureDigest, inputs.CharacterXml)
                 || CurrentSourceSemantics || !CapturePurchases || !captureCompleteSkillCaps)
                 return null;
             try

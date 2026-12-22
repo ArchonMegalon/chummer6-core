@@ -109,12 +109,20 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             {
                 string file = source.SourceId == "profile" ? SettingsFile : source.SourceId + ".xml";
                 if (!NoOverlayForSource(file)
-                    || !TryHasSelectedCustomDataInputFor(_customDirectories, file, out bool custom) || custom
+                    || !TryHasSelectedCustomDataInputFor(_customDirectories, file, out bool custom)
                     || !TryComputeEffectiveInputDigest(_catalog, file, out string digest)
                     || (source.SourceId == "profile" ? BindSelectedProfile(digest, _settingsProfileId) : digest) != source.ContentDigest
                     || !TryLoadEffectiveDocument(_catalog, file, out var document) || document?.Root is null) return false;
-                documents.Add(source.SourceId, document.Root);
+                NativeLifestyleMerge4017? native = null;
+                // Only the authenticated V4 Complete reader may consume the
+                // selected native lifestyle package. Its actual merged catalogue,
+                // not the unamended stock document, must reach the interpreter.
+                if (custom && (!TryExecuteNativeEssenceLifestyle4110(invocation, policy, source,
+                        document.Root, out native) || native is null)) return false;
+                documents.Add(source.SourceId, native?.Root ?? document.Root);
                 inventory.Add(new { source.SourceId, source.Order, source.IdentityDigest, source.ContentDigest, Digest = digest });
+                if (native is not null)
+                    inventory.Add(new { NativeLifestyleMerge4110 = native.ExecutionDigest });
             }
             // A selected stock vehicle is an Essence owner too: admit its whole
             // retained source file, including factory modifications, instead of

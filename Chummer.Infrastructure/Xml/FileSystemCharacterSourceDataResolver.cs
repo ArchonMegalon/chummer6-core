@@ -11044,6 +11044,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         using var observed = accounting?.Observe(targetParent, amendment, operation, candidates);
         using var currentCatalogObserved = currentSemantics
             ? ActiveCurrentCatalogTrace.Value?.ObserveNode(targetParent, amendment, operation, candidates.Count) : null;
+        using var nativeLifestyleObserved = ActiveNativeLifestyleTrace4017.Value?
+            .Observe(targetParent, amendment, operation, candidates.Count);
 
 
         if (string.Equals(operation, "ADDNODE", StringComparison.Ordinal))

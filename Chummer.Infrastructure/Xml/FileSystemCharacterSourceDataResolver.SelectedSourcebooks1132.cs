@@ -48,7 +48,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (historical is null || current is null
                 || CharacterCreationFinalizationDigest.Compute(historical)
                     != CharacterCreationFinalizationDigest.Compute(current)) return null;
-            return new SelectedSourcebookResolution1132(new RuleSourceAccounting(inputs, digest,
+            // Only the independently validated native Priority package can use
+            // Complete accounting. The generic adapter remains sourcebooks-only.
+            return RuleSourceAccounting.CreateNativeExecution4045(inputs, digest, authority, schema, current)
+                ?? new SelectedSourcebookResolution1132(new RuleSourceAccounting(inputs, digest,
                 sourcebooks800: true, sourceExecutionSchema: schema), current);
         }
         catch (Exception error) when (IsCaptureRejection(error)) { return null; }

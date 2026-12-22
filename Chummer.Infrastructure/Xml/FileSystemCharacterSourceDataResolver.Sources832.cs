@@ -116,12 +116,63 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             => !node.HasAttributes && node.Nodes().All(child => child is XElement
                 || child is XText text && text.GetType() == typeof(XText) && string.IsNullOrWhiteSpace(text.Value));
 
+        private bool TryResolveLifestyleSupportingAuthority832(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationLifestylesAuthority source, out CharacterCreationLifestylesAuthority effective)
+        {
+            effective = source;
+            if (invocation.LifestyleAuthority718 is not { } actual
+                || !CharacterCreationLifestylesRules.IsValidAuthority(source)
+                || !CharacterCreationLifestylesRules.IsValidAuthority(actual)
+                || source.SettingsProfileId != actual.SettingsProfileId
+                || source.ProfileDigest != actual.ProfileDigest || source.SourceDigest != actual.SourceDigest)
+                return false;
+            if (invocation.CreationDraft718?.HeritageSelection?.BaseBonuses is not { LifestyleCostPercent: not 0 })
+                return source.MetatypeCostPercent == actual.MetatypeCostPercent;
+
+            // Completion adds pending heritage before it is saved to the character.
+            // Reconstruct that layer from retained sources and the exact private
+            // profile invocation; the requested lifestyle authority is not a source.
+            if (!invocation.SourceExecution832 || source.MetatypeCostPercent != 0m
+                || invocation.CreationDraft718 is not { } draft
+                || !TryResolveTarget(SettingsFile, ["settings"], "setting", _settingsProfileId, string.Empty, out var profile)
+                || profile is null
+                || !invocation.HasCurrentProfileInvocation3212(_settingsProfileId, _rawProfileInputsDigest,
+                    CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
+                    _rawCharacterXmlDigest)
+                || !TryResolveCreationPrerequisiteAuthority(out var prerequisite)
+                || prerequisite.SettingsProfileId != source.SettingsProfileId
+                || prerequisite.RawProfileInputsDigest != source.ProfileDigest
+                || !CharacterCreationPrerequisiteService.TryExecuteSourceSelection718(prerequisite, draft, out var executed)
+                || executed?.HeritageSelection?.BaseBonuses is not { } bonuses
+                || bonuses.LifestyleCostPercent is <= 0 or > 100
+                || actual.MetatypeCostPercent != bonuses.LifestyleCostPercent
+                || _sourceInputs.HasSourceDrift) return false;
+
+            decimal percent = bonuses.LifestyleCostPercent;
+            var candidate = source with
+            {
+                MetatypeCostPercent = percent,
+                GmPolicyDigest = CharacterCreationSkillsDigest.Compute(new
+                {
+                    PreviousPolicyDigest = source.GmPolicyDigest, MetatypeCostPercent = percent
+                }),
+                RuntimeDigest = CharacterCreationSkillsDigest.Compute(new
+                {
+                    PreviousRuntimeDigest = source.RuntimeDigest,
+                    MetatypeCostLayer = "unconditional-global-racial-after-split-before-outings-v1"
+                }),
+                AuthorityDigest = string.Empty
+            };
+            effective = candidate with { AuthorityDigest = CharacterCreationLifestylesRules.ComputeAuthorityDigest(candidate) };
+            return CharacterCreationLifestylesRules.IsValidAuthority(effective) && !_sourceInputs.HasSourceDrift;
+        }
+
         private void ExecuteLifestyleSupporting832(XElement root, CharacterCreationLifestylesAuthority authority,
             IReadOnlyList<CharacterCreationLifestyleProjection> projections, SourceScopeLedger ledger)
         {
-            // Execute the canonical calculator using the freshly resolved retained
-            // source. Both paid and fallback configurations must reproduce the
-            // actual completed projections before any negative selection proof.
+            // Execute the canonical calculator using retained sources plus any
+            // authenticated pending heritage. Both paid and fallback configurations
+            // must reproduce the actual projections before negative selection proof.
             foreach (var projection in projections)
                 if (!CharacterCreationLifestylesRules.TryProject(projection.Configuration, authority, out var replay, out _)
                     || CharacterCreationFinalizationDigest.Compute(replay) != CharacterCreationFinalizationDigest.Compute(projection))

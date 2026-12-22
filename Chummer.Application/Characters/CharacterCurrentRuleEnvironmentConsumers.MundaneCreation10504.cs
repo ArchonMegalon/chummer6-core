@@ -17,8 +17,9 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 || auxiliary.CharacterCreationMagicResonanceReceipts is not null
                 || auxiliary.CharacterCreationCompletionDrafts is not null)
             || auxiliary.CharacterCreationPrerequisiteDraft?.HeritageSelection is not { } heritage
-            || heritage.MetavariantSourceId is not null || heritage.BaseBonuses is not null
-            || heritage.RacialQualitySources is { Count: > 0 }) return null;
+            || heritage.MetavariantSourceId is not null
+            || !mundane && (heritage.BaseBonuses is not null
+                || heritage.RacialQualitySources is { Count: > 0 })) return null;
 
         // Only an unapplied ordinary draft, with no selected Magic history for
         // an awakened talent. Never replace a saved owner graph or use cached
@@ -50,14 +51,54 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         // compares every projected row. State.Attributes is the unallocated UI
         // baseline; the validated pending rows contain the player's purchases.
         graph.Add(CharacterCreationFinalizationProjector.BuildAttributes(state.PendingDraft!.Attributes, [], ref order));
-        graph.SetElementValue("metatypeguid", heritage.MetatypeSourceId);
-        graph.SetElementValue("metatype", heritage.MetatypeName);
+        if (mundane && (heritage.BaseBonuses is not null || heritage.RacialQualitySources is { Count: > 0 }))
+        {
+            // The observation authenticates the original prerequisite and compares
+            // every selected heritage source/value to current authority, including
+            // base bonuses, racial sources and movement. Reuse finalization's
+            // complete heritage graph on this read-only copy; a name is no authority.
+            if (!TryApplyPendingMundaneHeritage10504(graph, state.PrerequisiteDraft!)) return null;
+        }
+        else
+        {
+            graph.SetElementValue("metatypeguid", heritage.MetatypeSourceId);
+            graph.SetElementValue("metatype", heritage.MetatypeName);
+        }
         // These flags belong to the same freshly source-validated attribute
         // rows. A pending Mage has MAG before choosing a tradition or spells;
         // evaluating that read must not require a fabricated Magic draft.
         graph.SetElementValue("magenabled", state.PendingDraft.Attributes.Any(row => row.AttributeId == "MAG" && row.IsEnabled) ? "True" : "False");
         graph.SetElementValue("resenabled", state.PendingDraft.Attributes.Any(row => row.AttributeId == "RES" && row.IsEnabled) ? "True" : "False");
-        return (graph, state.SnapshotDigest);
+        return current.IsUnchanged ? (graph, state.SnapshotDigest) : null;
+    }
+
+    private static bool TryApplyPendingMundaneHeritage10504(
+        XElement graph, CharacterCreationPrerequisiteDraft prerequisite)
+    {
+        if (prerequisite.HeritageSelection is not { } heritage
+            || heritage.Kind != CharacterCreationPriorityChildKinds.Metatype
+            || heritage.MetavariantSourceId is not null || heritage.Movement.IsSpecial
+            || new[] { "metatypeid", "metavariantid" }.Any(name => graph.Elements()
+                .Where(node => node.Name.LocalName == name)
+                .Any(node => node.Name != name || node.HasAttributes || node.HasElements || node.Value.Length != 0)))
+            return false;
+        try
+        {
+            var deltas = new List<CharacterCreationFinalizationDelta>();
+            int order = 0;
+            CharacterCreationHeritageGraph832.ApplyIdentity(graph, heritage);
+            if (!CharacterCreationMetatypeBaseBonusMaterializer.TryApply(heritage, graph, deltas, ref order))
+                return false;
+            CharacterCreationHeritageGraph832.ApplyMovement(graph, heritage);
+            if (graph.Element("qualities") is null) graph.Add(new XElement("qualities"));
+            return CharacterCreationPriorityRacialQualities.TryApply(graph, heritage, prerequisite.DraftDigest,
+                deltas, ref order);
+        }
+        catch (Exception error) when (error is InvalidDataException or InvalidOperationException
+            or ArgumentException or OverflowException or FormatException or System.Xml.XmlException)
+        {
+            return false;
+        }
     }
 
     private static bool PendingMagicQualitiesHaveNoEffects(

@@ -70,6 +70,13 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.CampaignDraft550.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.NativePrecommit564.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.NativeVehicle4039.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.NativeEssence4113.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.NativeSurcharge4173.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.FrozenNative4149.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.FrozenTroll4030.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.NativeNegative4023.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.NativeProfile4013.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ProfileBrokenGroup940.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ProfileMetadata951.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ProfileQualityKarmaLimit947.cs" />

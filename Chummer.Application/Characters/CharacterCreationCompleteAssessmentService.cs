@@ -138,6 +138,11 @@ public static class CharacterCreationCompleteAssessmentService
             bool amendmentsDomain954 = amendmentAbsence954 && domain.Domain == CharacterCreationPolicyDomain.Amendments
                 && domain.Disposition == CharacterCreationPolicyDisposition.Effective
                 && domain.Reason == CharacterCreationPolicyReason.ResolvedAuthority;
+            bool nativeAmendments4016 = domain.Domain == CharacterCreationPolicyDomain.Amendments
+                && domain.Disposition == CharacterCreationPolicyDisposition.Unsupported
+                && domain.Reason == CharacterCreationPolicyReason.AmendValidationUnavailable
+                && ruleSourceExecution?.CanAttemptNativeLifestyleAmendment4016(snapshot, rawXml,
+                    policy.PolicyDigest, CharacterCreationFinalizationDigest.Compute(request)) == true;
             // Admission is only permission to attempt the exhaustive private
             // profile/source/setting execution. Inventory alone remains unproven.
             bool otherSettings955 = CharacterCreationCompleteRuleSourceExecution.CanAttemptOtherSettings955(request)
@@ -146,11 +151,11 @@ public static class CharacterCreationCompleteAssessmentService
                 && domain.Reason == CharacterCreationPolicyReason.UnclassifiedLegacySetting
                 && CharacterCreationCompleteProfileExecution.SupportsDomain(policy, settingsSource, CharacterCreationPolicyDomain.Profile);
             rows.Add(Row(K.PolicyDomain, "domain:" + domain.Domain,
-                mechanicsDomain695 || errataDomain788 || amendmentsDomain954 || otherSettings955 ? E.CandidateDependent
+                mechanicsDomain695 || errataDomain788 || amendmentsDomain954 || nativeAmendments4016 || otherSettings955 ? E.CandidateDependent
                     : domain.Disposition == CharacterCreationPolicyDisposition.Missing ? E.AuthorityUnavailable
                     : selectionAdmission || domain.Domain == CharacterCreationPolicyDomain.SkillLimits
                         && domain.Disposition == CharacterCreationPolicyDisposition.Effective ? E.CandidateDependent : E.Unsupported,
-                mechanicsDomain695 || errataDomain788 || amendmentsDomain954 || otherSettings955 ? R.CandidateEvaluationRequired
+                mechanicsDomain695 || errataDomain788 || amendmentsDomain954 || nativeAmendments4016 || otherSettings955 ? R.CandidateEvaluationRequired
                     : domain.Disposition == CharacterCreationPolicyDisposition.Missing ? R.AuthorityUnavailable
                     : selectionAdmission ? R.CandidateEvaluationRequired : R.SourceSemanticsUnproven,
                 selectionAdmission ? new { Domain = domain, ProfileSelection = settingsSource } : (object)domain)

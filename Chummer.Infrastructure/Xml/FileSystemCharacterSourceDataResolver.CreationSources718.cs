@@ -370,16 +370,29 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 || (source.SourceId == "profile" ? BindSelectedProfile(raw, _settingsProfileId) : raw) != source.ContentDigest
                 || !TryLoadEffectiveDocument(_catalog, file, out var document) || document?.Root is not { } root)
                 return false;
+            bool customInputsKnown = TryHasSelectedCustomDataInputFor(_customDirectories, file, out bool custom);
+            string? nativeLifestyleMerge = null;
+            if (customInputsKnown && custom && source.SourceId == "lifestyles"
+                && invocation.SourceExecution832 && UsesRetainedNativeLifestyle4018
+                && TryExecuteNativeLifestyleMerge4017(invocation, out var amended, out var mergeDigest)
+                && amended is not null && mergeDigest is not null
+                && CharacterCreationFinalizationDigest.IsCanonical(mergeDigest))
+            {
+                // The independent merger proves the selected operations. Account
+                // the actual amended tree, including its supporting qualities.
+                root = amended;
+                nativeLifestyleMerge = mergeDigest;
+            }
             var ledger = new SourceScopeLedger(root, invocation, consumer, $"source:{source.Kind}:{source.Order}");
             report = new($"source:{source.Kind}:{source.Order}", source.SourceId, source.ContentDigest!, consumer, ledger.Operations);
-            // This adapter cannot certify custom/amend operations from their
-            // effective XML. 684's operation accounting remains independent.
-            if (!TryHasSelectedCustomDataInputFor(_customDirectories, file, out bool custom) || custom
+            // Effective XML alone cannot certify selected operations. Only the
+            // exact native merger above may precede the real lifestyle consumer.
+            if (!customInputsKnown || custom && nativeLifestyleMerge is null
                 || !NoOverlayForSource(file) || !CreationEnvelope718(root, source.SourceId)) return true;
 
             if (source.SourceId == "lifestyles")
             {
-                ExecuteLifestyle718(root, invocation, ledger);
+                ExecuteLifestyle718(root, invocation, ledger, nativeLifestyleMerge);
                 return true;
             }
             if (invocation.CreationDraft718 is not { } draft || invocation.Attributes718 is null || invocation.Skills718 is null
@@ -963,13 +976,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         }
 
         private void ExecuteLifestyle718(XElement root, CharacterCreationRuleSourceScopeInvocation invocation,
-            SourceScopeLedger ledger)
+            SourceScopeLedger ledger, string? nativeLifestyleMerge = null)
         {
             if (invocation.LifestyleAuthority718 is not { } actualAuthority
                 || invocation.Lifestyles718 is not { } actual
                 || !TryResolveCreationLifestylesAuthority(out var authority)
                 || authority.ProfileDigest != actualAuthority.ProfileDigest || authority.SourceDigest != actualAuthority.SourceDigest)
                 return;
+            if (invocation.SourceExecution832
+                && !TryResolveLifestyleSupportingAuthority832(invocation, authority, out authority)) return;
             var projections = actual.ToList();
             XElement? fallbackXml = null;
             CharacterCreationStartingNuyenSource? cash = null;
@@ -995,7 +1010,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (rows.Any(row => row.Name != "lifestyle")
                 || rows.Select(row => row.Element("id")?.Value).Distinct().Count() != rows.Length
                 || !ids.All(id => rows.Count(row => row.Element("id")?.Value == id) == 1)) return;
-            ledger.Node(root, D.Structural, new { Operation = "PriceSelectedCompletion-and-starting-lifestyle", cash.SourceId });
+            ledger.Node(root, D.Structural, nativeLifestyleMerge is null
+                ? new { Operation = "PriceSelectedCompletion-and-starting-lifestyle", cash.SourceId }
+                : new { Operation = "PriceSelectedCompletion-and-starting-lifestyle", cash.SourceId,
+                    NativeLifestyleMerge4017 = nativeLifestyleMerge });
             Container718(ledger, root.Element("lifestyles")!, "lifestyle-domain");
             foreach (var row in rows)
             {
@@ -1023,7 +1041,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     Scalar718(ledger, row, "multiplier", option.StartingNuyenMultiplier, "BuildLifestyleElement", result);
                     Scalar718(ledger, row, "lp", option.LifestylePoints, "BuildLifestyleElement", result);
                     if (invocation.SourceExecution832)
+                    {
                         Scalar718(ledger, row, "allowbonuslp", option.AllowsBonusLifestylePoints, "BuildLifestyleElement", result);
+                        Scalar718(ledger, row, "increment", option.DefaultIncrementId, "BuildLifestyleElement", result);
+                    }
                     Scalar718(ledger, row, "costforarea", option.CostPerArea, "BuildLifestyleElement", result);
                     Scalar718(ledger, row, "costforcomforts", option.CostPerComfort, "BuildLifestyleElement", result);
                     Scalar718(ledger, row, "costforsecurity", option.CostPerSecurity, "BuildLifestyleElement", result);
