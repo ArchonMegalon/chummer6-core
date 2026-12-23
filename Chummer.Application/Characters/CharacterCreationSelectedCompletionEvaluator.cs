@@ -150,6 +150,42 @@ internal static class CharacterCreationSelectedCompletionEvaluator
             return execution is not null && Same(assessment, execution.Project(assessment, cancellationToken));
         }
 
+        // Restore only the private review-copy binding of an independently evaluated,
+        // detached V5 Complete review. The caller still rechecks service/store/query
+        // identity, owner, original, bootstrap, current sources (including the private
+        // digest and retained history), and request/cash. Exact input reconstruction
+        // here cannot establish those identities or replace independent archive verification.
+        internal ReviewedCompletion? RebindForApply(
+            CharacterCreationCompletionReviewRequest currentRequest,
+            CharacterCreationRuleSourceExecutionContext currentSources,
+            CharacterCreationCampaignExecutionContext current, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ruleSources is not null || campaign is not null
+                || currentRequest is null || currentSources is null || current is null
+                || current.IsCalculationOnly || current.IsCommittedReplay
+                || current.Phase != CharacterCreationCampaignPhase.Apply
+                || request.PolicyRequirement != CharacterCreationPolicyRequirement.Complete
+                || request.RuleSourceExecutionSchema is null
+                || inputs.EffectivePolicy is not { Consumers.Schema: CharacterCreationCompletionConsumerPolicy.SchemaV5 } policy
+                || review.Blockers.Count != 0
+                || review.CompleteAssessment is not { Schema: CharacterCreationCompleteAssessment.SchemaV4,
+                    SatisfiesComplete: true } assessment
+                || !Same(request, currentRequest))
+                return null;
+
+            // Resolve requires the whole retained input graph to match canonically,
+            // not merely its public source digest or selected source inventory.
+            if (currentSources.Resolve(inputs, currentRequest, cancellationToken) is null) return null;
+            var execution = current.Execute(currentRequest, inputs.SnapshotDigest,
+                inputs.Skills.Binding.RawCharacterXmlDigest, policy.PolicyDigest, cancellationToken);
+            if (execution is null || !Same(assessment, execution.Project(assessment, cancellationToken))) return null;
+
+            cancellationToken.ThrowIfCancellationRequested();
+            return Same(request, currentRequest)
+                ? new ReviewedCompletion(inputs, request, review, currentSources, current) : null;
+        }
+
         internal CharacterCreationFoundationResult<CharacterCreationSelectedCompletionWitness> CaptureCurrent(
             WorkspaceStoredDocument original, CharacterCreationCompletionBootstrapSnapshot bootstrap,
             CharacterCreationCompletionReviewInputs currentInputs, CharacterCreationCompletionReviewRequest currentRequest,

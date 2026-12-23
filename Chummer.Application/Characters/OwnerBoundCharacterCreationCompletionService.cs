@@ -6,10 +6,10 @@ using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Application.Characters;
 
-public sealed class OwnerBoundCharacterCreationCompletionService(
+public sealed partial class OwnerBoundCharacterCreationCompletionService(
     IWorkspaceStore store, IOwnerContextAccessor ownerContext,
     ICharacterSourceDataResolver sourceResolver, ICharacterFileQueries characterQueries)
-    : IOwnerBoundCharacterCreationCompletionService
+    : IOwnerBoundCharacterCreationCompletionService, ICharacterCreationCampaignCashCalculation
 {
     public CharacterCreationFoundationResult<CharacterCreationStartingNuyenSource> LoadStartingCash(
         OwnerContextStamp expectedOwner, CharacterWorkspaceId workspaceId,
@@ -26,103 +26,7 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
         OwnerContextStamp expectedOwner, CharacterWorkspaceId workspaceId,
         CharacterCreationCompletionReviewRequest proposal, CancellationToken cancellationToken,
         CharacterCreationCampaignExecutionContext? campaign)
-    {
-        ArgumentNullException.ThrowIfNull(proposal);
-        cancellationToken.ThrowIfCancellationRequested();
-        if ((expectedOwner.Owner.UsesLocalSingleUserValue && !expectedOwner.Owner.IsLocalSingleUser)
-            || !OwnerContextAdmission.TryAcquire(ownerContext, expectedOwner, out var lease))
-            return CashRejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict,
-                CharacterCreationFoundationOutcomes.Conflict);
-        using (lease)
-        {
-            // Keep only this synchronous operation's validated history available
-            // from the first store read through preview and the final reread.
-            // Each public call still reopens and validates retained source bytes.
-            using var validation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
-            try
-            {
-                proposal = JsonSerializer.Deserialize<CharacterCreationCompletionReviewRequest>(JsonSerializer.Serialize(proposal))
-                    ?? throw new InvalidDataException("Completion proposal could not be detached.");
-                var admitted = sourceResolver.ForCreationSourceExecution(proposal.RuleSourceExecutionSchema);
-                if (admitted is null) return CashRejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
-                using ICharacterSourceDataResolverOperationScope? scope =
-                    (admitted as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
-                ICharacterSourceDataResolver resolver = scope ?? admitted;
-                var view = new OwnerBoundCreationWorkspaceStore(store, lease, expectedOwner, workspaceId,
-                    reuseReadObservation: true);
-                var read = view.Get(workspaceId);
-                if (!read.Success || read.Value is not { } original)
-                    return CashRejected(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
-                CharacterCreationRuleSourceExecutionContext? ruleSources = null;
-                var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(
-                    view, resolver, characterQueries, new(workspaceId)
-                        { IncludeKarmaPurchasePolicy = proposal.Selections.SkillKarmaPurchases is not null },
-                    proposal, cancellationToken, captured: value => ruleSources = new(value, characterQueries, expectedOwner.Owner.Value, original));
-                if (loaded.Outcome != CharacterCreationFoundationOutcomes.Success || loaded.Value is not { } inputs)
-                    return new(loaded.Outcome, null, loaded.Blockers);
-                if ((proposal.CampaignAuthority is null) != (campaign is null)
-                    || campaign is not null && !campaign.AuthorizesOriginal(expectedOwner.Owner.Value, original,
-                        proposal.CampaignAuthority, CharacterCreationCampaignPhase.Review, cancellationToken))
-                    return CashRejected(CharacterCreationCampaignExecutionContext.Blocker);
-                var evaluated = CharacterCreationCompletionReviewService.Review(inputs, proposal, cancellationToken, ruleSources, campaign);
-                if (evaluated.Outcome != CharacterCreationFoundationOutcomes.Success || evaluated.Value is not { Lifestyles: { } lifestyles } review
-                    || review.Blockers.Count != 0)
-                    return new(evaluated.Outcome, null, evaluated.Blockers);
-
-                // This is the proposed, evaluated purchase—not the original
-                // saved draft. No synthetic draft or dice choice is needed.
-                Guid? sourceId = null;
-                if (lifestyles.StartingLifestyleId is Guid selected)
-                {
-                    var rows = lifestyles.Lifestyles.Where(row => row.Configuration.LifestyleId == selected).Take(2).ToArray();
-                    if (rows.Length != 1) return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable);
-                    var options = lifestyles.Authority.LifestyleOptions.Where(row =>
-                        row.OptionId == rows[0].Configuration.BaseLifestyleOptionId).Take(2).ToArray();
-                    if (options.Length != 1) return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable);
-                    sourceId = options[0].SourceId;
-                }
-                else if (lifestyles.Lifestyles.Count != 0)
-                    return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable);
-                var context = resolver.TryCreateContext(original.Document.Content);
-                if (context is null) return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable);
-                if (!Resolve(out var source) || source is null
-                    || !CharacterCreationFinalizationStartingCashRules.SourcesMatch(source, lifestyles.Authority))
-                    return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable);
-                cancellationToken.ThrowIfCancellationRequested();
-                // The cached view admitted one coherent observation. Recheck
-                // the real store before publishing source terms after the work.
-                var current = new OwnerBoundCreationWorkspaceStore(store, lease, expectedOwner, workspaceId).Get(workspaceId);
-                if (!current.Success || current.Value is not { } after
-                    || after.Id != original.Id || after.ContentRevision != original.ContentRevision
-                    || after.SavedRevision != original.SavedRevision
-                    || after.Document.Content != original.Document.Content
-                    || after.Document.AuxiliaryStateDigest != original.Document.AuxiliaryStateDigest)
-                    return CashRejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict,
-                        CharacterCreationFoundationOutcomes.Conflict);
-                if (!Resolve(out var observed) || observed?.AuthorityDigest != source.AuthorityDigest)
-                    return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable);
-                if (inputs.EffectivePolicy is not null
-                    && OwnerBoundCharacterCreationCompletionReader.LoadForProposal(
-                        new WorkspaceContinuationReadView(after), resolver, characterQueries,
-                        new(workspaceId) { IncludeKarmaPurchasePolicy = proposal.Selections.SkillKarmaPurchases is not null },
-                        proposal, cancellationToken).Outcome != CharacterCreationFoundationOutcomes.Success)
-                    return CashRejected(CharacterCreationCompletionReviewSchemas.SnapshotConflict,
-                        CharacterCreationFoundationOutcomes.Conflict);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (campaign is not null && !campaign.AuthorizesOriginal(expectedOwner.Owner.Value, original,
-                        proposal.CampaignAuthority, CharacterCreationCampaignPhase.Review, cancellationToken))
-                    return CashRejected(CharacterCreationCampaignExecutionContext.Blocker);
-                return new(CharacterCreationFoundationOutcomes.Success, source, []);
-
-                bool Resolve(out CharacterCreationStartingNuyenSource? value)
-                    => sourceId is Guid id ? context.TryResolveCreationPriorityStartingNuyen(id, out value)
-                        : context.TryResolveCreationDefaultStartingNuyen(out value);
-            }
-            catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException
-                or IOException or UnauthorizedAccessException or System.Xml.XmlException or OverflowException)
-            { return CashRejected(CharacterCreationFinalizationBlockers.StartingCashUnavailable); }
-        }
-    }
+        => LoadStartingCashValidated(expectedOwner, workspaceId, proposal, cancellationToken, campaign, out _);
 
     public CharacterCreationFoundationResult<CharacterCreationCompletionDraftReview> ReviewDraft(
         OwnerContextStamp expectedOwner, CharacterWorkspaceId workspaceId,
@@ -408,7 +312,8 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
 
     private CharacterCreationFoundationResult<CharacterCreationFinalizationReceipt> ApplyCore(
         OwnerContextStamp expectedOwner, CharacterCreationCompletionApplyRequest request,
-        CancellationToken cancellationToken, CharacterCreationCampaignExecutionContext? campaign)
+        CancellationToken cancellationToken, CharacterCreationCampaignExecutionContext? campaign,
+        CharacterCreationCompletionTransaction.ReviewCalculation? verified = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
@@ -419,6 +324,14 @@ public sealed class OwnerBoundCharacterCreationCompletionService(
             return CharacterCreationCompletionTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
         using (lease)
         {
+            CharacterCreationCompletionTransaction.ReviewCalculation.ApplyContinuation? continuation = null;
+            if (verified is not null && (campaign is null || lease is null
+                || !verified.TryCreateApplyContinuation(store, lease, expectedOwner, characterQueries,
+                    request, cancellationToken, out continuation) || continuation is null))
+                return CharacterCreationCompletionTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
+            using var calculated = continuation;
+            if (calculated is not null) campaign = campaign!.WithVerifiedApply(calculated);
+
             // Keep source drift poisoned across initial admission and the check after temp-file flush.
             var admitted = sourceResolver.ForCreationSourceExecution(request.Proposal.RuleSourceExecutionSchema);
             // Receipt recovery uses retained authority even if this live resolver refuses the schema.

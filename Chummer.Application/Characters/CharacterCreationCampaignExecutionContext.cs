@@ -46,6 +46,17 @@ public sealed class CharacterCreationCampaignExecutionContext
     // A private, authenticated calculation snapshot is never a live permission.
     internal bool IsCalculationOnly { get; private init; }
     public CharacterCreationCampaignPhase Phase { get; }
+    internal CharacterCreationCompletionTransaction.ReviewCalculation.ApplyContinuation? VerifiedApply { get; private init; }
+
+    internal CharacterCreationCampaignExecutionContext WithVerifiedApply(
+        CharacterCreationCompletionTransaction.ReviewCalculation.ApplyContinuation continuation)
+    {
+        if (Phase != CharacterCreationCampaignPhase.Apply || IsCalculationOnly || IsCommittedReplay
+            || DraftCalculation is not null || VerifiedApply is not null)
+            throw new InvalidOperationException(Blocker);
+        return new(authority, Phase, captured) { VerifiedApply = continuation };
+    }
+
     internal CharacterCreationCompletionDraftApplyComputation.Calculation? DraftCalculation { get; private init; }
     internal CharacterCreationCampaignExecutionContext WithDraftCalculation(
         CharacterCreationCompletionDraftApplyComputation.Calculation calculation)
