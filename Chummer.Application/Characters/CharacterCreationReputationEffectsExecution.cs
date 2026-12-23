@@ -23,12 +23,13 @@ internal sealed class CharacterCreationReputationEffectsExecution
     private readonly CharacterCreationFinalizationDelta[] deltas;
     private readonly XElement finalImprovements;
     private readonly AmmunitionIdentity[] ammunitionIdentities;
+    private readonly InitialLoadProof? initialLoads;
 
     private CharacterCreationReputationEffectsExecution(CharacterCreationOriginalCharacterSource original,
         CharacterCreationCompletionReviewRequest request, CharacterCareerReputationSettings settings,
         XElement candidate, IReadOnlyList<CharacterCreationFinalizationDelta> deltas,
         XElement finalImprovements, GraphEvaluation creation, string bindingDigest,
-        AmmunitionIdentity[] ammunitionIdentities)
+        AmmunitionIdentity[] ammunitionIdentities, InitialLoadProof? initialLoads)
     {
         this.original = original;
         requestDigest = CharacterCreationFinalizationDigest.Compute(request);
@@ -37,6 +38,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
         this.deltas = DetachDeltas(deltas);
         this.finalImprovements = new(finalImprovements);
         this.ammunitionIdentities = ammunitionIdentities;
+        this.initialLoads = initialLoads;
         Creation = creation;
         BindingDigest = bindingDigest;
     }
@@ -129,9 +131,10 @@ internal sealed class CharacterCreationReputationEffectsExecution
             }
             if (review is null
                 || !TryBuildFinalImprovements(admitted.Inputs, review, original, ruleSources,
-                    out var finalImprovements, out var finalAmmunitionGraph, cancellationToken)
+                    out var finalImprovements, out var finalAmmunitionGraph, out var finalLoads, cancellationToken)
+                || !TryBindInitialLoads(deltas, finalLoads, finalAmmunitionGraph!, out var initialLoads)
                 || !TryBindAmmunition(review, request, authority, candidate,
-                    finalAmmunitionGraph!, out var ammunitionIdentities, cancellationToken)
+                    finalAmmunitionGraph!, effects, initialLoads is not null, out var ammunitionIdentities, cancellationToken)
                 || deltas.Count(row => row.Kind == "ammunition-assignment") != ammunitionIdentities.Length) return false;
             string binding = CharacterCreationFinalizationDigest.Compute(new
             {
@@ -154,7 +157,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(request, suppliedRequest)) return false;
             cancellationToken.ThrowIfCancellationRequested();
             execution = new(original, request, settings, candidate, deltas, finalImprovements!, creation!, binding,
-                ammunitionIdentities);
+                ammunitionIdentities, initialLoads);
             error = string.Empty;
             return true;
         }
@@ -223,10 +226,13 @@ internal sealed class CharacterCreationReputationEffectsExecution
     private static bool TryBuildFinalImprovements(CharacterCreationCompletionReviewInputs inputs,
         CharacterCreationCompletionReview review, CharacterCreationOriginalCharacterSource original,
         CharacterCreationRuleSourceExecutionContext ruleSources,
-        out XElement? improvements, out XElement? finalAmmunitionGraph, CancellationToken cancellationToken)
+        out XElement? improvements, out XElement? finalAmmunitionGraph,
+        out IReadOnlyList<CharacterCreationCompleteRuleSourceExecution.PhysicalLoadDelta3847>? finalLoads,
+        CancellationToken cancellationToken)
     {
         improvements = null;
         finalAmmunitionGraph = null;
+        finalLoads = null;
         if (review.Skills is null || review.UpstreamBudget is null || review.Lifestyles is null
             || review.Contacts is null || inputs.Skills.PrerequisiteDraft.HeritageSelection is not { } heritage)
             return false;
@@ -279,7 +285,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
         if (review.Request.Selections.InitialAmmunitionLoads3847 is { Count: > 0 } loads)
         {
             if (essence1222 is null
-                || !essence1222.TryLoadInitialAmmunition3847(root, loads, out _, out var stock)
+                || !essence1222.TryLoadInitialAmmunition3847(root, loads, out finalLoads, out var stock)
                 || stock is null) return false;
         }
         finalAmmunitionGraph = new(root);
@@ -291,7 +297,12 @@ internal sealed class CharacterCreationReputationEffectsExecution
         if (finalDeltas.Length < deltas.Length
             || finalDeltas.Zip(finalDeltas.Skip(1)).Any(pair => pair.First.Order >= pair.Second.Order)
             || finalDeltas.Count(row => row.Kind == "ammunition-assignment") != ammunitionIdentities.Length
-            || !MatchesAmmunitionGraph(finalGraph, ammunitionIdentities, finalized: true)) return false;
+            || !MatchesAmmunitionGraph(finalGraph, ammunitionIdentities, finalized: true)
+            || finalDeltas.Count(row => row.Kind == "ammunition-load") != (initialLoads?.FinalIds.Count ?? 0)
+            || initialLoads is not null && (finalGraph.Elements("weapons").Count() != 1
+                || finalGraph.Elements("gears").Count() != 1
+                || !SameProjectedNode(initialLoads.Weapons, finalGraph.Element("weapons"))
+                || !SameProjectedNode(initialLoads.Gear, finalGraph.Element("gears")))) return false;
         // Finish prepends build deltas and appends carryover/cash deltas. Its actual
         // compiled selection must still appear in order. Native instance IDs and
         // ordinal offsets differ. Only a canonically projected ammunition identity
@@ -310,6 +321,13 @@ internal sealed class CharacterCreationReputationEffectsExecution
     private bool SameCompiledDelta(CharacterCreationFinalizationDelta expected,
         CharacterCreationFinalizationDelta actual, XElement finalGraph)
     {
+        if (expected.Kind == "ammunition-load")
+        {
+            if (initialLoads is null || !initialLoads.FinalIds.TryGetValue(expected.DeltaId, out var id)
+                || actual.DeltaId != id || actual.TargetId != id) return false;
+            return CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                expected with { Order = 0, DeltaId = id, TargetId = id }, actual with { Order = 0 });
+        }
         if (expected.Kind == "ammunition-assignment")
         {
             var identity = ammunitionIdentities.SingleOrDefault(row => row.OptionId == expected.TargetId);
@@ -345,14 +363,44 @@ internal sealed class CharacterCreationReputationEffectsExecution
             expected with { Order = 0 }, actual with { Order = 0, DeltaId = expected.DeltaId });
     }
 
+    // The effects compiler and Finish run the same ordered transfers with
+    // different seeds for newly purchased instances. Only the authenticated
+    // effects deltas and an independent canonical Finish reconstruction may
+    // establish the identity pairs. Neither side comes from the graph under test.
+    private sealed record InitialLoadProof(XElement? Weapons, XElement? Gear,
+        IReadOnlyDictionary<string, string> FinalIds);
+
+    private static bool TryBindInitialLoads(CharacterCreationFinalizationDelta[] compiled,
+        IReadOnlyList<CharacterCreationCompleteRuleSourceExecution.PhysicalLoadDelta3847>? transfers,
+        XElement finalGraph, out InitialLoadProof? proof)
+    {
+        proof = null;
+        var loads = compiled.Where(row => row.Kind == "ammunition-load").ToArray();
+        if (transfers is null) return loads.Length == 0;
+        if (loads.Length != transfers.Count) return false;
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        var unique = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < loads.Length; i++)
+        {
+            var source = loads[i];
+            var target = transfers[i];
+            if (source.TargetId != source.DeltaId || source.BeforeValue != "0"
+                || source.AfterValue != target.Rounds.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                || !source.SourceAnchorIds.SequenceEqual(target.Anchors, StringComparer.Ordinal)
+                || !ids.TryAdd(source.DeltaId, target.Id) || !unique.Add(target.Id)) return false;
+        }
+        proof = new(finalGraph.Element("weapons"), finalGraph.Element("gears"), ids);
+        return true;
+    }
+
     private sealed record AmmunitionIdentity(string OptionId, int GraphOrder, string GearSourceId, string WeaponSourceId,
         string CompilerWeaponId, string FinalWeaponId, XElement CompilerGear, XElement FinalGear,
         XElement[] CompilerWeapons, XElement[] FinalWeapons);
 
     private static bool TryBindAmmunition(CharacterCreationCompletionReview review,
         CharacterCreationCompletionReviewRequest request, CharacterCreationCompleteAssessment authority,
-        XElement compiled, XElement finalGraph,
-        out AmmunitionIdentity[] identities, CancellationToken cancellationToken)
+        XElement compiled, XElement finalGraph, CharacterCreationSelectedEffectsConsumer effects,
+        bool initialLoadReviewed, out AmmunitionIdentity[] identities, CancellationToken cancellationToken)
     {
         identities = [];
         if (request.Selections.AmmunitionAssignments is not { Count: > 0 } assignments)
@@ -380,6 +428,14 @@ internal sealed class CharacterCreationReputationEffectsExecution
             return graph;
         }
         var compilerGraph = Build(compilerSeed);
+        // The assignment projector emits the purchased weapon before loading.
+        // Require the compiler's own purchase proof before binding its loaded copy.
+        if (initialLoadReviewed)
+        {
+            if (!effects.MatchesPurchaseLoadout3847(authority, compiled, "weapons",
+                    compilerGraph.Element("weapons")!)) return false;
+            compilerGraph.Element("weapons")!.ReplaceWith(new XElement(compiled.Element("weapons")!));
+        }
         var assignmentOrder = compilerGraph.Descendants("ammunitionassignment").ToArray();
         identities = assignments.Select(assignment =>
         {

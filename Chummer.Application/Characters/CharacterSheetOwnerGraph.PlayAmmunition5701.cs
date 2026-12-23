@@ -48,6 +48,17 @@ internal sealed partial class CharacterSheetOwnerGraph
             && (!CharacterCareerReputationProjector.IsReputationEffect(type)
                 || ConsumesPhysicalReputation10799(calculation));
 
+    // Resolve compiled the native flag's exact source shape and reconciled every
+    // saved effect to its owner before issuing AuthorityDigest. Recheck that same
+    // graph and current sources here; a type name alone supplies no authority.
+    // Ambidextrous changes hand use, not round custody. It remains attack-gated.
+    internal bool AllowsAmmunitionCustodyEffect5701(XElement calculation, string type)
+    {
+        if (type != "Ambidextrous" || !MatchesAmmunitionGraph5701(calculation)) return false;
+        var rows = Effects.Where(row => Text(row, "improvementttype") == type).ToArray();
+        return rows.Length > 0 && rows.All(row => Text(row, "condition").Length == 0);
+    }
+
     // This native flag changes the creation contact budget, never a cartridge.
     // Execute that consumer against the same source-reconciled graph: classifying
     // the flag alone must not waive missing or overspent contact authority.
@@ -116,7 +127,7 @@ internal sealed partial class CharacterSheetOwnerGraph
     {
         ammunition = null;
         if (!MatchesAmmunitionGraph5701(calculation) || DefenseUnavailableReason is not null
-            || CharacterPhysicalRoutineEffectBoundary3828.UnsupportedReason(calculation, this) is not null) return [];
+            || CharacterPhysicalRoutineEffectBoundary3828.UnsupportedCustodyReason5701(calculation, this) is not null) return [];
         var result = SessionPlayWeaponAuthority.ResolveForSheet5701(calculation, context, this, diagnostics, out var projected);
         if (!MatchesAmmunitionGraph5701(calculation)) return [];
         ammunition = projected;

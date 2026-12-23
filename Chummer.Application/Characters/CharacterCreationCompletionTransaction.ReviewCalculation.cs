@@ -47,7 +47,7 @@ public static partial class CharacterCreationCompletionTransaction
             CharacterWorkspaceId WorkspaceId, string OriginalDigest, string ProposalDigest,
             string StartingCashDigest, string BootstrapDigest, string PrivateInputsDigest,
             Guid? StartingLifestyleSourceId, string? ConsumerSchema, string AuthorityJson, string ProjectionJson,
-            CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion Reviewed);
+            CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion Reviewed, bool ArchiveVerified);
 
         private State? state;
         private ReviewCalculation(State state) => this.state = state;
@@ -92,9 +92,11 @@ public static partial class CharacterCreationCompletionTransaction
                 string originalDigest = OriginalDigest(original);
                 CharacterCreationCompletionFinalizationProjector.EvaluatedProjection? prepared = null;
                 string? privateInputsDigest = null;
+                CharacterCreationRuleSourceExecutionContext? archiveSources = null;
                 if (!TryAdmitCurrent8568(view, expectedOwner.Owner, original, resolver, queries,
                         proposal, startingCash, cancellationToken, out var authority, out var projection,
-                        out blockers, out var reviewed, recovery: recovery, campaign: calculationCampaign,
+                        out blockers, out var reviewed, capturedRuleSources: sources => archiveSources = sources,
+                        recovery: recovery, campaign: calculationCampaign,
                         calculationOnly: true, capturedCalculation: (captured, digest) =>
                         { prepared = captured; privateInputsDigest = digest; })) return false;
                 if (authority is null || projection is null || reviewed is null || prepared is null
@@ -103,6 +105,20 @@ public static partial class CharacterCreationCompletionTransaction
                     || !view.SupportsWorkspaceAuxiliaryStateAtomicCommit)
                 { blockers = [CharacterCreationCompletionReviewSchemas.SnapshotConflict]; return false; }
 
+                // Exercise private historical replay while the calculation is detached
+                // from the live grant. Only an exact replay can supply the projection
+                // later. Live admission and receipt generation still happen in Apply.
+                bool verifyArchive = prepared.Inputs.EffectivePolicy?.Consumers?.Schema
+                        == CharacterCreationCompletionConsumerPolicy.SchemaV5
+                    && proposal.PolicyRequirement == CharacterCreationPolicyRequirement.Complete
+                    && proposal.CompleteAssessmentSchema == CharacterCreationCompleteAssessment.SchemaV4
+                    && proposal.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4;
+                if (verifyArchive && (archiveSources is null
+                    || !TryProveArchiveReplay(original, authority, projection, archiveSources,
+                        calculationCampaign, cancellationToken, recovery)
+                    || OriginalDigest(original) != originalDigest || !ValidOwner(lease, expectedOwner)))
+                { blockers = [CharacterCreationFinalizationBlockers.DraftAuthorityInvalid]; return false; }
+
                 // No resolver or calculation campaign crosses this boundary.
                 // Keep the full replay result private until fresh publication.
                 var value = new State(store, queries, expectedOwner, workspaceId, originalDigest,
@@ -110,7 +126,7 @@ public static partial class CharacterCreationCompletionTransaction
                     CharacterCreationFinalizationDigest.Compute(startingCash), prepared.Bootstrap.SnapshotDigest,
                     privateInputsDigest, prepared.StartingLifestyleSourceId, prepared.Inputs.EffectivePolicy?.Consumers?.Schema,
                     JsonSerializer.Serialize(authority), JsonSerializer.Serialize(projection),
-                    reviewed.DetachForContinuation());
+                    reviewed.DetachForContinuation(), verifyArchive);
                 cancellationToken.ThrowIfCancellationRequested();
                 calculation = new(value);
                 blockers = [];
@@ -229,7 +245,11 @@ public static partial class CharacterCreationCompletionTransaction
             cancellationToken.ThrowIfCancellationRequested();
             sources = CharacterCreationCompletionDraftReviewer.CaptureCurrentSources(
                 resolver, original.Document.Content, proposal);
-            var context = resolver.TryCreateContext(original.Document.Content);
+            // Coalesce only this pass's bootstrap/cash reads after the live capture.
+            // The nested scope freshly admits the context and validates it on exit.
+            using ICharacterSourceDataResolverOperationScope? reads =
+                (resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
+            var context = (reads ?? resolver).TryCreateContext(original.Document.Content);
             return sources is not null && sources.IntegrityDigest == proposal.RuleSourceCaptureDigest
                 && sources.ComputePrivateInputsDigest() == value.PrivateInputsDigest
                 && context is not null && CharacterCreationCompletionBootstrapSnapshot.TryCapture(

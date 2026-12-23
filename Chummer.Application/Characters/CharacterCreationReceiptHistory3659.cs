@@ -26,6 +26,48 @@ internal sealed class CharacterCreationReceiptHistory3659
     internal static CharacterCreationReceiptHistory3659? Find(WorkspaceStoredDocument observation)
         => Proofs.TryGetValue(observation, out var proof) ? proof : null;
 
+    internal static bool CanValidateCompletedRead(WorkspaceDocument document, ICharacterFileQueries? queries)
+        => queries is ICompletionArchiveQueries { IsStatelessParser: true }
+            && document.State.RulesetId == "sr5"
+            && document.AuxiliaryState.CharacterCreationFinalizationArchive is { State: not null }
+            && document.AuxiliaryState.CharacterCreationFinalizationReceipts is { Count: 1 } receipts
+            && receipts[0]?.Receipt is not null
+            && document.AuxiliaryState.CharacterCreationCompletionDrafts is null or { Count: 0 };
+
+    // This performs the store's full validation itself; callers cannot assert
+    // that an archive was validated elsewhere. Only the detached graph supplies
+    // the historical data, and the proof stays bound to this exact observation.
+    internal static WorkspaceStoredDocument? ValidateCompletedRead(WorkspaceStoredDocument observation,
+        ICharacterCreationRuleSourceRecovery? recovery)
+    {
+        string binding = Binding(observation);
+        var auxiliary = JsonSerializer.Deserialize<WorkspaceDocumentAuxiliaryState>(
+            JsonSerializer.Serialize(observation.Document.AuxiliaryState))!;
+        var unproven = observation with
+        {
+            Document = observation.Document with
+            { State = observation.Document.State with { AuxiliaryState = auxiliary } }
+        };
+        if (Binding(unproven) != binding || Binding(observation) != binding)
+            throw new InvalidDataException("Creation observation changed.");
+        if (auxiliary.CharacterCreationFinalizationArchive is not { State: not null } archive
+            || auxiliary.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+            || receipts[0]?.Receipt is not { } receipt
+            || auxiliary.CharacterCreationCompletionDrafts is { Count: > 0 }
+            || !WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
+                unproven.Id, unproven.ContentRevision, unproven.Document, recovery))
+            return null;
+        string historyJson = JsonSerializer.Serialize(archive.State);
+        if (Binding(unproven) != binding || Binding(observation) != binding)
+            throw new InvalidDataException("Creation observation changed.");
+        var proven = observation with { };
+        Proofs.Add(proven, new(binding, historyJson, receipt.PreviousContentRevision));
+        return proven;
+    }
+
+    internal bool IsBoundTo(WorkspaceStoredDocument observation)
+        => ReferenceEquals(Find(observation), this) && binding == Binding(observation);
+
     internal static WorkspaceStoredDocument Attach(WorkspaceStoredDocument observation,
         ICharacterCreationRuleSourceRecovery? recovery)
     {

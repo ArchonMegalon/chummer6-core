@@ -152,6 +152,6 @@ internal sealed partial class CharacterCreationCompleteProfileSettingsExecution
                 ? WithMagicEvaluations3200() : new Dictionary<string, string>();
 
     internal bool IsInactiveFor(CharacterCreationCompleteAssessment authority, string id)
-        => authorityDigest == CharacterCreationFinalizationDigest.Compute(authority)
-            && (inactive.Contains(id) || magicInactive3200.Contains(id));
+        => (inactive.Contains(id) || magicInactive3200.Contains(id))
+            && authorityDigest == CharacterCreationFinalizationDigest.Compute(authority);
 }

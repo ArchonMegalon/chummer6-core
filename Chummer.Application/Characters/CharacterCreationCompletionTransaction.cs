@@ -270,11 +270,15 @@ public static partial class CharacterCreationCompletionTransaction
         else if (!TryAdmitCurrent8568(admittedStore, owner, workspace, resolver, queries, request.Proposal, request.StartingCash,
                      cancellationToken, out authority, out projection, out _, out currentReview8568,
                      value => captured = value, recovery, campaign)) return false;
-        if (authority is null || projection is null || projection.Binding != request.Binding
-            || projection.ReviewDigest != request.CompletionReviewDigest
-            || projection.ProjectionDigest != request.ProjectionDigest) return false;
-        return TryMaterialize(workspace, request, authority!, projection, currentReview8568, captured,
-            cancellationToken, out replacement, out receipt, capturedRuleSources, recovery, campaign);
+        try
+        {
+            if (authority is null || projection is null || projection.Binding != request.Binding
+                || projection.ReviewDigest != request.CompletionReviewDigest
+                || projection.ProjectionDigest != request.ProjectionDigest) return false;
+            return TryMaterialize(workspace, request, authority!, projection, currentReview8568, captured,
+                cancellationToken, out replacement, out receipt, capturedRuleSources, recovery, campaign);
+        }
+        finally { campaign?.VerifiedApply?.EndMaterialization(); }
     }
 
     /// <summary>Bind history to the stored result at completion and to retained
@@ -456,11 +460,34 @@ public static partial class CharacterCreationCompletionTransaction
                         || restored is null)) return false;
                 using var archiveReview8568 = currentReview8568 is null ? null
                     : Activities8568.StartActivity("CandidateArchiveReputation");
-                var selected = ProjectSelected(original, bootstrap, witness, authority.Proposal,
-                    authority.StartingCashSource, authority.StartingCash, cancellationToken, ruleSources: restored,
-                    campaign: campaign, currentReview8563: currentReview8568);
-                if (selected.Outcome != CharacterCreationFoundationOutcomes.Success || selected.Value is null) return false;
-                projection = selected.Value;
+                // Only the exact document and the already authenticated in-flight
+                // command can use an independently replayed archive projection.
+                // One byte-matched durable acknowledgement may use the writer's
+                // detached observation below. Cold/other histories still replay.
+                var continuation = campaign?.VerifiedApply
+                    ?? (recovery as VerifiedWriteRecovery)?.Continuation;
+                // An injected parser can change its answers while keeping the
+                // same object identity. Re-run ordinary projection in that case.
+                if (continuation is not null && continuation.IsCurrentReceipt(receipt)
+                    && restored is { HasStatelessArchiveQueries: true })
+                {
+                    if (!continuation.TryReadArchiveProjection(authority, receipt, campaign, restored,
+                            cancellationToken, out projection) || projection is null) return false;
+                }
+                else if (recovery is CompletionReadbackObservation.Recovery readback
+                    && readback.TryReadArchiveProjection(authority, receipt, campaign, restored,
+                        cancellationToken, out var observedProjection))
+                {
+                    projection = observedProjection!;
+                }
+                else
+                {
+                    var selected = ProjectSelected(original, bootstrap, witness, authority.Proposal,
+                        authority.StartingCashSource, authority.StartingCash, cancellationToken, ruleSources: restored,
+                        campaign: campaign, currentReview8563: currentReview8568);
+                    if (selected.Outcome != CharacterCreationFoundationOutcomes.Success || selected.Value is null) return false;
+                    projection = selected.Value;
+                }
             }
             cancellationToken.ThrowIfCancellationRequested();
             var request = new CharacterCreationCompletionApplyRequest(projection.Binding, authority.Proposal,

@@ -11,6 +11,12 @@ internal static class CharacterPhysicalRoutineEffectBoundary3828
     internal static string? UnsupportedReason(XElement root, CharacterSheetOwnerGraph? provenOwners5701 = null)
         => Inspect(root, type => provenOwners5701?.ConsumesPhysicalNonAttack5701(root, type) == true);
 
+    // Custody retains the source-proven hand flag without evaluating an attack.
+    // Keep the shared attack checks on their existing effect policy.
+    internal static string? UnsupportedCustodyReason5701(XElement root, CharacterSheetOwnerGraph provenOwners5701)
+        => Inspect(root, type => provenOwners5701.ConsumesPhysicalNonAttack5701(root, type)
+            || provenOwners5701.AllowsAmmunitionCustodyEffect5701(root, type));
+
     // Diagnostic preflight only. Classified source channels still require the private
     // graph in ProjectAmmunition5701 before any attack or round state is returned.
     internal static string? UnsupportedShape5701(XElement root)

@@ -8,7 +8,7 @@ namespace Chummer.Application.Characters;
 /// <summary>A read compiler, not a creation/commerce permission or a saved-total adapter.</summary>
 internal sealed partial class CharacterSheetOwnerGraph
 {
-    internal const string Semantics = "chummer.core.sr5-equipped-sheet/v10";
+    internal const string Semantics = "chummer.core.sr5-equipped-sheet/v11";
     private readonly XElement root;
     private IReadOnlyDictionary<Guid, bool>? modularMonitorOwners;
     private readonly ICharacterSourceDataContext context;
@@ -102,8 +102,10 @@ internal sealed partial class CharacterSheetOwnerGraph
         graph.BindMetatypeGrants(metatype, metatypeOwnerId);
         graph.BindQualityGrants();
         graph.BindMatrixOwners3474();
-        traitEvidence = graph;
+        // A deferred anatomy limit must not expose partial traits on compilation failure.
+        if (!graph.RequiresQualityAnatomy) traitEvidence = graph;
         graph.Compile(metatype, settings, priorityGrants);
+        traitEvidence = graph;
         // Mounted ownership alone does not establish ammunition custody or
         // capacity. Execute the existing source-bound compiler after the full
         // graph is available, including its loaded-ammunition custody path.
@@ -392,7 +394,9 @@ internal sealed partial class CharacterSheetOwnerGraph
                 // SelectionShared.RequirementsMet: literal False means no copy limit.
                 // It is a source-owned cardinality flag, not a malformed numeric rating.
                 string limit = Text(source, "limit", "1");
-                Need(limit == "False" || level < Int(source, "limit", 1), "quality-level-outside-source", at);
+                // Anatomy limits require the complete, reconciled owner graph.
+                Need(limit is "False" or "{arm} - 1" || level < Int(source, "limit", 1),
+                    "quality-level-outside-source", at);
                 qualityLevels[sourceId] = level + 1;
             }
             bool enabled = parentEnabled;
@@ -688,6 +692,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         }
         // Use source-compiled rows only after exact graph equality, including disabled rows.
         Effects = expected.ToArray();
+        ValidateQualityAnatomyLimits();
         AuthorityDigest = CharacterCreationFinalizationDigest.Compute(new XElement("owners",
             new XAttribute("semantics", Semantics),
             owners.Select(o => new XElement("owner", new XAttribute("kind", o.Kind), new XAttribute("id", o.Id),

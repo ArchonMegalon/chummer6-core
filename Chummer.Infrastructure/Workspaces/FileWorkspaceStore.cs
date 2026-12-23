@@ -925,7 +925,9 @@ public sealed partial class FileWorkspaceStore :
         CharacterCreationAugmentationReceipt? admittedCreationAugmentationReceipt = null,
         WorkspaceContinuationRestoreAdmission? continuationAdmission = null,
         StarterDraftWriteAdmission? starterDraft = null,
-        InitiationWriteAdmission5722? initiationAdmission = null)
+        InitiationWriteAdmission5722? initiationAdmission = null,
+        CharacterCreationCampaignExecutionContext? completionCampaign = null,
+        CompletionReadbackHandoff? completionReadback = null)
     {
         cancellation.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
@@ -960,7 +962,8 @@ public sealed partial class FileWorkspaceStore :
         ValidateSpecializationWrite(normalizedPath, careerOriginal, record);
         using var recovery = OpenWriteRuleSources(normalizedPath, record, cancellation, rewardAdmission, wizardAdmission, closureAdmission?.NewWorkspaceStorageSemantics);
         bool campaignTagged = record.AuxiliaryState?.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null;
-        ICharacterCreationRuleSourceRecovery? authorityRecovery = recovery;
+        ICharacterCreationRuleSourceRecovery? authorityRecovery =
+            CharacterCreationCompletionTransaction.BindCompletionWriteRecovery(this, completionCampaign, recovery);
         // Historical validation always uses the private committed observation.
         // Live Apply authority is checked by the caller's precommit callback.
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
@@ -971,6 +974,9 @@ public sealed partial class FileWorkspaceStore :
                 record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
                     : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId, candidateRevision, candidate.AuxiliaryState, authorityRecovery, cancellation))
             throw new IOException("Completion result does not match its archived identity.");
+        using var completionObservation = completionReadback is null
+            || disposition != WorkspaceWriteDisposition.ReplaceExisting || beforeTargetReplace is null ? null
+            : CharacterCreationCompletionTransaction.ObserveCompletionWrite(this, completionCampaign, authorityRecovery, candidate);
         cancellation.ThrowIfCancellationRequested();
         // Admission fences still see their exact proposed record. History is an
         // immutable publication-only extension of those same document/auxiliary bytes.
@@ -1142,6 +1148,7 @@ public sealed partial class FileWorkspaceStore :
             // Flush(true) above persists the file contents before the atomic same-directory rename.
             // System.IO does not expose a safely portable directory fsync primitive; persistence of
             // the renamed directory entry across sudden power loss remains platform-dependent.
+            completionReadback?.Publish(this, normalizedPath, publicationRecord, serialized, completionObservation);
             return committedAtUtc;
         }
         finally
@@ -1458,9 +1465,11 @@ public sealed partial class FileWorkspaceStore :
         bool sharedRead = false,
         SessionPlayReadScope? sessionPlayRead = null,
         NativePlayReadback1414? nativePlayRead = null,
-        bool checkpointRead = false)
+        bool checkpointRead = false,
+        CompletionReadbackHandoff? completionReadback = null)
     {
         using var openTiming = StartupActivities8910.StartActivity("workspace-open");
+        using var completionRead = completionReadback?.Open(this, owner, id, path);
         delegatedEditLedger = [];
         ThrowIfLinkOrReparsePoint(path, "workspace target");
         if (!File.Exists(path))
@@ -1492,7 +1501,9 @@ public sealed partial class FileWorkspaceStore :
                     || privateClosureRead != ordinaryRosterRead.ExactContinuation
                     || reuseReadValidation == ordinaryRosterRead.ExactContinuation))
                 return CorruptRead();
-            record = ordinaryRosterRead is not null
+            record = completionRead is not null
+                ? completionRead.ReadRecord(stream)
+                : ordinaryRosterRead is not null
                 ? ordinaryRosterRead.Read(stream, out recordDigest)
                 : continuationRead
                     ? ReadExactContinuationRecord(stream)
@@ -1582,7 +1593,9 @@ public sealed partial class FileWorkspaceStore :
         nativePlayRead?.RetainRuleSources(recovered);
         var recovery = recovered;
         bool campaignTagged = document.AuxiliaryState.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null;
-        ICharacterCreationRuleSourceRecovery? authorityRecovery = recovery;
+        using var completionRecovery = requiresLegacyMigration ? null : completionRead?.Bind(record, recovery);
+        ICharacterCreationRuleSourceRecovery? authorityRecovery =
+            (ICharacterCreationRuleSourceRecovery?)completionRecovery ?? recovery;
         using var augmentationTiming = StartupActivities8910.StartActivity("record-augmentation-ledger");
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         if (!TryReadAugmentationLedger(document.Content, contentRevision, out _, id.Value))
@@ -1594,9 +1607,25 @@ public sealed partial class FileWorkspaceStore :
         // A reference-bearing read must also seed the current operation's exact
         // draft-prefix memo for nested ordinary readers. The record-only cache
         // has no replay inputs and cannot stand in for that validation.
-        if ((campaignTagged || recovery is not null || !HasReadValidation(validationKey))
+        bool validateHistory = campaignTagged || recovery is not null || !HasReadValidation(validationKey);
+        // A nonmigrating completed read already has every field of the final
+        // observation. Validate its detached graph once and retain only the
+        // existing object-bound history proof through the remaining read gates.
+        WorkspaceStoredDocument? completedObservation = validateHistory && !requiresLegacyMigration
+            && record.RecordSchemaVersion >= 4
+            && CharacterCreationReceiptHistory3659.CanValidateCompletedRead(document, _retainedCharacterQueries)
+            ? new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc)
+            {
+                LocalHistory = localHistory,
+                DelegatedGmHistorySegmentStarts = record.DelegatedGmHistorySegmentStarts!,
+                HasDelegatedGmHistory = delegatedEditLedger.Count > 0
+            }
+            : null;
+        WorkspaceStoredDocument? provenObservation = null;
+        if (validateHistory
             && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
-                || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, authorityRecovery)
+                || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, authorityRecovery,
+                    completedObservation, out provenObservation)
                 || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                 || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
                 || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
@@ -1661,13 +1690,21 @@ public sealed partial class FileWorkspaceStore :
         }
 
         DateTimeOffset lastUpdatedUtc = migratedAtUtc ?? persistedLastUpdatedUtc;
+        // ActivityStopped runs synchronously. Finish the open span before
+        // rechecking the retained sources used to acknowledge this save.
+        openTiming?.Stop();
         // A synchronous validation observer must not mutate the shared graph
         // and seed the existing byte-keyed history cache with that new graph.
         ordinaryRosterRead?.RevalidateMaterialization();
+        if (provenObservation is not null
+            && (authorityRecovery is not null && !authorityRecovery.ValidateRetainedRuleSources()
+                || provenObservation.CreationReceiptHistory3659 is not { } proof
+                || !proof.IsBoundTo(provenObservation)))
+            return CorruptRead();
         RememberReadValidation(validationKey);
-        return new WorkspaceStoreReadResult(
+        var result = new WorkspaceStoreReadResult(
             WorkspaceOperationOutcome.Success,
-            new WorkspaceStoredDocument(
+            provenObservation ?? new WorkspaceStoredDocument(
                 id,
                 document,
                 contentRevision,
@@ -1678,6 +1715,8 @@ public sealed partial class FileWorkspaceStore :
                 DelegatedGmHistorySegmentStarts = segmentStarts,
                 HasDelegatedGmHistory = delegatedEditLedger.Count > 0
             }.WithValidatedCreationReceiptHistory(authorityRecovery));
+        completionRead?.Complete(completionRecovery);
+        return result;
     }
 
     private static bool TryMaterializeRecord(
@@ -1917,11 +1956,16 @@ public sealed partial class FileWorkspaceStore :
     }
 
     private static bool IsValidAuxiliaryStateAndCompletion(CharacterWorkspaceId id, long revision,
-        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery)
+        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery,
+        WorkspaceStoredDocument? completedObservation, out WorkspaceStoredDocument? provenObservation)
     {
         using var auxiliaryTiming = StartupActivities8910.StartActivity("auxiliary-validation");
         using var predecode8991 = CharacterCreationValidationTiming8991.Begin(auxiliaryTiming);
-        return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery);
+        provenObservation = null;
+        if (completedObservation is null)
+            return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery);
+        provenObservation = CharacterCreationReceiptHistory3659.ValidateCompletedRead(completedObservation, recovery);
+        return provenObservation is not null;
     }
 
     private static bool IsValidAuxiliaryState(

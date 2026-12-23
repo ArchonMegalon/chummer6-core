@@ -241,6 +241,7 @@ public static class CharacterCreationCompleteAssessmentService
         // and runs its request, policy, source and private capability checks.
         using var profileSettingInputs1203 = ruleSourceExecution is null ? null
             : new CharacterCreationCompleteRuleSourceExecution.ProfileSettingInputValidation1203();
+        var karmaSettingPrecheck1208 = new CharacterCreationCompleteRuleSourceExecution.KarmaSettingNegativePrecheck1208();
 
         // Consumers are obtained from the SAME typed binding table as consumption;
         // neither a second setting registry nor receipt-driven obligation discovery.
@@ -280,7 +281,8 @@ public static class CharacterCreationCompleteAssessmentService
                     && request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                     && request.CompleteAssessmentSchema == CharacterCreationCompleteAssessment.SchemaV4
                     && CharacterCreationCompleteRuleSourceExecution.CanAttemptSourceScopes696(request)
-                    && CharacterCreationCompleteRuleSourceExecution.SupportsKarmaSetting1208(policy, settingsSource, setting, consumer);
+                    && CharacterCreationCompleteRuleSourceExecution.SupportsKarmaSetting1208(policy, settingsSource, setting, consumer,
+                        karmaSettingPrecheck1208);
                 bool metadataSetting1209 = ruleSourceExecution?.CanExecuteMetadata1209(
                     policy, settingsSource, setting, consumer, request) == true;
                 bool essenceSetting1222 = ruleSourceExecution?.CanExecuteEssence1222(policy, settingsSource, setting, consumer, request) == true;
@@ -354,7 +356,8 @@ public static class CharacterCreationCompleteAssessmentService
                     && request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                     && request.CompleteAssessmentSchema == CharacterCreationCompleteAssessment.SchemaV4
                     && CharacterCreationCompleteRuleSourceExecution.CanAttemptSourceScopes696(request)
-                    && CharacterCreationCompleteRuleSourceExecution.SupportsKarmaSetting1208(policy, settingsSource, setting, consumer);
+                    && CharacterCreationCompleteRuleSourceExecution.SupportsKarmaSetting1208(policy, settingsSource, setting, consumer,
+                        karmaSettingPrecheck1208);
                 bool metadataSetting1209 = ruleSourceExecution?.CanExecuteMetadata1209(
                     policy, settingsSource, setting, consumer, request) == true;
                 bool essenceSetting1222 = ruleSourceExecution?.CanExecuteEssence1222(policy, settingsSource, setting, consumer, request) == true;

@@ -23,7 +23,7 @@ public static partial class CharacterCreationCompletionTransaction
         // The service confines this owner-lease-bound value to its synchronous
         // store call and disposes it when that call returns. Only the two existing
         // TryBuild admissions may read it; failure, disposal or a third read closes it.
-        internal sealed class ApplyContinuation : IDisposable
+        internal sealed partial class ApplyContinuation : IDisposable
         {
             private sealed record Binding(State Calculation, IOwnerContextLease Lease,
                 string CommandDigest, string IdempotencyDigest, string RequestDigest, int Thread);
@@ -135,7 +135,9 @@ public static partial class CharacterCreationCompletionTransaction
                 catch (Exception error) when (IsAdmissionFailure(error)) { return false; }
                 finally
                 {
-                    if (!accepted || attempt >= 2) Dispose();
+                    // The second materialization still needs the successfully
+                    // checked binding. TryBuild closes that pass in its finally.
+                    if (!accepted) Dispose();
                     Volatile.Write(ref reading, 0);
                 }
             }

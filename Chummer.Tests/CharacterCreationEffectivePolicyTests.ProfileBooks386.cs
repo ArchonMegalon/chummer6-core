@@ -113,6 +113,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var inputs = LoadConsumption(context);
         var policy = inputs.EffectivePolicy!;
         var source = inputs.Magic.Authority.MysticAdeptPowerPointPolicy!;
+        Assert.IsTrue(CharacterCreationCompleteProfileExecution.SupportsDomain(policy, source, D.Profile));
+        Assert.IsTrue(CharacterCreationCompleteProfileExecution.SupportsDomain(policy, source, D.Profile, out var validated));
+        Assert.AreEqual(source.CanonicalSourceXml, validated!.ToString(SaveOptions.DisableFormatting));
+        var forged = source with { SourceAnchorIds = [.. source.SourceAnchorIds, "unverified"] };
+        Assert.IsFalse(CharacterCreationCompleteProfileExecution.SupportsDomain(policy, forged, D.Profile));
+        Assert.IsFalse(CharacterCreationCompleteProfileExecution.SupportsDomain(policy, forged, D.Profile, out var refused));
+        Assert.IsNull(refused);
         Assert.IsFalse(CharacterCreationCompleteProfileExecution.SupportsDomain(policy, null, D.Profile));
         Assert.IsFalse(CharacterCreationCompleteProfileExecution.SupportsDomain(policy,
             source with { CanonicalSourceXml = "<setting>" }, D.Profile));

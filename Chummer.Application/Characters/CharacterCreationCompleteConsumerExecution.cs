@@ -418,10 +418,14 @@ internal sealed class CharacterCreationCompleteConsumerExecution
 
     internal bool IsProfileSettingInactive(CharacterCreationCompleteAssessment authority, string id)
         => profileSettings?.IsInactiveFor(authority, id) == true
-            || authorityDigest == CharacterCreationFinalizationDigest.Compute(authority) && (inactiveResourceSettings3185.Contains(id) || inactiveRegroupingSettings3207.Contains(id) || inactiveEconomicSettings3211.Contains(id));
+            // These private sets can rule out a row without serializing the
+            // entire assessment. A match still requires the current authority.
+            || (inactiveResourceSettings3185.Contains(id) || inactiveRegroupingSettings3207.Contains(id)
+                || inactiveEconomicSettings3211.Contains(id))
+                && authorityDigest == CharacterCreationFinalizationDigest.Compute(authority);
 
     internal bool IsAmendmentInactive(CharacterCreationCompleteAssessment authority, string id)
-        => authorityDigest == CharacterCreationFinalizationDigest.Compute(authority) && inactiveAmendments.Contains(id);
+        => inactiveAmendments.Contains(id) && authorityDigest == CharacterCreationFinalizationDigest.Compute(authority);
 
     private static object QualityResult(CharacterCreationQualitiesCompletionEvaluation value) => new
     {
