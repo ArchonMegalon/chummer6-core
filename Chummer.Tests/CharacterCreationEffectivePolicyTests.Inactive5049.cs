@@ -57,7 +57,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using var context = Ready5049.Create(includeGearReview: true, wrapResolver: V4Sources905,
             prepareSource: _ => { });
         var prepared = PrepareProfileSourcebooks935(context, v4: true, books: true);
-        var request = GroupRequest940(prepared.Inputs);
+        // The resolver executes allowskillregrouping only for lifecycle-aware reviews.
+        // Capture the None witness and the Complete component with that same schema.
+        var request = GroupRequest940(prepared.Inputs) with
+        {
+            LifecycleResultSchema = CharacterCreationCompletionReviewSchemas.LifecycleResultV1
+        };
         var original = context.Store.Get(context.WorkspaceId).Value!;
         string before = CharacterCreationFinalizationDigest.Compute(original);
         var bootstrap = prepared.Inputs.OriginalCharacter!.BootstrapSourceSnapshot
@@ -101,7 +106,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             source.InactiveEconomicSettings3211
         })
         {
-            Assert.IsTrue(inactive.Count > 0, "The fixture must execute an inactive setting in each private scope.");
+            Assert.IsTrue(inactive.Count > 0,
+                $"Expected genuine inactive settings in each scope. Resources {source.InactiveResourceSettings3185.Count}, " +
+                $"regrouping {source.InactiveRegroupingSettings3207.Count}, economics {source.InactiveEconomicSettings3211.Count}.");
             AssertInactiveBinding5049(consumers.IsProfileSettingInactive, authority,
                 inactive.Order(StringComparer.Ordinal).First(), miss);
         }
