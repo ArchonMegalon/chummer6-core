@@ -1,3 +1,4 @@
+using System.Globalization;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Session;
 using static Chummer.Application.Session.SessionPlayEncoding;
@@ -15,6 +16,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         var skills = sheet.Skills.Where(s => s.Name == "Spellcasting" && s.Attribute == "MAG").ToArray();
         int magic = sheet.Attributes.SingleOrDefault(a => a.Name == "MAG")?.Total ?? 0;
         int drain = 0;
+        int drainModifier = 0;
         string? reason = null;
         bool drainResolved = traditions.Length == 1 && (ImportedPriority5699
             ? CharacterCreationNativeMagic1430.TryEvaluateOwnedDrain5699(traditions[0].Source, false, sheet, this, out drain)
@@ -24,9 +26,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         else if (skills.Length != 1 || skills[0].EffectiveRating is not > 0 || skills[0].DicePool is null
             || skills[0].UnavailableReason is not null || magic is < 1 or > 100)
             reason = "Learned Spellcasting and positive source-derived Magic are required.";
-        else if ((Node(root, "improvements")?.Elements("improvement") ?? []).Any(e => Text(e, "improvementttype", "")
-            is "DrainValue" or "SpellCategoryDrain" or "SpellDescriptorDrain"
-                or "SpellCategoryDamage" or "SpellDescriptorDamage" or "SpellDamage"))
+        else if (!TryStructuredSpellcastingDrainModifier5296(out drainModifier))
             reason = "Spell-specific casting, drain or damage modifiers need a contextual Core consumer.";
         // Only the exact retained ordinary focus grammar has a contextual consumer.
         // Generic Gear and arbitrary conditions remain unsupported.
@@ -75,6 +75,15 @@ internal sealed partial class CharacterSheetOwnerGraph
                 kind = indirectKind; defense = kind == "indirect-area" ? "threshold 3; no opposed defense" : "REA + INT";
             }
             else CharacterDirectSpellRules5296.TryReadSource(spell.Source, out adjustment, out defense);
+            string drainExpression = Text(spell.Source, "dv");
+            if (drainModifier != 0)
+            {
+                adjustment = checked(adjustment + drainModifier);
+                // Match Spell.CalculatedDv's force expression; SessionPlayCasting applies
+                // the minimum of two after adding Force to this adjustment.
+                drainExpression = adjustment == 0 ? "F"
+                    : string.Format(CultureInfo.InvariantCulture, "F{0:+0;-0}", adjustment);
+            }
             // Spell.DicePool/RelevantImprovements sums enabled matching rows, even
             // with the same unique label, then rounds once. Use only the graph's
             // source-compiled, reconciled effects; saved values are never authority.
@@ -88,7 +97,7 @@ internal sealed partial class CharacterSheetOwnerGraph
             int pool = checked(raw!.RawPool + (specs.Length == 1 ? specs[0].Bonus : 0) + modifier);
             choices.Add(new(Digest(new { sheet.AuthorityDigest, spell.Id, spell.SourceId, effectiveSkill, skillEvidence }), spell.Id, spell.SourceId,
                 Text(spell.Saved, "name"), Text(spell.Source, "source"), Text(spell.Source, "page", ""), sheet.AuthorityDigest!,
-                defense, Text(spell.Source, "damage"), Text(spell.Source, "dv"), adjustment, magic, pool, drain) { IndirectKind = kind, Element = element });
+                defense, Text(spell.Source, "damage"), drainExpression, adjustment, magic, pool, drain) { IndirectKind = kind, Element = element });
         }
         var authority = new SessionPlayCastingAuthority("", choices, blockers);
         if (!indirect)
@@ -104,5 +113,28 @@ internal sealed partial class CharacterSheetOwnerGraph
                     Elemental = elements?.Choices.Count > 0 ? new(elements.Choices, Replaced(elements.Choices)) : null } };
         }
         return authority with { Digest = Digest(authority) };
+    }
+
+    private bool TryStructuredSpellcastingDrainModifier5296(out int modifier)
+    {
+        modifier = 0;
+        var modifiers = Effects.Where(e => Text(e, "improvementttype")
+            is "DrainValue" or "SpellCategoryDrain" or "SpellDescriptorDrain"
+                or "SpellCategoryDamage" or "SpellDescriptorDamage" or "SpellDamage").ToArray();
+        if (modifiers.Length == 0) return true;
+        if (modifiers.Length != 1 || RetainedGrades5719 is not { Resonance: false } grades) return false;
+
+        var selected = grades.Owners.Where(o => o.SourceId == CharacterCareerInitiationProjection.StructuredSpellcastingId).ToArray();
+        if (selected.Length != 1 || selected[0].Effects.Count != 1) return false;
+        var owner = selected[0];
+        // CurrentGrades revalidates the source, bonus grammar and owned history;
+        // Effects contains only source-compiled rows after graph reconciliation.
+        // Compare every mechanical field to exclude conditional, targeted,
+        // disabled, custom or mixed effects, including another owner's reduction.
+        string expectedKey = Key(CharacterCreationAwakenedLegacyProjector.Improvement(
+            "DrainValue", "", owner.Id.ToString("D"), "Metamagic", value: -1));
+        if (Key(Parse(owner.Effects[0])) != expectedKey || Key(modifiers[0]) != expectedKey) return false;
+        modifier = Int(modifiers[0], "val");
+        return true;
     }
 }

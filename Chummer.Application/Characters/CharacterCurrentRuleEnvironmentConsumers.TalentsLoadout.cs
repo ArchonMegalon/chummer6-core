@@ -1597,12 +1597,18 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 id, traditionId, out var resolved) && resolved is not null && !string.IsNullOrWhiteSpace(resolved.AuthorityState),
                 "spell-current-source-unavailable");
             var spell = ParseTalents1949(resolved!.SpellXml);
-            if (UsesNativePriorityCareer9569(current))
+            bool nativePriority9569 = UsesNativePriorityCareer9569(current);
+            bool importedPriority5699 = UsesImportedPriorityCareer5667(current);
+            if (nativePriority9569 || importedPriority5699)
             {
                 foreach (var saved in CurrentMagicRows1949(root, domain).Where(row => SourceGuidTalents1949(row) == id))
                 {
+                    // Imported careers retain the legacy singular format as well as
+                    // complete ordinary rows written by Core's spell serializers.
+                    bool importedSerializedSpell1949 = importedPriority5699 && saved.Element("descriptors") is not null;
+                    if (!nativePriority9569 && !importedSerializedSpell1949) continue;
                     foreach (string field in new[] { "name", "category", "type", "range", "damage", "duration", "dv", "useskill", "source", "page" })
-                        RequireTalents1949(TextTalents1949(saved, field, "") == TextTalents1949(spell, field, ""),
+                        RequireTalents1949(TextTalents1949(saved, field, importedSerializedSpell1949 ? null : "") == TextTalents1949(spell, field, ""),
                             "current-native-spell-saved-source-mismatch");
                     RequireTalents1949(TextTalents1949(saved, "descriptors", "") == TextTalents1949(spell, "descriptor", ""),
                         "current-native-spell-descriptor-source-mismatch");
@@ -1719,12 +1725,15 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         string[] fields = domain == CharacterCurrentRuleDomain.Spells
             ? ["category", "type", "range", "damage", "duration", "dv", "descriptor", "limited", "extended", "alchemical", "free"]
             : ["target", "duration", "fv", "rating", "free"];
-        string[] nativeFields9569 = nativePriority9569 && domain == CharacterCurrentRuleDomain.Spells
+        string[] serializedFields1949 = (nativePriority9569 || importedPriority5699) && domain == CharacterCurrentRuleDomain.Spells
             ? ["descriptors", "customextended", "freebonus", "barehandedadept", "improvementsource", "grade"]
             : (nativePriority9569 || importedPriority5699) && domain == CharacterCurrentRuleDomain.ComplexForms ? ["grade"] : [];
-        RequireTalents1949(!row.HasAttributes && row.Elements().All(node => !node.HasAttributes && !node.HasElements
+        bool importedSerializedSpell1949 = importedPriority5699 && domain == CharacterCurrentRuleDomain.Spells
+            && row.Elements().Any(node => serializedFields1949.Contains(node.Name.LocalName));
+        RequireTalents1949(row.Name.Namespace == XNamespace.None && !row.HasAttributes
+            && row.Elements().All(node => node.Name.Namespace == XNamespace.None && !node.HasAttributes && !node.HasElements
             && (common.Contains(node.Name.LocalName) || fields.Contains(node.Name.LocalName)
-                || nativeFields9569.Contains(node.Name.LocalName)))
+                || serializedFields1949.Contains(node.Name.LocalName)))
             && row.Elements().GroupBy(node => node.Name).All(group => group.Count() == 1)
             && TextTalents1949(row, "extra", "").Length == 0 && TextTalents1949(row, "useskill", "").Length == 0,
             "current-learned-magic-shape-unsupported");
@@ -1735,12 +1744,20 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         if (domain == CharacterCurrentRuleDomain.Spells)
             RequireTalents1949(!BoolTalents1949(row, "limited", false) && !BoolTalents1949(row, "extended", false)
                 && !BoolTalents1949(row, "alchemical", false), "current-spell-variant-unsupported");
-        if (nativePriority9569 && domain == CharacterCurrentRuleDomain.Spells)
+        if ((nativePriority9569 || importedSerializedSpell1949) && domain == CharacterCurrentRuleDomain.Spells)
             RequireTalents1949(row.Element("descriptors") is not null && row.Element("descriptor") is null
                 && !BoolTalents1949(row, "customextended", false) && !BoolTalents1949(row, "freebonus", false)
                 && !BoolTalents1949(row, "barehandedadept", false)
                 && TextTalents1949(row, "improvementsource", "") == "Spell"
                 && IntTalents1949(row, "grade", -1) == 0, "current-native-spell-variant-unsupported");
+        if (importedSerializedSpell1949)
+        {
+            // Any modern-only field commits the row to the complete serialized
+            // format; missing flags or legacy aliases must not form a hybrid.
+            RequireTalents1949(row.Element("free") is null, "current-learned-magic-shape-unsupported");
+            foreach (string flag in new[] { "limited", "extended", "customextended", "alchemical", "freebonus", "barehandedadept" })
+                RequireTalents1949(!RequiredBoolTalents1949(row, flag), "current-spell-variant-unsupported");
+        }
     }
 
     // This is a view of the retained method's catalog, not a new persisted

@@ -9,16 +9,17 @@ internal sealed partial class CharacterSheetOwnerGraph
 
     private void ReadImportedGrades5719(CharacterCreationPriorityGrantAuthority3563? priority, XElement settings)
     {
-        // Ordinary Career can buy Quickening before any retained-import proof
+        // Ordinary Career can buy these techniques before retained-import proof
         // exists. A saved marker selects validation only: ReadCurrentGrades5719
         // below still authenticates the entire grade/source/effect history. This
         // does not reconstruct a Priority selection or waive any Art requirement.
-        bool quickening = Node(root, "metamagics")?.Elements("metamagic")
-            .Any(m => Node(m, "bonus")?.Elements("quickeningmetamagic").Any() == true) == true;
+        bool needsGradeProof = Node(root, "metamagics")?.Elements("metamagic")
+            .Any(m => Node(m, "bonus")?.Elements().Any(e =>
+                e.Name == "quickeningmetamagic" || e.Name == "drainvalue") == true) == true;
         bool nativeTechnomancer = priority is not null && Flag(root, "created", false)
             && Text(root, "buildmethod", "") == CharacterCreationBuildMethods.Priority
             && Flag(root, "resenabled", false);
-        if (priority?.IsImported5693 != true && !nativeTechnomancer && !quickening && Node(root, "arts")?.HasElements != true) return;
+        if (priority?.IsImported5693 != true && !nativeTechnomancer && !needsGradeProof && Node(root, "arts")?.HasElements != true) return;
         bool selected = Int(root, "initiategrade", 0) != 0 || Int(root, "submersiongrade", 0) != 0
             || Node(root, "arts")?.HasElements == true
             || Node(root, "initiationgrades")?.HasElements == true || Node(root, "metamagics")?.HasElements == true

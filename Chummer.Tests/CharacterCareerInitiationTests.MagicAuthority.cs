@@ -8,6 +8,35 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCareerInitiationTests
 {
     [TestMethod]
+    public void Structured_spellcasting_rejects_targeted_or_unbound_drain_effects()
+    {
+        var source = XElement.Parse("""
+            <metamagic>
+              <id>5159ae63-7251-4c33-a6f9-77f6a06fa349</id>
+              <name>Structured Spellcasting</name><adept>False</adept><magician>True</magician>
+              <source>FA</source><page>44</page><bonus><drainvalue>-1</drainvalue></bonus>
+            </metamagic>
+            """);
+        var owner = Guid.NewGuid();
+        Assert.IsTrue(CharacterCareerInitiationProjection.TryCompileMetamagicEffects(source, owner, 1, out var effects));
+        Assert.AreEqual("-1", effects.Single().Element("val")!.Value);
+        foreach (var bonus in new[]
+        {
+            "<drainvalue specific='Manabolt'>-1</drainvalue>", "<drainvalue>Rating</drainvalue>",
+            "<drainvalue>-2</drainvalue>", "<drainvalue>-1</drainvalue><drainvalue>-1</drainvalue>",
+            "<drainvalue>-1</drainvalue><quickeningmetamagic/>", "<drainvalue><val>-1</val></drainvalue>"
+        })
+        {
+            var changed = new XElement(source);
+            changed.Element("bonus")!.ReplaceWith(XElement.Parse($"<bonus>{bonus}</bonus>"));
+            Assert.IsFalse(CharacterCareerInitiationProjection.TryCompileMetamagicEffects(changed, owner, 1, out var rejected), bonus);
+            Assert.AreEqual(0, rejected.Length);
+        }
+        source.SetElementValue("id", Guid.NewGuid());
+        Assert.IsFalse(CharacterCareerInitiationProjection.TryCompileMetamagicEffects(source, owner, 1, out _));
+    }
+
+    [TestMethod]
     public void Native_legacy_grade_one_to_two_updates_exact_caps_without_changing_Magic_or_purchased_PP()
     {
         using var f = new Fixture();

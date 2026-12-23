@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
@@ -17,6 +18,7 @@ public sealed partial class CharacterCareerInitiationTests
 {
     private static readonly Guid StockQuickening = new("4ea558ed-0fe8-4b9e-b2fa-afffb3eb2476");
     private static readonly Guid StockQuickeningArt = new("022c5efc-cd66-4e6e-8031-800a614d1cd8");
+    private static readonly Guid StockStructuredSpellcasting = new("5159ae63-7251-4c33-a6f9-77f6a06fa349");
 
     [TestMethod]
     public void Imported_grade_environment_supplies_the_normal_cold_initiation_lookup()
@@ -33,11 +35,110 @@ public sealed partial class CharacterCareerInitiationTests
 
     [TestMethod]
     public void Stock_Quickening_keeps_its_owned_flag_through_a_retained_grade_and_cold_magic_read()
+        => AssertStockMetamagicPersists(StockQuickening);
+
+    [TestMethod]
+    public void Stock_Structured_Spellcasting_keeps_its_owned_drain_through_a_retained_grade_and_cold_magic_read()
+        => AssertStockMetamagicPersists(StockStructuredSpellcasting);
+
+    [TestMethod]
+    public void Stock_Structured_Spellcasting_captures_real_Manabolt_drain()
     {
-        string directory = Path.Combine(Path.GetTempPath(), "chummer-persisted-stock-quickening-" + Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-persisted-casting-" + Guid.NewGuid().ToString("N"));
         try
         {
-            PreparePersistedGradeEnvironmentCore(directory, stockQuickening: true);
+            PreparePersistedGradeEnvironmentCore(directory, StockStructuredSpellcasting, learnManaboltForCasting: true);
+            var fixture = LoadGradeFixture(directory);
+            Assert.IsFalse(Directory.Exists(fixture.RemovedSources));
+            Assert.IsFalse(fixture.Binding.OrderedCustomSources.Any());
+            string path = Path.Combine(directory, "store");
+            var files = SnapshotGradeFiles(path);
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            var queries = new XmlCharacterFileQueries(new CharacterFileService());
+            var closure = OpenGradeStore(path).ExportPrivateRuleSourceClosure(owners, owners.Capture(),
+                fixture.Workspace, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes);
+            var decoded = WorkspacePrivateRuleSourceClosure.DecodeForRestore(
+                closure.ExportPrivateBytes(), closure.Binding, queries, default);
+            var environment = decoded.CurrentEnvironment!;
+            var capture = decoded.Captures[environment.CaptureDigest];
+            using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(decoded, queries);
+            var workspace = decoded.Snapshot.Workspace;
+            Assert.AreEqual(fixture.Character, workspace.Document.Content);
+            var stored = new WorkspaceStoredDocument(workspace.Id, workspace.Document,
+                workspace.ContentRevision, workspace.SavedRevision, workspace.LastUpdatedUtc)
+                .WithValidatedCreationReceiptHistory(recovery);
+            var current = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(stored, capture, queries);
+            Assert.IsNotNull(current);
+            var projection = CharacterSheetDerivedQuery.ParseImportedCareer5688(current, projectUninjured: true);
+            Assert.IsTrue(projection.IsCurrent, projection.Sheet.UnavailableReason);
+            var grades = projection.Owners!.RetainedGrades5719;
+            Assert.IsNotNull(grades);
+            Assert.AreEqual(1, grades.Grade);
+            Assert.AreEqual(StockStructuredSpellcasting, grades.Owners.Single().SourceId);
+            Assert.AreEqual(fixture.EffectOwner, grades.Owners.Single().Id);
+            var skill = projection.Sheet.Skills.Single(row => row.Name == "Spellcasting");
+            Assert.AreEqual("MAG", skill.Attribute);
+            Assert.IsTrue(skill.LearnedRating > 0 && skill.EffectiveRating > 0);
+            Assert.IsNull(skill.UnavailableReason);
+            Assert.IsNotNull(projection.Casting);
+            var casting = SessionPlayCasting.Project(projection.Casting, [], wound: 0, sustaining: 0);
+            Assert.AreEqual(0, casting.Blockers.Count, string.Join(";", casting.Blockers));
+            var option = casting.Choices.Single();
+            var choice = option.Choice;
+            var spell = XElement.Parse(workspace.Document.Content).Element("spells")!.Elements("spell").Single();
+            Assert.AreEqual("Manabolt", choice.DisplayName);
+            Assert.AreEqual("SR5", choice.SourceBook);
+            Assert.AreEqual(Guid.Parse(spell.Element("guid")!.Value), choice.SpellId);
+            Assert.AreEqual(Guid.Parse(spell.Element("sourceid")!.Value), choice.SourceId);
+            Assert.AreEqual(projection.Sheet.AuthorityDigest, choice.SourceDigest);
+            Assert.IsTrue(option.CastingPool is >= 1 and <= 200);
+            Assert.IsTrue(choice.Magic * 2 >= 7 && choice.DrainResistancePool is >= 0 and <= 200);
+            var resolution = capture.CreateCurrentEnvironmentResolution(environment.ExecutionProfile!, environment.ExecutionProfileFingerprint!);
+            Assert.IsNotNull(resolution);
+            var context = resolution.Resolver.TryCreateContext(workspace.Document.Content) as ICharacterSheetOwnerSourceContext;
+            Assert.IsNotNull(context);
+            Assert.IsTrue(context.TryResolveSheetOwnerSource("Spell", choice.SourceId, out var source));
+            Assert.IsNotNull(source);
+            var stock = XElement.Parse(source.SourceXml);
+            Assert.AreEqual("F-3", stock.Element("dv")!.Value);
+            Assert.IsTrue(CharacterDirectSpellRules5296.TryReadSource(stock, out int stockAdjustment, out _));
+            Assert.AreEqual(-3, stockAdjustment);
+            Assert.AreEqual("F-4", choice.DrainExpression);
+            Assert.AreEqual(stockAdjustment - 1, choice.DrainAdjustment);
+            Assert.AreEqual(4, CharacterDirectSpellRules5296.DrainValue(7, stockAdjustment));
+            Assert.AreEqual(3, SessionPlayCasting.Describe(option, 7).DrainValue);
+            Assert.AreEqual(2, SessionPlayCasting.Describe(option, 1).DrainValue);
+            AssertGradeFiles(files, path);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    [DataTestMethod]
+    [DataRow("descriptor-alias")]
+    [DataRow("drain-value")]
+    [DataRow("positive-grade")]
+    [DataRow("custom-extended")]
+    public void Imported_Priority_rejects_tampered_Core_spell_rows_without_confirmation_or_writes(string fault)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-persisted-casting-refusal-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            PreparePersistedGradeEnvironmentCore(directory, StockStructuredSpellcasting,
+                learnManaboltForCasting: true, savedSpellFault: fault);
+        }
+        finally { if (Directory.Exists(directory)) Directory.Delete(directory, true); }
+    }
+
+    private static void AssertStockMetamagicPersists(Guid sourceId)
+    {
+        bool structured = sourceId == StockStructuredSpellcasting;
+        string sourceName = structured ? "Structured Spellcasting" : "Quickening";
+        string sourceBook = structured ? "FA" : "SR5";
+        string effectType = structured ? "DrainValue" : "QuickeningMetamagic";
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-persisted-stock-metamagic-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            PreparePersistedGradeEnvironmentCore(directory, stockMetamagic: sourceId);
             var fixture = LoadGradeFixture(directory);
             Assert.IsFalse(Directory.Exists(fixture.RemovedSources));
             Assert.IsFalse(fixture.Binding.OrderedCustomSources.Any(), "The stock case must not enable house-rule sources.");
@@ -47,16 +148,25 @@ public sealed partial class CharacterCareerInitiationTests
             var store = OpenGradeStore(path);
             var before = store.WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (current, _) => current);
             var original = XElement.Parse(before.Document.Content, LoadOptions.PreserveWhitespace);
+            Assert.AreEqual("1", original.Element("initiategrade")!.Value);
+            Assert.AreEqual("87", original.Element("karma")!.Value);
+            Assert.AreEqual(1, original.Element("expenses")!.Elements().Count());
             var instance = original.Element("metamagics")!.Elements("metamagic").Single();
-            Assert.AreEqual(StockQuickening.ToString("D"), instance.Element("sourceid")!.Value);
+            Assert.AreEqual(sourceId.ToString("D"), instance.Element("sourceid")!.Value);
             Assert.AreEqual(fixture.EffectOwner.ToString("D"), instance.Element("guid")!.Value);
             Assert.AreEqual("1", instance.Element("grade")!.Value);
-            Assert.AreEqual(StockQuickeningArt.ToString("D"), original.Element("arts")!.Elements("art").Single().Element("sourceid")!.Value);
+            if (structured) Assert.IsFalse(original.Element("arts")!.Elements("art").Any());
+            else Assert.AreEqual(StockQuickeningArt.ToString("D"), original.Element("arts")!.Elements("art").Single().Element("sourceid")!.Value);
             string instanceXml = instance.ToString(SaveOptions.DisableFormatting);
             var flag = original.Element("improvements")!.Elements("improvement").Single(x =>
-                x.Element("improvementttype")!.Value == "QuickeningMetamagic");
+                x.Element("improvementttype")!.Value == effectType);
             Assert.AreEqual(fixture.EffectOwner.ToString("D"), flag.Element("sourcename")!.Value);
             Assert.AreEqual("Metamagic", flag.Element("improvementsource")!.Value);
+            if (structured)
+            {
+                Assert.AreEqual("", flag.Element("improvedname")!.Value);
+                Assert.AreEqual("-1", flag.Element("val")!.Value);
+            }
             string flagXml = flag.ToString(SaveOptions.DisableFormatting);
             Assert.AreEqual(flagXml, CharacterCareerInitiationProjection.OwnedEffects(original, fixture.EffectOwner)
                 .Single().ToString(SaveOptions.DisableFormatting));
@@ -71,12 +181,17 @@ public sealed partial class CharacterCareerInitiationTests
             Assert.AreEqual(1, quote.CurrentGrade);
             Assert.AreEqual(2, quote.NextGrade);
             Assert.AreEqual(16, quote.KarmaCost);
+            // Neither fixed bonus contains Rating. Revalidate it at the next
+            // grade, without rewriting the existing instance or its effect.
+            Assert.IsNull(quote.RecompiledMetamagics);
+            var priorSource = quote.Benefits.Single(x => x.SourceId == sourceId);
             AssertGradeFiles(files, path);
             var plan = new CharacterCareerInitiationPlan(Guid.NewGuid(), quote, Date);
             var result = service.Commit(owners.Capture(), plan);
             Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, result.Outcome, result.Error);
             var after = store.WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (current, _) => current);
             var advanced = XElement.Parse(after.Document.Content, LoadOptions.PreserveWhitespace);
+            Assert.IsFalse(ReadGradeEnvironment(path, fixture.Workspace).OrderedCustomSources.Any());
             Assert.AreEqual("2", advanced.Element("initiategrade")!.Value);
             Assert.AreEqual("71", advanced.Element("karma")!.Value);
             Assert.AreEqual(2, advanced.Element("expenses")!.Elements().Count());
@@ -84,7 +199,7 @@ public sealed partial class CharacterCareerInitiationTests
             Assert.AreEqual(instanceXml, advanced.Element("metamagics")!.Elements("metamagic")
                 .Single(x => x.Element("guid")!.Value == fixture.EffectOwner.ToString("D")).ToString(SaveOptions.DisableFormatting));
             Assert.AreEqual(flagXml, advanced.Element("improvements")!.Elements("improvement")
-                .Single(x => x.Element("improvementttype")!.Value == "QuickeningMetamagic").ToString(SaveOptions.DisableFormatting));
+                .Single(x => x.Element("improvementttype")!.Value == effectType).ToString(SaveOptions.DisableFormatting));
             Assert.AreEqual(flagXml, CharacterCareerInitiationProjection.OwnedEffects(advanced, fixture.EffectOwner)
                 .Single().ToString(SaveOptions.DisableFormatting));
             Assert.IsNull(advanced.Element("sustainedspells"));
@@ -106,17 +221,20 @@ public sealed partial class CharacterCareerInitiationTests
             Assert.IsNotNull(magic.OwnedMetamagics);
             Assert.AreEqual(2, magic.OwnedMetamagics.Count);
             var owned = magic.OwnedMetamagics.Single(row => row.InstanceId == fixture.EffectOwner);
-            Assert.AreEqual(StockQuickening, owned.SourceId);
+            Assert.AreEqual(sourceId, owned.SourceId);
             Assert.AreEqual(instanceXml, owned.InstanceXml);
             var source = XElement.Parse(owned.SourceXml);
-            Assert.AreEqual(StockQuickening.ToString("D"), source.Element("id")!.Value);
-            Assert.AreEqual("Quickening", source.Element("name")!.Value);
-            Assert.AreEqual("SR5", source.Element("source")!.Value);
-            Assert.IsTrue(XNode.DeepEquals(new XElement("bonus", new XElement("quickeningmetamagic")), source.Element("bonus")));
+            Assert.AreEqual(sourceId.ToString("D"), source.Element("id")!.Value);
+            Assert.AreEqual(sourceName, source.Element("name")!.Value);
+            Assert.AreEqual(sourceBook, source.Element("source")!.Value);
+            if (structured) Assert.AreEqual("44", source.Element("page")!.Value);
+            Assert.IsTrue(XNode.DeepEquals(new XElement("bonus", structured
+                ? new XElement("drainvalue", -1) : new XElement("quickeningmetamagic")), source.Element("bonus")));
+            Assert.AreEqual(priorSource.SourceXml, owned.SourceXml);
             Assert.AreEqual(flagXml, owned.EffectsBefore.Single());
             CollectionAssert.AreEqual(owned.EffectsBefore.ToArray(), owned.EffectsAfter.ToArray());
             Assert.AreEqual(1, magic.OwnedMetamagics.SelectMany(row => row.EffectsAfter)
-                .Count(effect => XElement.Parse(effect).Element("improvementttype")!.Value == "QuickeningMetamagic"));
+                .Count(effect => XElement.Parse(effect).Element("improvementttype")!.Value == effectType));
             Assert.AreEqual(JsonSerializer.Serialize(magic), JsonSerializer.Serialize(reader.Read(owners.Capture(), fixture.Workspace)));
             var reread = cold.WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (current, _) => current);
             Assert.AreEqual(after.Document.Content, reread.Document.Content);
@@ -126,6 +244,39 @@ public sealed partial class CharacterCareerInitiationTests
             Assert.AreEqual(JsonSerializer.Serialize(after.Document.AuxiliaryState.CharacterCareerInitiationTransactions),
                 JsonSerializer.Serialize(reread.Document.AuxiliaryState.CharacterCareerInitiationTransactions));
             CollectionAssert.AreEqual(record, File.ReadAllBytes(GradeRecordPath(path, fixture.Workspace)));
+            AssertGradeFiles(files, path);
+            cold.WithCurrentRuleEnvironment(owners, owners.Capture(), fixture.Workspace, (current, retained) =>
+            {
+                var context = retained.TryCreateContext(current.Document.Content)!;
+                Assert.IsTrue(((ICharacterCareerInitiationSourceContext)context).TryResolveCareerInitiationSources(out var sources));
+                var settings = CharacterCareerInitiationProjection.Parse(sources!.SettingsXml, "settings");
+                var root = XElement.Parse(current.Document.Content, LoadOptions.PreserveWhitespace);
+                Assert.AreEqual(2, CharacterCareerInitiationProjection.ReadCurrentGrades5719(root, settings, context).Grade);
+                foreach (var (field, value) in new[]
+                {
+                    ("val", "-2"), ("improvedname", "Spellcasting"), ("improvementsource", "Quality"),
+                    ("sourcename", Guid.NewGuid().ToString("D"))
+                })
+                {
+                    var tampered = new XElement(root);
+                    CharacterCareerInitiationProjection.OwnedEffects(tampered, fixture.EffectOwner).Single().SetElementValue(field, value);
+                    Assert.ThrowsExactly<InvalidDataException>(() => CharacterCareerInitiationProjection.ReadCurrentGrades5719(tampered, settings, context));
+                }
+                var rebound = new XElement(root);
+                rebound.Element("metamagics")!.Elements("metamagic")
+                    .Single(x => x.Element("guid")!.Value == fixture.EffectOwner.ToString("D"))
+                    .SetElementValue("sourceid", structured ? StockQuickening : StockStructuredSpellcasting);
+                Assert.ThrowsExactly<InvalidDataException>(() => CharacterCareerInitiationProjection.ReadCurrentGrades5719(rebound, settings, context));
+                return true;
+            });
+            foreach (string fault in new[] { "missing", "foreign", "stale", "owner", "digest", "source", "source-missing" })
+                AssertBadGradeBinding(directory, fault, owners, fixture, plan);
+            var staleOwner = owners.Capture();
+            owners.Set(new OwnerScope("foreign-stock-magic-reader"));
+            Assert.IsNull(reader.Read(staleOwner, fixture.Workspace));
+            Assert.IsNull(reader.Read(owners.Capture(), fixture.Workspace));
+            owners.Set(OwnerScope.LocalSingleUser);
+            Assert.IsNull(reader.Read(staleOwner, fixture.Workspace), "Returning to an owner must not revive an old read stamp.");
             AssertGradeFiles(files, path);
             Assert.AreEqual(0, coldAmbient.Reads);
         }
@@ -217,9 +368,10 @@ public sealed partial class CharacterCareerInitiationTests
 
     // Also called by the retained small executable in three independent processes.
     internal static void PreparePersistedGradeEnvironment(string directory)
-        => PreparePersistedGradeEnvironmentCore(directory, stockQuickening: false);
+        => PreparePersistedGradeEnvironmentCore(directory);
 
-    private static void PreparePersistedGradeEnvironmentCore(string directory, bool stockQuickening)
+    private static void PreparePersistedGradeEnvironmentCore(string directory, Guid? stockMetamagic = null,
+        bool learnManaboltForCasting = false, string? savedSpellFault = null)
     {
         Assert.IsFalse(Directory.Exists(directory));
         Directory.CreateDirectory(directory);
@@ -234,8 +386,9 @@ public sealed partial class CharacterCareerInitiationTests
             string target = Path.Combine(f.Root, "Chummer", "data", Path.GetFileName(file));
             if (!File.Exists(target)) File.Copy(file, target);
         }
+        if (stockMetamagic == StockStructuredSpellcasting) f.SetBooks("SR5", "SG", "FA");
         const string custom = "GradeEffectsFixture";
-        if (!stockQuickening)
+        if (stockMetamagic is null)
         {
             string customDirectory = Path.Combine(f.Root, "Chummer", "customdata", custom);
             Directory.CreateDirectory(customDirectory);
@@ -257,7 +410,7 @@ public sealed partial class CharacterCareerInitiationTests
         }
         f.Edit(root =>
         {
-            if (!stockQuickening)
+            if (stockMetamagic is null)
                 root.Add(new XElement("customdatadirectorynames", new XElement("directoryname", custom)));
             root.SetElementValue("buildmethod", "Priority");
             root.SetElementValue("gameedition", "SR5");
@@ -306,11 +459,35 @@ public sealed partial class CharacterCareerInitiationTests
             root.Add(savedTradition);
             root.SetElementValue("adeptpowerpoints", 0);
         });
-        var firstSelection = stockQuickening
+        if (learnManaboltForCasting)
+        {
+            var manabolt = magicAuthority.Spells.Single(row => row.Name == "Manabolt" && row.SourceBook == "SR5");
+            Assert.IsTrue(CharacterCreationMagicResonanceFinalizationRules.TryProjectOption(manabolt, 1, out var spellSource));
+            Assert.IsNotNull(spellSource);
+            Assert.IsTrue(fixtureContext.TryResolveCreationSkillsCatalog(out var skills));
+            var spellcasting = skills!.ActiveSkills.Single(row => row.Name == "Spellcasting");
+            f.Edit(root =>
+            {
+                int order = 0;
+                CharacterCreationAwakenedLegacyProjector.ApplyOptions(root, "spells", "spell", [spellSource],
+                    [manabolt.Identity], magicAuthority.AuthorityDigest, [], ref order);
+                root.Add(new XElement("newskills", new XElement("skills",
+                    CharacterCreationPurchasedSkillsLegacyProjector.BuildSkill(spellcasting,
+                        new(spellcasting.SourceSkillId, spellcasting.Kind, KarmaLevels: 1), Guid.NewGuid(), Guid.Empty)),
+                    new XElement("knoskills"), new XElement("groups")));
+            });
+        }
+        var firstSelection = stockMetamagic == StockQuickening
             ? new CharacterCareerInitiationSelection(StockQuickening, AcceptObligations: true) { ArtSourceId = StockQuickeningArt }
-            : BenefitSelection(Centering);
+            : BenefitSelection(stockMetamagic ?? Centering);
         var firstQuote = f.Read(firstSelection);
         Assert.IsTrue(firstQuote.CanApply, string.Join(";", firstQuote.Blockers));
+        if (stockMetamagic is not null)
+        {
+            Assert.AreEqual(0, firstQuote.CurrentGrade);
+            Assert.AreEqual(1, firstQuote.NextGrade);
+            Assert.AreEqual(13, firstQuote.KarmaCost);
+        }
         var first = new CharacterCareerInitiationPlan(Guid.NewGuid(), firstQuote, Date);
         var firstResult = f.Service.Commit(f.Owners.Capture(), first);
         Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, firstResult.Outcome, firstResult.Error);
@@ -329,6 +506,69 @@ public sealed partial class CharacterCareerInitiationTests
         using var review = restore.ReviewWithPreview(f.Owners.Capture(), exported.Bytes, exported.Snapshot.RuleEnvironment.Binding);
         Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, review.Result.Outcome,
             string.Join(";", review.Result.Blockers ?? []));
+        if (savedSpellFault is not null)
+        {
+            // Prove the same real producer, owner and retained rules admit the ordinary row first.
+            Assert.IsTrue(learnManaboltForCasting);
+            // Keep the producer's original formatting. Fixture.Edit reparses the entire
+            // character without whitespace and changes bytes unrelated to this fault.
+            var original = f.Saved();
+            string originalCharacter = original.Document.Content;
+            var root = XElement.Parse(originalCharacter, LoadOptions.PreserveWhitespace);
+            Assert.AreEqual(originalCharacter, root.ToString(SaveOptions.DisableFormatting));
+            var spell = root.Element("spells")!.Elements("spell").Single();
+            Assert.AreEqual("Manabolt", spell.Element("name")!.Value);
+            Assert.IsNotNull(spell.Element("descriptors"));
+            Assert.IsNull(spell.Element("descriptor"));
+            switch (savedSpellFault)
+            {
+                case "descriptor-alias": spell.Add(new XElement("descriptor", spell.Element("descriptors")!.Value)); break;
+                case "drain-value":
+                    Assert.AreEqual("F-3", spell.Element("dv")!.Value);
+                    spell.SetElementValue("dv", "F-2");
+                    break;
+                case "positive-grade": spell.SetElementValue("grade", 1); break;
+                case "custom-extended": spell.SetElementValue("customextended", true); break;
+                default: Assert.Fail("Unknown saved spell fault: " + savedSpellFault); break;
+            }
+            Assert.IsTrue(f.Store.ReplaceWorkspaceDocument(f.Id, original.ContentRevision,
+                original.Document with { State = original.Document.State with
+                    { Payload = root.ToString(SaveOptions.DisableFormatting) } }).Success);
+            Assert.IsTrue(f.Store.SaveCheckpoint(f.Id, original.ContentRevision + 1).Success);
+            string changedCharacter = f.Saved().Document.Content;
+            Assert.AreNotEqual(originalCharacter, changedCharacter);
+            using var changedExport = bridge.Export(f.Owners.Capture(), f.Id);
+            var receiverFiles = SnapshotGradeFiles(directory);
+            var producerFiles = SnapshotGradeFiles(f.StorePath);
+            using var refused = restore.ReviewWithPreview(f.Owners.Capture(), changedExport.Bytes,
+                changedExport.Snapshot.RuleEnvironment.Binding);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Rejected, refused.Result.Outcome,
+                string.Join(";", refused.Result.Blockers ?? []));
+            CollectionAssert.AreEqual(new[] { "current-rule-environment-canonical-consumption-unavailable" },
+                (refused.Result.Blockers ?? []).ToArray());
+            Assert.AreEqual(Guid.Empty, refused.OperationId);
+            Assert.IsNull(refused.AdmissionDigest);
+            Assert.IsNotNull(refused.PreviewCurrentEnvironment);
+            Assert.IsNotNull(refused.PreviewContinuation);
+            Assert.AreEqual(changedCharacter, refused.PreviewContinuation.Snapshot.Workspace.Document.Content);
+            AssertGradeFiles(receiverFiles, directory);
+            AssertGradeFiles(producerFiles, f.StorePath);
+
+            // A saved edit/revision must not itself explain the canonical refusal.
+            var changed = f.Saved();
+            Assert.IsTrue(f.Store.ReplaceWorkspaceDocument(f.Id, changed.ContentRevision, original.Document).Success);
+            Assert.IsTrue(f.Store.SaveCheckpoint(f.Id, changed.ContentRevision + 1).Success);
+            Assert.AreEqual(originalCharacter, f.Saved().Document.Content);
+            using var restoredExport = bridge.Export(f.Owners.Capture(), f.Id);
+            var restoredProducerFiles = SnapshotGradeFiles(f.StorePath);
+            using var restoredReview = restore.ReviewWithPreview(f.Owners.Capture(), restoredExport.Bytes,
+                restoredExport.Snapshot.RuleEnvironment.Binding);
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available, restoredReview.Result.Outcome,
+                string.Join(";", restoredReview.Result.Blockers ?? []));
+            AssertGradeFiles(receiverFiles, directory);
+            AssertGradeFiles(restoredProducerFiles, f.StorePath);
+            return;
+        }
         var result = restore.ConfirmPortableReview(review, true);
         Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, result.Outcome, string.Join(";", result.Blockers ?? []));
         Directory.Delete(Path.Combine(f.Root, "Chummer"), true);
