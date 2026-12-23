@@ -149,6 +149,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         string? sourcePath = null;
         byte[]? savedRunner = null, savedSource = null, changed = null;
         Dictionary<string, byte[]>? committed = null;
+        byte[] lockBytes = File.ReadAllBytes(runnerPath + ".lock");
         DateTime modified = default;
         var boundary = new CompletionReadbackBoundary5035(context, writes, () =>
         {
@@ -156,7 +157,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             savedRunner = File.ReadAllBytes(runnerPath);
             savedSource = File.ReadAllBytes(sourcePath!);
             modified = File.GetLastWriteTimeUtc(sourcePath!);
-            committed = PersistedBytes925(context);
+            committed = CompletionReadbackSnapshot5035(context, lockBytes);
         });
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, boundary);
         var prepared = PrepareReviewedApply4637(context, store, writes.Workspace);
@@ -240,7 +241,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             }
         }
 
-        AssertPersistedBytes925(context, committed!);
+        Assert.IsNotNull(committed, "The post-rename snapshot must complete before readback.");
+        AssertPersistedBytes925(context, committed);
         int validationsBeforeColdRead = validations;
         var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
         var restored = cold.Get(context.WorkspaceId);
@@ -249,7 +251,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(validationsBeforeColdRead + 1, validations);
         AssertCompletionReadbackReceipt5035(restored.Value!, CompletionReadbackPersistedReceipt5035(savedRunner!), prepared);
         writes.AssertSingleSaveAttempt(prepared);
-        AssertPersistedBytes925(context, committed!);
+        AssertPersistedBytes925(context, committed);
     }
 
     [TestMethod]
@@ -262,6 +264,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         string runnerPath = Record418(context);
         byte[]? original = null, changed = null;
         Dictionary<string, byte[]>? committed = null;
+        byte[] lockBytes = File.ReadAllBytes(runnerPath + ".lock");
         DateTime modified = default;
         int tamperWrites = 0;
         var boundary = new CompletionReadbackBoundary5035(context, writes, () =>
@@ -273,7 +276,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             File.WriteAllBytes(runnerPath, changed);
             File.SetLastWriteTimeUtc(runnerPath, modified);
             tamperWrites++;
-            committed = PersistedBytes925(context);
+            committed = CompletionReadbackSnapshot5035(context, lockBytes);
         });
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, boundary);
         var prepared = PrepareReviewedApply4637(context, store, writes.Workspace);
@@ -297,7 +300,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Assert.AreEqual(modified, File.GetLastWriteTimeUtc(runnerPath));
             Assert.AreEqual(1, boundary.RunnerReplacements);
             writes.AssertSingleSaveAttempt(prepared);
-            AssertPersistedBytes925(context, committed!);
+            Assert.IsNotNull(committed, "The post-rename snapshot must complete before readback.");
+            AssertPersistedBytes925(context, committed);
 
             var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
             var read = cold.Get(context.WorkspaceId);
@@ -305,7 +309,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             AssertCompletionReadbackReceipt5035(read.Value!, receipt, prepared);
             Assert.AreEqual(1, boundary.RunnerReplacements);
             writes.AssertSingleSaveAttempt(prepared);
-            AssertPersistedBytes925(context, committed!);
+            AssertPersistedBytes925(context, committed);
         }
         finally
         {
@@ -315,6 +319,17 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 File.SetLastWriteTimeUtc(runnerPath, modified);
             }
         }
+    }
+
+    // AfterTargetReplaced runs under the writer's exclusive lease. Preserve the pre-write
+    // lock bytes as the expectation and compare the entire directory after release and cold read.
+    private static Dictionary<string, byte[]> CompletionReadbackSnapshot5035(ReadyContext context, byte[] lockBytes)
+    {
+        string root = Path.Combine(context.Directory, "workspaces");
+        string lockPath = Record418(context) + ".lock";
+        return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => Path.GetRelativePath(root, path),
+                path => path == lockPath ? lockBytes : File.ReadAllBytes(path), StringComparer.Ordinal);
     }
 
     private static byte[] CompletionReadbackEquivalentJson5035(byte[] original)
