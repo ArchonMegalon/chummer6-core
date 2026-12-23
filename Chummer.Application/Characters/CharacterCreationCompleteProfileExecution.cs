@@ -88,7 +88,11 @@ internal sealed class CharacterCreationCompleteProfileExecution
 
     internal static bool SupportsDomain(CharacterCreationEffectivePolicyContext policy,
         CharacterCreationMysticAdeptPowerPointPolicy? source, D domain)
-        => SupportsDomain(policy, source, domain, out _);
+        // The profile-only predicate needs the complete binding, but no tree.
+        // IsValidPolicy parses the canonical source on every binding check.
+        => domain == D.Profile
+            ? HasResolvedDomain(policy, domain) && HasBoundProfile(policy, source)
+            : SupportsDomain(policy, source, domain, out _);
 
     // Return this call's freshly parsed tree so a setting check need not parse
     // the same canonical XML again. No source or policy decision is retained.
@@ -108,10 +112,9 @@ internal sealed class CharacterCreationCompleteProfileExecution
             && rows[0].Reason == CharacterCreationPolicyReason.ResolvedAuthority;
     }
 
-    private static bool TryReadProfile(CharacterCreationEffectivePolicyContext policy,
-        CharacterCreationMysticAdeptPowerPointPolicy? source, out XElement? settings)
+    private static bool HasBoundProfile(CharacterCreationEffectivePolicyContext policy,
+        CharacterCreationMysticAdeptPowerPointPolicy? source)
     {
-        settings = null;
         if (source is null || source.SettingsProfileId != policy.SettingsProfileId
             || !HasResolvedDomain(policy, D.Profile)
             || !CharacterCreationMysticAdeptPowerPointRules.IsValidPolicy(source)
@@ -119,9 +122,14 @@ internal sealed class CharacterCreationCompleteProfileExecution
                 source.SettingsProfileId) != policy.ProfileInputsDigest) return false;
         var profiles = policy.Sources.Where(row => row.Kind == CharacterCreationPolicySourceKind.Rules
             && row.SourceId == "profile").Take(2).ToArray();
-        if (profiles.Length != 1 || profiles[0].ContentDigest != policy.ProfileInputsDigest) return false;
-        // IsValidPolicy already enforces bounded, DTD-free canonical XML and an
-        // exact single profile id. Reuse that parser/binding, not a defaults engine.
+        return profiles.Length == 1 && profiles[0].ContentDigest == policy.ProfileInputsDigest;
+    }
+
+    private static bool TryReadProfile(CharacterCreationEffectivePolicyContext policy,
+        CharacterCreationMysticAdeptPowerPointPolicy? source, out XElement? settings)
+    {
+        settings = null;
+        if (source is null || !HasBoundProfile(policy, source)) return false;
         try
         {
             settings = XElement.Parse(source.CanonicalSourceXml, LoadOptions.PreserveWhitespace);

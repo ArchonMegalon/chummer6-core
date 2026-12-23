@@ -1,4 +1,5 @@
 using Chummer.Application.Characters;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 
@@ -43,10 +44,12 @@ public sealed partial class FileWorkspaceStore
         try { request = CharacterCreationCompletionTransaction.Freeze(request); }
         catch (Exception error) when (error is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
         { return CharacterCreationCompletionTransaction.Blocked(CharacterCreationFinalizationBlockers.DraftAuthorityInvalid); }
+        byte[]? expectedReceipt = null;
         var id = request.Binding.WorkspaceId;
         string? path = TryGetPath(owner, id);
         if (path is null)
             return CharacterCreationCompletionTransaction.Blocked(CharacterCreationFinalizationBlockers.WorkspaceUnavailable);
+        using var completionReadback = new CompletionReadbackHandoff(this, owner, id, path);
         try
         {
             if (!TrySecureExistingWorkspaceDirectory(owner, allowLegacyMigration: false))
@@ -72,10 +75,17 @@ public sealed partial class FileWorkspaceStore
             if (!CharacterCreationCompletionTransaction.TryBuild(this, owner, saved, sourceResolver, characterQueries,
                     request, cancellationToken, out var replacement, out var receipt, value => captured = value, authorityRecovery, campaign))
                 return CharacterCreationCompletionTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
+            if (campaign is not null && requiresRetention
+                && ReferenceEquals(characterQueries, _retainedCharacterQueries)
+                && characterQueries is ICompletionArchiveQueries { IsStatelessParser: true })
+                expectedReceipt = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(receipt!);
             CharacterCreationCompletionCost3340.Log.Checkpoint(857702);
             if (request.Proposal.RuleSourceExecutionSchema is not null)
             {
                 if (captured is null || recovery is null) throw RetainedRuleSourceRejected();
+                if (!CharacterCreationCompletionTransaction.MatchesCompletionWriteSources(this, campaign,
+                        _retainedCharacterQueries, receipt!, request.Proposal.RuleSourceCaptureDigest))
+                    throw RetainedRuleSourceRejected();
                 recovery.RetainAdmittedCapture(captured, request.Proposal.RuleSourceCaptureDigest!);
             }
             if (campaign is not null)
@@ -98,6 +108,10 @@ public sealed partial class FileWorkspaceStore
                     cancellationToken.ThrowIfCancellationRequested();
                     // Resolve live sources again after the temporary record is
                     // flushed, under the same actual owner/workspace lease.
+                    if (requiresRetention && (recovery is null
+                        || !CharacterCreationCompletionTransaction.MatchesCompletionWriteSources(this, campaign,
+                            _retainedCharacterQueries, receipt!, request.Proposal.RuleSourceCaptureDigest, recovery)))
+                        throw RetainedRuleSourceRejected();
                     CharacterCreationCompletionCost3340.Log.Checkpoint(857706);
                     if (!CharacterCreationCompletionTransaction.TryBuild(this, owner, saved, sourceResolver, characterQueries,
                             request, cancellationToken, out var current, out var finalReceipt, recovery: authorityRecovery, campaign: campaign)
@@ -107,7 +121,7 @@ public sealed partial class FileWorkspaceStore
                         throw new IOException("Completion source changed before commit.");
                     CharacterCreationCompletionCost3340.Log.Checkpoint(857707);
                     cancellationToken.ThrowIfCancellationRequested();
-                }, cancellation: cancellationToken);
+                }, cancellation: cancellationToken, completionCampaign: campaign, completionReadback: completionReadback);
             CharacterCreationCompletionCost3340.Log.Checkpoint(857708);
         }
         // A local cancellation is observed before replacement only. Campaign
@@ -115,6 +129,7 @@ public sealed partial class FileWorkspaceStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
             || campaign is not null && error is OperationCanceledException)
         {
+            completionReadback.Dispose();
             // A failed acknowledgement is not permission to replay a mutation.
             // Resolve its outcome only from the already-written durable receipt.
         }
@@ -124,9 +139,26 @@ public sealed partial class FileWorkspaceStore
         try
         {
             using var operation = AcquireWorkspaceOperation(owner, path);
-            var observed = ReadWorkspaceUnderLease(owner, id, path, out _);
+            var observed = ReadWorkspaceUnderLease(owner, id, path, out _, completionReadback: completionReadback);
             if (observed.Success && observed.Value is { } workspace)
             {
+                // Only this successful writer's exact byte-matched observation
+                // can acknowledge here. Lost/uncertain acknowledgements and
+                // every other observation still use ordinary receipt lookup.
+                if (completionReadback.CanAcknowledge && expectedReceipt is not null
+                    && CharacterCreationCompletionTransaction.IsConfirmed(request)
+                    && workspace.Document.AuxiliaryState.CharacterCreationFinalizationReceipts is { } ledger)
+                {
+                    var key = CharacterCreationFinalizationDigest.ComputeIdempotencyKeyDigest(request.IdempotencyKey);
+                    var entry = ledger.SingleOrDefault(item => item.IdempotencyKeyDigest == key);
+                    if (entry?.Receipt.CompletionAuthorityDigest is not null
+                        && !CharacterCreationCompletionDraftTransaction.HasKey(workspace.Document.AuxiliaryState, key)
+                        && entry.CommandDigest == CharacterCreationCompletionTransaction.CommandDigest(request)
+                        && workspace.CanReplayReceipt(entry.Receipt.ContentRevision)
+                        && expectedReceipt.AsSpan().SequenceEqual(
+                            System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(entry.Receipt)))
+                        return new(CharacterCreationFoundationOutcomes.Success, entry.Receipt, []);
+                }
                 using var recovery = OpenSavedRuleSources(owner, id, path, workspace);
                 if (CharacterCreationCompletionTransaction.Lookup(workspace, request, recovery) is { } result) return result;
             }

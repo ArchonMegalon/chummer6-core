@@ -26,22 +26,60 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
     // Keep producer objects separate from detached diagnostic report clones.
     private IReadOnlyList<CharacterCreationRuleSourceScopeResult> karmaReports1208 = [];
 
+    // Owned by one EvaluateAuthority call. Only immutable source bytes and at
+    // most four leaf digests are retained; policy/observation validity is not.
+    internal sealed class KarmaSettingNegativePrecheck1208
+    {
+        private string? sourceXml;
+        private HashSet<string>? sourceLeafDigests;
+
+        internal bool MayContain(CharacterCreationEffectivePolicyContext policy,
+            CharacterCreationMysticAdeptPowerPointPolicy? source, CharacterCreationSettingObservation observation)
+        {
+            if (observation.Key != CharacterCreationObservedSetting.Opaque
+                || observation.State != CharacterCreationSettingObservationState.Opaque
+                || observation.SourceValueDigest is not { } leafDigest) return false;
+            if (sourceLeafDigests is null || !ReferenceEquals(sourceXml, source?.CanonicalSourceXml))
+            {
+                // Preserve admission/size limits before parsing, and retain the
+                // exact string parsed. A changed source must be admitted again.
+                if (!TryKarmaSource1208(policy, source, out var profile, out var admittedXml)) return false;
+                var digests = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string field in karmaFields1208)
+                    if (TryKarmaSourceLeaf1208(profile!, field, out var leaf, out _))
+                        digests.Add(CharacterCreationFinalizationDigest.Compute(leaf!.ToString(SaveOptions.DisableFormatting)));
+                sourceXml = admittedXml;
+                sourceLeafDigests = digests;
+            }
+            return sourceLeafDigests.Contains(leafDigest);
+        }
+    }
+
     internal static bool SupportsKarmaSetting1208(CharacterCreationEffectivePolicyContext policy,
         CharacterCreationMysticAdeptPowerPointPolicy? source, CharacterCreationSettingObservation observation,
-        CharacterCreationSettingConsumer? consumer)
+        CharacterCreationSettingConsumer? consumer, KarmaSettingNegativePrecheck1208? precheck = null)
         => consumer == CharacterCreationSettingConsumer.None
+            // A hit is never authority: rerun all current policy, source and
+            // observation checks below, including observation uniqueness.
+            && (precheck is null || precheck.MayContain(policy, source, observation))
             && TryKarmaSource1208(policy, source, out var profile)
             && karmaFields1208.Any(field => TryKarmaLeaf1208(policy, profile!, field, out var leaf)
                 && leaf!.Observation == observation);
 
     private static bool TryKarmaSource1208(CharacterCreationEffectivePolicyContext policy,
         CharacterCreationMysticAdeptPowerPointPolicy? source, out XElement? profile)
+        => TryKarmaSource1208(policy, source, out profile, out _);
+
+    private static bool TryKarmaSource1208(CharacterCreationEffectivePolicyContext policy,
+        CharacterCreationMysticAdeptPowerPointPolicy? source, out XElement? profile, out string? sourceXml)
     {
         profile = null;
+        sourceXml = null;
         if (policy.SettingObservations is null
             || !CharacterCreationCompleteProfileExecution.SupportsDomain(policy, source, CharacterCreationPolicyDomain.Profile)
             || !CharacterCreationPolicyConsumptionProjection.MatchesSource(policy, source)) return false;
-        profile = XElement.Parse(source!.CanonicalSourceXml, LoadOptions.PreserveWhitespace);
+        sourceXml = source!.CanonicalSourceXml;
+        profile = XElement.Parse(sourceXml, LoadOptions.PreserveWhitespace);
         return profile.Name == "setting" && !profile.HasAttributes;
     }
 
@@ -49,6 +87,22 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         XElement profile, string field, out KarmaLeaf1208? result)
     {
         result = null;
+        if (!TryKarmaSourceLeaf1208(profile, field, out var leaf, out int price)) return false;
+        string leafDigest = CharacterCreationFinalizationDigest.Compute(leaf!.ToString(SaveOptions.DisableFormatting));
+        // Reuse the already validated, frozen observation occurrence. Do not
+        // rebuild IDs/order, add definitions, replace None, or recapture a subset.
+        if (policy.SettingObservations!.Settings.Where(row => row.SourceValueDigest == leafDigest).ToArray()
+            is not [var observation] || observation.Key != CharacterCreationObservedSetting.Opaque
+            || observation.State != CharacterCreationSettingObservationState.Opaque) return false;
+        result = new(field, price, CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
+            leafDigest, RelativePath1203(profile, leaf!), observation);
+        return true;
+    }
+
+    private static bool TryKarmaSourceLeaf1208(XElement profile, string field, out XElement? result, out int price)
+    {
+        result = null;
+        price = 0;
         if (!karmaFields1208.Contains(field, StringComparer.Ordinal)
             || profile.Descendants().Where(node => node.Name.LocalName == "karmacost").ToArray() is not [var costs]
             || costs.Parent != profile || costs.Name != "karmacost" || costs.HasAttributes
@@ -56,16 +110,9 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             || profile.Descendants().Where(node => node.Name.LocalName == field).ToArray() is not [var leaf]
             || leaf.Parent != costs || leaf.Name != field || leaf.HasAttributes
             || leaf.Nodes().ToArray() is not [XText text] || text.GetType() != typeof(XText)
-            || !int.TryParse(leaf.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int price)
+            || !int.TryParse(leaf.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out price)
             || price < 0) return false;
-        string leafDigest = CharacterCreationFinalizationDigest.Compute(leaf.ToString(SaveOptions.DisableFormatting));
-        // Reuse the already validated, frozen observation occurrence. Do not
-        // rebuild IDs/order, add definitions, replace None, or recapture a subset.
-        if (policy.SettingObservations!.Settings.Where(row => row.SourceValueDigest == leafDigest).ToArray()
-            is not [var observation] || observation.Key != CharacterCreationObservedSetting.Opaque
-            || observation.State != CharacterCreationSettingObservationState.Opaque) return false;
-        result = new(field, price, CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
-            leafDigest, RelativePath1203(profile, leaf), observation);
+        result = leaf;
         return true;
     }
 

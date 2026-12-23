@@ -19,6 +19,28 @@ public static partial class CharacterCreationCompletionTransaction
         CharacterCreationCampaignExecutionContext? campaign = null)
     {
         replacement = null; receipt = null;
+        var (result, auxiliary) = DeriveReceiptAndArchive(workspace, request, authority, projection);
+        ICharacterCreationRuleSourceRecovery? admitted = captured is null ? recovery
+            : new AdmittedCharacterCreationRuleSources(request.Proposal.RuleSourceCaptureDigest!, captured, recovery);
+        if (campaign is not null) admitted = new CharacterCreationCampaignRecovery(campaign, admitted);
+        // A post-flush check can resolve the just-published observation
+        // through a committed replay. Preserve that historical context and
+        // carry the in-flight calculation separately through the outer visitor.
+        if (campaign?.VerifiedApply is { } continuation && admitted is not null)
+            admitted = new VerifiedWriteRecovery(continuation, admitted);
+        if (!WorkspaceAuxiliaryStateIntegrity.IsValidShape(workspace.Id, result.ContentRevision, auxiliary,
+                admitted, cancellationToken, currentReview8568)) return false;
+        replacement = workspace.Document with { State = workspace.Document.State with
+            { Payload = projection.CharacterXml, AuxiliaryState = auxiliary } };
+        receipt = result;
+        if (captured is not null) capturedRuleSources?.Invoke(captured);
+        return true;
+    }
+
+    private static (CharacterCreationFinalizationReceipt Receipt, WorkspaceDocumentAuxiliaryState Auxiliary)
+        DeriveReceiptAndArchive(WorkspaceStoredDocument workspace, CharacterCreationCompletionApplyRequest request,
+            CharacterCreationCompletionAuthority authority, CharacterCreationCompletionFinalizationProjection projection)
+    {
         string key = CharacterCreationFinalizationDigest.ComputeIdempotencyKeyDigest(request.IdempotencyKey);
         string command = CommandDigest(request);
         var result = new CharacterCreationFinalizationReceipt(CharacterCreationFinalizationSchemas.ReceiptV1,
@@ -40,19 +62,7 @@ public static partial class CharacterCreationCompletionTransaction
             CharacterCreationFinalizationReceipts: [new(key, command, result)],
             CharacterCreationFinalizationArchive: new(workspace.Document.AuxiliaryState)
             { CompletionAuthority = authority });
-        ICharacterCreationRuleSourceRecovery? admitted = captured is null ? recovery
-            : new AdmittedCharacterCreationRuleSources(request.Proposal.RuleSourceCaptureDigest!, captured, recovery);
-        if (campaign is not null) admitted = new CharacterCreationCampaignRecovery(campaign, admitted);
-        // This private proof comes only from the actual full review above. It may
-        // supply reputation's identical full review during this new archive's
-        // independent selected replay; it never replaces replay or store admission.
-        if (!WorkspaceAuxiliaryStateIntegrity.IsValidShape(workspace.Id, result.ContentRevision, auxiliary,
-                admitted, cancellationToken, currentReview8568)) return false;
-        replacement = workspace.Document with { State = workspace.Document.State with
-            { Payload = projection.CharacterXml, AuxiliaryState = auxiliary } };
-        receipt = result;
-        if (captured is not null) capturedRuleSources?.Invoke(captured);
-        return true;
+        return (result, auxiliary);
     }
 
 }

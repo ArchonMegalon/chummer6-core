@@ -15,6 +15,13 @@ internal static partial class SessionPlayWeaponAuthority
         ICharacterSourceDataContext context, Guid weaponId, out string blocker)
     {
         blocker = "Loaded ammunition needs current owner, slot and shared-stock authority before this attack can be calculated.";
+        // Custody may retain a proven flag whose attack semantics are unsupported.
+        // Preserve the existing attack refusal before asking for round custody.
+        if (CharacterPhysicalRoutineEffectBoundary3828.UnsupportedShape5701(root) is not null)
+        {
+            blocker = "This drone attack cannot account for one or more character effects.";
+            return false;
+        }
         var states = ResolveForPhysicalRoutine3828(root, xml, new PhysicalRoutineContext3828(xml, context), [], out var custody);
         var weapon = custody?.Weapons.SingleOrDefault(w => w.WeaponId == weaponId);
         var state = states.SingleOrDefault(w => w.Identity.WeaponId == weaponId);
