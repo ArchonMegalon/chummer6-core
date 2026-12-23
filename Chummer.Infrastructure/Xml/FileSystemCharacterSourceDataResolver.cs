@@ -1801,7 +1801,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
     /// </summary>
     public ValidatedReadScope CreateValidatedReadScope() => new(this);
 
-    public sealed class ValidatedReadScope : ICharacterSourceDataResolver,
+    public sealed partial class ValidatedReadScope : ICharacterSourceDataResolver,
         ICharacterSourceDataResolverOperationScopeFactory, ICharacterCreationRuleSourceCapture,
         ICharacterRetainedSettingsExportSource, IDisposable
     {
@@ -1953,6 +1953,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             lock (_sync)
             {
                 _disposed = true;
+                DisposeSourcebookVerification5778();
                 _contexts.Clear();
             }
         }

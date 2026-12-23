@@ -302,7 +302,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 reads.ValidateOperationBoundary([context]);
             }
             // Publication is after the original live scope's exit fence.
-            if (!VerifySourcebookInputs800(retained, out var authority, out var payload)) return false;
+            if (!reads.TryVerifySourcebookInputs5778(retained, out var authority, out var payload)) return false;
             capture = new SourcebookCapture800(retained, authority!, payload!);
             return true;
         }
@@ -310,7 +310,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     }
 
     private static bool VerifySourcebookInputs800(RetainedCharacterRuleSourceInputs inputs,
-        out CharacterCreationSourcebookSelectionAuthority? authority, out byte[]? verifiedPayload)
+        out CharacterCreationSourcebookSelectionAuthority? authority, out byte[]? verifiedPayload,
+        ValidatedReadScope? retainedReads = null)
     {
         authority = null;
         verifiedPayload = null;
@@ -322,8 +323,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 || !RetainedCharacterRuleSourceInputs.HasSourcebookRecipe11202(inputs.DependencyRecipe1244)
                 || inputs.CompatibilityDiagnostics.Any(row => row.Severity
                     == Chummer.Contracts.Content.RulePackResolutionSeverityLevels.Error))) return false;
-        var resolver = CreateRetainedResolver(inputs);
-        using var reads = resolver.CreateValidatedReadScope();
+        using var ownedReads = retainedReads is null ? CreateRetainedResolver(inputs).CreateValidatedReadScope() : null;
+        var reads = retainedReads ?? ownedReads!;
         using var operation = reads.CreateOperationScope();
         if (operation.TryCreateContext(inputs.CharacterXml) is not SourceDataContext context
             || !context.MatchesRetainedSelection(inputs)

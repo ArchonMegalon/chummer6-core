@@ -152,11 +152,13 @@ internal static class CharacterCreationSelectedPolicyProjection
     // Rebuild from each route's own authoritative inputs. Point-funded lower bounds,
     // enabled members, payer order and compiled modifiers are reconstructed inside
     // the canonical evaluator; retained execution fields are never its arguments.
+    // Selected Replay can supply its own single-use canonical evaluation. A mismatch
+    // still takes the independent evaluator path used for supplied/full results.
     internal static IReadOnlyList<CharacterCreationActiveSkillKarmaExecution>? SkillGroupExecutions(
         CharacterCreationEffectivePolicyContext policy, CharacterCreationSkillsCompletionInputs inputs,
         CharacterCreationCompletionSelections choices, CharacterCreationAttributeSkillsPreview? actual,
         CharacterCreationQualitiesCompletionEvaluation? qualities, IEnumerable<string> grantedQualityXml,
-        bool projectFundedGroups = true)
+        bool projectFundedGroups = true, CharacterCreationSelectedSkillReplay5777? skillReplay = null)
     {
         if (policy.SettingObservations?.Schema != CharacterCreationSettingsObservation.SchemaV2
             || actual is null || actual.Blockers.Count != 0 || choices.SkillKarmaPurchases is null)
@@ -165,13 +167,21 @@ internal static class CharacterCreationSelectedPolicyProjection
         if (policy.Consumers?.Schema == CharacterCreationCompletionConsumerPolicy.SchemaV5)
         {
             if (qualities is null) return null;
-            replay = CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(inputs, choices,
-                qualities.Selections, grantedQualityXml, CancellationToken.None, captureExecution: true, projectFundedGroups: projectFundedGroups);
+            var grants = grantedQualityXml.ToArray();
+            replay = skillReplay is not null
+                && skillReplay.TryReuse(inputs, choices, out var reused, projectFundedGroups, qualities.Selections, grants)
+                ? reused!
+                : CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(inputs, choices,
+                    qualities.Selections, grants, CancellationToken.None, captureExecution: true, projectFundedGroups: projectFundedGroups);
         }
         else
-            replay = CharacterCreationSkillsService.PreviewCompletionPurchases(inputs, choices.AttributeAllocations,
-                choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases,
-                CancellationToken.None, captureExecution: true, projectFundedGroups: projectFundedGroups);
+        {
+            replay = skillReplay is not null && skillReplay.TryReuse(inputs, choices, out var reused, projectFundedGroups)
+                ? reused!
+                : CharacterCreationSkillsService.PreviewCompletionPurchases(inputs, choices.AttributeAllocations,
+                    choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases,
+                    CancellationToken.None, captureExecution: true, projectFundedGroups: projectFundedGroups);
+        }
         if (replay.Value is null || replay.Blockers.Count != 0
             || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(replay.Value, actual))
             return null;

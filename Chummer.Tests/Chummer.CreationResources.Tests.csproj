@@ -111,6 +111,7 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.PrivateWire654.Bounds.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.AttributesReplacement774.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Sourcebooks800.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.Inventory5778.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Sources832.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Sources839.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Sources839.Private.cs" />
@@ -140,6 +141,7 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.GraphHistoryReplay.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.GraphSkillProjection.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.SkillExecutionEvidence.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.SkillReplay5777.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ConfiguredSkillLimits.cs" />
     <Compile Include="CharacterCreationCompletionPlannerTests.KnowledgeModifiers.cs" />
     <Compile Include="CharacterCreationCompletionApplyTests.Draft56.cs" />
