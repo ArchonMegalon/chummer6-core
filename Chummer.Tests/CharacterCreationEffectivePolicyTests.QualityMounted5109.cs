@@ -14,12 +14,10 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void QualityMounted5109_stock_ambidextrous_retains_native_simple_lifestyle_inventory_and_rounds(bool loaded)
     {
         using var fixture = new QualityArmsFixture4777();
-        AddQualityLoad4798(fixture, loaded);
-        var lifestyles = new XElement(ReadQualityMountedStock5109().Element("lifestyles")!);
+        var lifestyles = AddStockLifestyleLoad5109(fixture, loaded);
         var lifestyle = lifestyles.Elements("lifestyle").Single();
         Assert.AreEqual("Standard", lifestyle.Element("type")!.Value);
         Assert.IsFalse(lifestyle.Element("lifestylequalities")!.HasElements);
-        fixture.Character.Add(lifestyles);
         fixture.SetCopies(0);
         var ordinary = fixture.Read();
         Assert.IsNull(ordinary.UnavailableReason, ordinary.UnavailableReason);
@@ -55,9 +53,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void QualityMounted5109_native_lifestyle_does_not_relax_owner_reconciliation(string fault)
     {
         using var fixture = new QualityArmsFixture4777();
-        AddQualityLoad4798(fixture, loaded: true);
-        fixture.Character.Add(new XElement(ReadQualityMountedStock5109().Element("lifestyles")!));
-        Assert.IsNull(fixture.Read().UnavailableReason);
+        AddStockLifestyleLoad5109(fixture, loaded: true);
+        var baseline = fixture.Read();
+        Assert.IsNull(baseline.UnavailableReason, baseline.UnavailableReason);
         AssertAuthenticatedQualityLoadCustody4798(fixture, loaded: true);
         var lifestyle = fixture.Character.Element("lifestyles")!.Element("lifestyle")!;
         switch (fault)
@@ -242,6 +240,21 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         // owner identity, or wireless being off, cannot erase an unknown mechanic.
         AssertNoQualityMountedCustody5109(fixture, root, weaponId, gearId);
         Assert.AreEqual(sourceBefore, File.ReadAllText(path));
+    }
+
+    private static XElement AddStockLifestyleLoad5109(QualityArmsFixture4777 fixture, bool loaded)
+    {
+        // Match the saved Street row's lack of a grid subscription while keeping
+        // the fixture's Karma build method. All-sources Karma enables HT grids.
+        fixture.Character.SetElementValue("settings", CharacterCreationBootstrapProfiles.LegacyKarmaSettingsProfileId);
+        AddQualityLoad4798(fixture, loaded);
+        var context = QualityLoadResolver4798(fixture).TryCreateContext(fixture.Xml);
+        Assert.IsNotNull(context);
+        Assert.IsTrue(context.TryResolveCreationLifestylesAuthority(out var authority));
+        Assert.IsFalse(authority.FreeGridsEnabled);
+        var lifestyles = new XElement(ReadQualityMountedStock5109().Element("lifestyles")!);
+        fixture.Character.Add(lifestyles);
+        return lifestyles;
     }
 
     private static XElement ReadQualityMountedStock5109() => XElement.Load(Path.Combine(
