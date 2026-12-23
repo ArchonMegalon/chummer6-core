@@ -84,6 +84,15 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution(
                 && row.Operation == CharacterCreationConsumerPolicyOperation.Amendments
                 && row.Evaluability == CharacterCreationCompleteEvaluability.CandidateDependent))
                 result.Add(row.Id, digest);
+            // Only the new native path can complete this domain. Its source must
+            // be returned by the authenticated lifestyle amendment execution above.
+            if (TryGetNativeLifestyleAmendment4016(out var nativeAmendment, out _)
+                && sourceScopes.ContainsKey($"source:{nativeAmendment.Kind}:{nativeAmendment.Order}"))
+                foreach (var row in authority.Obligations.Where(row =>
+                    row.Kind == CharacterCreationCompleteObligationKind.PolicyDomain
+                    && row.Domain == CharacterCreationPolicyDomain.Amendments
+                    && row.Evaluability == CharacterCreationCompleteEvaluability.CandidateDependent))
+                    result.Add(row.Id, digest);
         }
         CompleteAmendmentAbsence954(authority, result);
         CompleteErrata(authority, effects, result);

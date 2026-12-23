@@ -84,11 +84,40 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         internal bool IsActive => !retired && ReferenceEquals(_frozenSourcebookExecution11202, this);
         internal bool Matches(ReadOnlySpan<byte> payload, CharacterCreationSourcebookSelectionAuthority selection)
             => IsActive && payloadDigest == RetainedCharacterRuleSourceInputs.Digest(payload) && authority == selection;
+        internal bool MatchesNativeCapture4045(RetainedCharacterRuleSourceInputs inputs, string digest,
+            CharacterCreationSourcebookSelectionAuthority selection, P.Result expected)
+        {
+            if (!IsActive || !ReferenceEquals(projection, expected)
+                || projection.Binding.RuleSourceCaptureDigest != payloadDigest) return false;
+            byte[] payload = inputs.Export();
+            if (!Matches(payload, selection)
+                || payload.Length > RetainedCharacterRuleSourceInputs.MaximumArchiveBytes - SourcebookEnvelope800.Length)
+                return false;
+            // Only the exact retained payload gaining the sourcebook carrier may
+            // change this binding. An active grant does not authorize other digests.
+            var archive = new byte[payload.Length + SourcebookEnvelope800.Length];
+            SourcebookEnvelope800.CopyTo(archive, 0);
+            payload.CopyTo(archive.AsSpan(SourcebookEnvelope800.Length));
+            return digest == RetainedCharacterRuleSourceInputs.Digest(archive);
+        }
         internal CharacterCreationRuleSourceResolution? CreateResolution(RetainedCharacterRuleSourceInputs inputs,
             string digest, string? schema)
-            => IsActive && schema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
-                ? new FrozenSourcebookResolution11202(this,
-                    new RuleSourceAccounting(inputs, digest, sourcebooks800: true, sourceExecutionSchema: schema)) : null;
+        {
+            if (!IsActive || schema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4) return null;
+            try
+            {
+                // Replay the original projection in full before the native
+                // factory rebuilds its binding and dependent digests together.
+                if (RuleSourceAccounting.CreateNativeExecution4045(inputs, digest, authority, schema, projection, this)
+                    is RuleSourceAccounting native)
+                    return new FrozenNativeResolution4148(this, native);
+            }
+            catch (Exception error) when (IsCaptureRejection(error)) { }
+            // Ineligible inputs retain exactly the existing sourcebooks-only
+            // execution. Import warnings alone cannot grant Complete accounting.
+            return new FrozenSourcebookResolution11202(this,
+                new RuleSourceAccounting(inputs, digest, sourcebooks800: true, sourceExecutionSchema: schema));
+        }
         internal bool MatchesProjection(P.Result result)
             => IsActive && result.Schema == projection.Schema
                 && result.CatalogueInputsDigest == projection.CatalogueInputsDigest
@@ -105,10 +134,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         }
     }
 
-    // This adapter grants only the executed domain. All other consumption,
+    // This generic adapter grants only the executed domain. All other consumption,
     // scope-report and Complete capabilities retain the base refusal. Merely
     // reading a spell/lifestyle row does not execute its imported effects.
-    private sealed class FrozenSourcebookResolution11202(FrozenSourcebookExecution11202 evidence,
+    private class FrozenSourcebookResolution11202(FrozenSourcebookExecution11202 evidence,
         RuleSourceAccounting accounting) : CharacterCreationRuleSourceResolution
     {
         public override ICharacterSourceDataResolver Resolver => evidence.IsActive
@@ -123,6 +152,121 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (!evidence.IsActive) return null;
             var result = accounting.ConsumeSourcebookSelection(current, request);
             return result is not null && evidence.MatchesProjection(result) ? result : null;
+        }
+    }
+
+    // Only the native factory's exact retained-package replay can construct this
+    // adapter. Keep the synchronous frozen grant on every call; all receipts
+    // still come from the same real accounting/merger, never from this wrapper.
+    private sealed class FrozenNativeResolution4148 : FrozenSourcebookResolution11202
+    {
+        private readonly FrozenSourcebookExecution11202 evidence;
+        private readonly RuleSourceAccounting accounting;
+
+        internal FrozenNativeResolution4148(FrozenSourcebookExecution11202 evidence, RuleSourceAccounting accounting)
+            : base(evidence, accounting)
+        {
+            this.evidence = evidence;
+            this.accounting = accounting;
+        }
+
+        public override bool EnablePurchaseSourceExecution()
+            => evidence.IsActive && accounting.EnablePurchaseSourceExecution();
+        public override bool EnableCompleteSkillCapSourceExecution()
+            => evidence.IsActive && accounting.EnableCompleteSkillCapSourceExecution();
+        public override void EnableNativeLifestyleComplete4018(CharacterCreationCompletionReviewRequest request)
+        {
+            if (evidence.IsActive) accounting.EnableNativeLifestyleComplete4018(request);
+        }
+        internal bool IsActiveFor(RuleSourceAccounting candidate)
+            => evidence.IsActive && ReferenceEquals(accounting, candidate);
+        public override ICharacterSourceDataResolver? CreateCompiledGraphRead(CharacterCreationCompiledGraphRead invocation)
+        {
+            if (!evidence.IsActive) return null;
+            var view = accounting.CreateFrozenCompiledGraphRead4148(this, invocation);
+            return view is null ? null : new FrozenNativeCompiledGraphResolver4148(evidence, view);
+        }
+        public override IReadOnlyDictionary<string, string> ConsumeSkillLimits(IReadOnlyDictionary<string, int> completedLimits)
+            => evidence.IsActive ? accounting.ConsumeSkillLimits(completedLimits) : base.ConsumeSkillLimits(completedLimits);
+        public override IReadOnlyDictionary<string, string> ConsumeSkillsSource(
+            CharacterCreationSkillsAuthority authority, CharacterCreationCompletionSelections selections,
+            CharacterCreationAttributeSkillsPreview evaluated)
+            => evidence.IsActive ? accounting.ConsumeSkillsSource(authority, selections, evaluated)
+                : base.ConsumeSkillsSource(authority, selections, evaluated);
+        public override IReadOnlyDictionary<string, string> ConsumeGearAndQualitySources(
+            CharacterCreationGearAuthority gear, CharacterCreationQualitiesAuthority qualities,
+            IReadOnlyList<CharacterCreationGearLine> lines, CharacterCreationGearBudget budget,
+            CharacterCreationQualitiesCompletionEvaluation evaluatedQualities,
+            IReadOnlyList<CharacterCreationTalentGearSource> grantedGear)
+            => evidence.IsActive
+                ? accounting.ConsumeGearAndQualitySources(gear, qualities, lines, budget, evaluatedQualities, grantedGear)
+                : base.ConsumeGearAndQualitySources(gear, qualities, lines, budget, evaluatedQualities, grantedGear);
+        public override IReadOnlyDictionary<string, string> ConsumeGrantedQualitySources8906(
+            CharacterCreationQualitiesAuthority authority, CharacterCreationQualitiesCompletionEvaluation evaluated,
+            IReadOnlyList<CharacterCreationTalentQualitySource> racial,
+            IReadOnlyList<CharacterCreationTalentQualitySource> talent, string execution)
+            => evidence.IsActive ? accounting.ConsumeGrantedQualitySources8906(authority, evaluated, racial, talent, execution)
+                : base.ConsumeGrantedQualitySources8906(authority, evaluated, racial, talent, execution);
+        public override IReadOnlyList<CharacterCreationRuleSourceScopeResult> ExecuteRemainingSourceScopes(
+            CharacterCreationRuleSourceScopeInvocation invocation)
+            => evidence.IsActive ? accounting.ExecuteRemainingSourceScopes(invocation) : [];
+        public override bool HasExecutedSourceScope955(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationRuleSourceScopeResult report)
+            => evidence.IsActive && accounting.HasExecutedSourceScope955(invocation, report);
+        public override string? ExecuteNativeLifestyleAmendment4016(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationRuleSourceScopeResult report, CharacterCreationPolicySource source)
+            => evidence.IsActive ? accounting.ExecuteNativeLifestyleAmendment4016(invocation, report, source) : null;
+        public override bool HasExecutedProfileSetting1203(CharacterCreationRuleSourceScopeInvocation invocation,
+            CharacterCreationRuleSourceScopeResult report, int operationOrder)
+            => evidence.IsActive && accounting.HasExecutedProfileSetting1203(invocation, report, operationOrder);
+        public override bool TryGetExecutedProfileMetadata1209(CharacterCreationRuleSourceScopeInvocation invocation,
+            string field, out string? digest)
+        {
+            digest = null;
+            return evidence.IsActive && accounting.TryGetExecutedProfileMetadata1209(invocation, field, out digest);
+        }
+        public override string? ExecuteAmendmentAbsence954()
+            => evidence.IsActive ? accounting.ExecuteAmendmentAbsence954() : null;
+        public override CharacterCreationEssenceExecution1222? ExecuteEssence1222(CharacterCreationEssenceInvocation1222 invocation)
+            => evidence.IsActive ? accounting.ExecuteEssence1222(invocation) : null;
+        public override bool HasExecutedEssence1222(CharacterCreationEssenceInvocation1222 invocation,
+            CharacterCreationEssenceExecution1222 execution)
+            => evidence.IsActive && accounting.HasExecutedEssence1222(invocation, execution);
+    }
+
+    private sealed class FrozenNativeCompiledGraphResolver4148(FrozenSourcebookExecution11202 evidence,
+        ICharacterSourceDataResolver resolver)
+        : ICharacterSourceDataResolver, ICharacterSourceDataResolverOperationScopeFactory
+    {
+        public ICharacterSourceDataContext? TryCreateContext(string xml)
+            => evidence.IsActive ? resolver.TryCreateContext(xml) : null;
+        public ICharacterSourceDataResolver? ForCreationSourceExecution(string? schema)
+            => evidence.IsActive && resolver.ForCreationSourceExecution(schema) is not null ? this : null;
+        public ICharacterSourceDataResolverOperationScope CreateOperationScope()
+        {
+            if (!evidence.IsActive) throw RetainedCharacterRuleSourceInputs.Rejected();
+            return new Operation(evidence,
+                ((ICharacterSourceDataResolverOperationScopeFactory)resolver).CreateOperationScope());
+        }
+
+        private sealed class Operation(FrozenSourcebookExecution11202 evidence,
+            ICharacterSourceDataResolverOperationScope scope) : ICharacterSourceDataResolverOperationScope,
+            ICharacterCreationRetainedSheetScope8573, ICharacterCreationRetainedSheetScopeFactory8573
+        {
+            public ICharacterSourceDataContext? TryCreateContext(string xml)
+                => evidence.IsActive ? scope.TryCreateContext(xml) : null;
+            public ICharacterSourceDataResolver? ForCreationSourceExecution(string? schema)
+                => evidence.IsActive && scope.ForCreationSourceExecution(schema) is not null ? this : null;
+            public ICharacterSourceDataResolverOperationScope? CreateRetainedCreationSheetScope8573()
+            {
+                if (!evidence.IsActive) return null;
+                var nested = (scope as ICharacterCreationRetainedSheetScopeFactory8573)?.CreateRetainedCreationSheetScope8573();
+                return nested is null ? null : new Operation(evidence, nested);
+            }
+            public bool IsRetainedCreationSheetScope8573()
+                => evidence.IsActive && scope is ICharacterCreationRetainedSheetScope8573 retained
+                    && retained.IsRetainedCreationSheetScope8573();
+            public void Dispose() => scope.Dispose();
         }
     }
 
@@ -383,7 +527,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             // performs the same source gates used by target consumers, then asks the
             // separate 793 kernel to compare those actual decisions with policy membership.
             var projection = context.ProjectSourcebooks800(binding);
-            return context.SourcebookAuthority800() == current.SourcebookSelection ? projection : null;
+            return context.SourcebookAuthority800() == current.SourcebookSelection
+                && MatchesNativeSourcebookProjection4045(context, request, projection) ? projection : null;
         }
     }
 

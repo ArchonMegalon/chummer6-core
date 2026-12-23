@@ -2,6 +2,7 @@ using Q947 = Chummer.Application.Characters.CharacterCreationCompleteProfileSett
 using System.Xml;
 using System.Xml.Linq;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Rulesets;
 
 namespace Chummer.Application.Characters;
 
@@ -142,7 +143,10 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                     var originalReport = reports.Single(row => row.ObligationId == report.ObligationId);
                     if (CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(report, originalReport)
                         && resolution.HasExecutedSourceScope955(invocation, originalReport))
+                    {
                         executedSourceScopes955.Add(report.ObligationId);
+                        CompleteNativeLifestyleAmendment4016(authority, invocation, originalReport, result);
+                    }
                 }
             }
             CharacterCreationCompletionCost3340.Log.Checkpoint(68);
@@ -163,6 +167,94 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         catch (Exception error) when (error is IOException or InvalidOperationException
             or ArgumentException or OverflowException or XmlException) { ResetProfileInvocation3212(); result.Clear(); inactiveResourceSettings3185.Clear(); inactiveRegroupingSettings3207.Clear(); inactiveEconomicSettings3211.Clear(); }
         return result;
+    }
+
+    // Admission permits only this retained native Priority attempt. It is not
+    // amendment coverage; the private engine must still prove every operation.
+    internal bool CanAttemptNativeLifestyleAmendment4016(string snapshot, string rawXml, string policy, string requested)
+        => snapshot == Inputs.SnapshotDigest && rawXml == Inputs.Skills.Binding.RawCharacterXmlDigest
+            && policy == Inputs.EffectivePolicy?.PolicyDigest && requested == requestDigest
+            && TryGetNativeLifestyleAmendment4016(out _, out _);
+
+    private bool TryGetNativeLifestyleAmendment4016(out CharacterCreationPolicySource source, out XElement? settings)
+    {
+        source = null!;
+        settings = null;
+        if (request.RuleSourceExecutionSchema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+            || Inputs.EffectivePolicy is not { } policy || policy.RulesetId != RulesetDefaults.Sr5
+            || policy.BuildMethod != CharacterCreationBuildMethods.Priority
+            || policy.SettingsProfileId != NativeSr5CreationProfiles.Priority
+            || !CanAttemptOtherSettings955(request)
+            || Inputs.RuleSourceExecutionSchema != request.RuleSourceExecutionSchema
+            || Inputs.RuleSourceCaptureDigest != request.RuleSourceCaptureDigest
+            || !CharacterCreationFinalizationDigest.IsCanonical(Inputs.RuleSourceCaptureDigest)
+            || request.InputsSnapshotDigest != Inputs.SnapshotDigest
+            || requestDigest != CharacterCreationFinalizationDigest.Compute(request)
+            || !original.MatchesInputs(Inputs.SnapshotDigest)
+            || !CharacterCreationProfileInputRead8576.Matches(Inputs)
+            || !CharacterCreationCompleteProfileExecution.SupportsDomain(policy,
+                Inputs.Magic.Authority.MysticAdeptPowerPointPolicy, CharacterCreationPolicyDomain.Profile, out settings)
+            || policy.Sources.Where(row => row.Kind != CharacterCreationPolicySourceKind.Rules).ToArray()
+                is not [{ Kind: CharacterCreationPolicySourceKind.SelectedAmend, Order: 0, SourceId: "amend" } selected]
+            || !CharacterCreationFinalizationDigest.IsCanonical(selected.IdentityDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(selected.ContentDigest)
+            || policy.Sources.Where(row => row.Kind == CharacterCreationPolicySourceKind.Rules
+                && row.SourceId == "lifestyles").ToArray() is not [var lifestyles]
+            || !CharacterCreationFinalizationDigest.IsCanonical(lifestyles.IdentityDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(lifestyles.ContentDigest)
+            || settings is null || settings.Name != "setting" || settings.HasAttributes
+            || !NativeLifestyleSelectionLeaf4016(settings, "buildmethod", CharacterCreationBuildMethods.Priority)
+            || settings.Elements().Where(node => node.Name.LocalName == "customdatadirectorynames").ToArray()
+                is not [var selection]
+            || !NativeLifestyleSelectionContainer4016(selection, "customdatadirectorynames")
+            || selection.Elements().ToArray() is not [var entry]
+            || !NativeLifestyleSelectionContainer4016(entry, "customdatadirectoryname")
+            || !entry.Elements().Select(node => node.Name).SequenceEqual(new XName[] { "directoryname", "enabled", "order" })
+            || !NativeLifestyleSelectionLeaf4016(entry, "directoryname", NativeSr5CreationProfiles.PackageSelectionKey)
+            || !NativeLifestyleSelectionLeaf4016(entry, "enabled", "True")
+            || !NativeLifestyleSelectionLeaf4016(entry, "order", "0")) return false;
+        source = selected;
+        return true;
+    }
+
+    private static bool NativeLifestyleSelectionContainer4016(XElement node, XName name)
+        => node.Name == name && !node.HasAttributes
+            && node.Nodes().All(child => child is XElement
+                || child.GetType() == typeof(XText) && string.IsNullOrWhiteSpace(((XText)child).Value));
+
+    private static bool NativeLifestyleSelectionLeaf4016(XElement parent, XName name, string expected)
+        => parent.Elements().Where(node => node.Name.LocalName == name.LocalName).ToArray() is [var leaf]
+            && leaf.Name == name && !leaf.HasAttributes && leaf.Nodes().ToArray() is [XText text]
+            && text.GetType() == typeof(XText) && text.Value == expected;
+
+    // Called only after the existing complete Rules report checks, canonical
+    // copy comparison and authentication of this invocation's original report.
+    private void CompleteNativeLifestyleAmendment4016(CharacterCreationCompleteAssessment authority,
+        CharacterCreationRuleSourceScopeInvocation invocation, CharacterCreationRuleSourceScopeResult report,
+        IDictionary<string, string> completed)
+    {
+        if (report.Scope != "lifestyles"
+            || !CharacterCreationFinalizationDigest.IsCanonical(report.SourceDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(report.ConsumerDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(invocation.PolicyDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(invocation.CaptureDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(invocation.RequestDigest)
+            || !CharacterCreationFinalizationDigest.IsCanonical(invocation.GraphDigest)
+            || !TryGetNativeLifestyleAmendment4016(out var source, out var settings)
+            || !HasCurrentProfileInvocation3212(invocation, Inputs.EffectivePolicy!.SettingsProfileId,
+                Inputs.EffectivePolicy.ProfileInputsDigest,
+                CharacterCreationFinalizationDigest.Compute(settings!.ToString(SaveOptions.DisableFormatting)),
+                authority.RawCharacterXmlDigest)) return;
+        string id = $"source:{source.Kind}:{source.Order}";
+        if (completed.ContainsKey(id)) return;
+        string? execution = resolution.ExecuteNativeLifestyleAmendment4016(invocation, report, source);
+        if (!CharacterCreationFinalizationDigest.IsCanonical(execution)) return;
+        completed.Add(id, CharacterCreationFinalizationDigest.Compute(new
+        {
+            invocation.PolicyDigest, invocation.CaptureDigest, invocation.RequestDigest, invocation.GraphDigest,
+            Source = source, Report = report, Execution = execution
+        }));
+        executedSourceScopes955.Add(id);
     }
 
     private static bool EmptyGraph(XElement root, string container)

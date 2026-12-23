@@ -213,12 +213,13 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         }
 
         private bool TryExecuteGameplay1209(string label, XElement graph,
-            CharacterCreationRuleSourceScopeInvocation invocation, out IReadOnlyList<GameplayPredicate1209>? result)
+            CharacterCreationRuleSourceScopeInvocation invocation, out object? result)
         {
             result = null;
             if (!TryResolveCreationEffectivePolicy(out var policy) || policy is null) return false;
             if (!TrySelectedIdentities1209(graph, invocation, out var selected)) return false;
             var checks = new List<GameplayPredicate1209>();
+            string? nativeLifestyleMerge = null;
             // Read the complete retained rule-source inventory, including unselected
             // definitions. Exact comparisons evaluate catalogue eligibility too;
             // this is not an empty basket/zero-spend inference.
@@ -237,10 +238,22 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             {
                 string file = source.SourceId + ".xml";
                 if (source.ContentDigest is null || !NoOverlayForSource(file)
-                    || !TryHasSelectedCustomDataInputFor(_customDirectories, file, out bool custom) || custom
+                    || !TryHasSelectedCustomDataInputFor(_customDirectories, file, out bool custom)
                     || !TryComputeEffectiveInputDigest(_catalog, file, out string digest) || digest != source.ContentDigest
                     || !TryLoadEffectiveDocument(_catalog, file, out var document) || document?.Root is not { } root)
                     return false;
+                if (custom)
+                {
+                    if (source.SourceId != "lifestyles" || !invocation.SourceExecution832
+                        || !UsesRetainedNativeLifestyle4018
+                        || !TryExecuteNativeLifestyleMerge4017(invocation, out var amended, out var mergeDigest)
+                        || amended is null || mergeDigest is null
+                        || !CharacterCreationFinalizationDigest.IsCanonical(mergeDigest)) return false;
+                    // Evaluate the authenticated amended catalogue, including its
+                    // supporting qualities, under the same native consumer gate.
+                    root = amended;
+                    nativeLifestyleMerge = mergeDigest;
+                }
                 foreach (var (definition, owner) in GameplayOwners1209(root, source.SourceId))
                 foreach (var restriction in owner.Elements().Where(row => row.Name == "required" || row.Name == "forbidden"))
                 foreach (var condition in restriction.Descendants().Where(row => row.Name.LocalName is "setting" or "gameplayoption"))
@@ -258,7 +271,11 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 }
             }
             if (_sourceInputs.HasSourceDrift) return false;
-            result = checks.AsReadOnly();
+            // Preserve stock evidence exactly. Native evidence binds the merger
+            // even when the amended catalogue contains no gameplay predicates.
+            result = nativeLifestyleMerge is null
+                ? checks.AsReadOnly()
+                : new { Predicates = checks.AsReadOnly(), NativeLifestyleMerge4017 = nativeLifestyleMerge };
             return true;
         }
 

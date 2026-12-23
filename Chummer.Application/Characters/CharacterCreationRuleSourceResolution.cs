@@ -66,6 +66,10 @@ public abstract partial class CharacterCreationRuleSourceResolution
     // retain its original accounting.
     public virtual bool EnableCompleteSkillCapSourceExecution() => false;
 
+    // The skill-cap switch also admits Essence-only requests. Only Complete
+    // may consume a retained native lifestyle amendment during this load.
+    public virtual void EnableNativeLifestyleComplete4018(CharacterCreationCompletionReviewRequest request) { }
+
     // Activate only after the original persisted inputs have been admitted.
     // Book filtering must not rewrite historical catalogue/budget authorities.
     public virtual bool EnableCandidateSourcebookSelection() => false;
@@ -80,6 +84,11 @@ public abstract partial class CharacterCreationRuleSourceResolution
     // Default-deny keeps existing adapters from acquiring new aggregate authority.
     public virtual bool HasExecutedSourceScope955(CharacterCreationRuleSourceScopeInvocation invocation,
         CharacterCreationRuleSourceScopeResult report) => false;
+
+    // The retained engine must independently execute the selected native amendment
+    // against its authenticated lifestyle report and actual merged source content.
+    public virtual string? ExecuteNativeLifestyleAmendment4016(CharacterCreationRuleSourceScopeInvocation invocation,
+        CharacterCreationRuleSourceScopeResult report, CharacterCreationPolicySource source) => null;
 
     // Original private invocation/result only; a partial profile report never
     // proves the whole source. Application still selects its exact typed leaf.
@@ -185,6 +194,10 @@ public sealed partial class CharacterCreationRuleSourceExecutionContext(
             if ((CharacterCreationCompleteRuleSourceExecution.CanAttemptSourceScopes696(request)
                     || request.EssenceResultSchema == CharacterCreationCompletionReviewSchemas.EssenceResultV1)
                 && !resolution.EnableCompleteSkillCapSourceExecution()) return null;
+            if (!prePurchaseInputs
+                && request.PolicyRequirement == CharacterCreationPolicyRequirement.Complete
+                && request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
+                resolution.EnableNativeLifestyleComplete4018(request);
             if (request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV1
                 && original.Document.AuxiliaryState.CharacterCreationPrerequisiteDraft is { } prerequisite
                 && !resolution.BindRetainedPrerequisite(prerequisite)) return null;

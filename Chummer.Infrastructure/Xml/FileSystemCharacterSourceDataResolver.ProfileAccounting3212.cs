@@ -92,6 +92,11 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     Operation = "resolved-global-and-selected-amendment-absence954",
                     Selection = directory.ToString(SaveOptions.DisableFormatting), Result = absence.Execution
                 });
+            else if (directories is [var nativeSelection]
+                && _settingsProfileId == NativeSr5CreationProfiles.Priority
+                && _sourceInputs.Accounting is { } accounting
+                && accounting.ExecuteNativeProfileSelection4011(this, profile, prerequisite, invocation) is { } selectionExecution)
+                ledger.Tree(nativeSelection, D.Compiled, selectionExecution);
 
             // The existing loadout private receipt proves each child and both ware
             // scopes. Mark only the exact parent, preserving original child receipts.
