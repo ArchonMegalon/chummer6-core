@@ -1,5 +1,6 @@
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Contracts.Characters;
 using Chummer.Contracts.Session;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
