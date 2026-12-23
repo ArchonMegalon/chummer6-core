@@ -68,6 +68,10 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.Campaign518.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.Campaign528.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.CampaignDraft550.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.CampaignReview4582.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.CampaignCash4590.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.ReviewedApply4613.cs" />
+    <Compile Include="CharacterCreationEffectivePolicyTests.ReviewedApply4637.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.NativePrecommit564.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.NativeVehicle4039.cs" />

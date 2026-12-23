@@ -10,7 +10,7 @@ using Chummer.Contracts.Workspaces;
 namespace Chummer.Application.Characters;
 
 /// <summary>Exact live admission and historical reconstruction. Storage alone owns the atomic write.</summary>
-public static class CharacterCreationCompletionTransaction
+public static partial class CharacterCreationCompletionTransaction
 {
     private static readonly ActivitySource Activities8568 = new(CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName);
     public static string AuthorityDigest(CharacterCreationCompletionAuthority authority)
@@ -66,7 +66,9 @@ public static class CharacterCreationCompletionTransaction
         out CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
         Action<CharacterCreationRuleSourceExecutionContext>? capturedRuleSources = null,
         ICharacterCreationRuleSourceRecovery? recovery = null,
-        CharacterCreationCampaignExecutionContext? campaign = null)
+        CharacterCreationCampaignExecutionContext? campaign = null,
+        bool calculationOnly = false,
+        Action<CharacterCreationCompletionFinalizationProjector.EvaluatedProjection, string>? capturedCalculation = null)
     {
         using var validation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         authority = null; projection = null; currentReview8568 = null;
@@ -74,6 +76,11 @@ public static class CharacterCreationCompletionTransaction
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
+            // Only the private split Review path supplies a calculation context.
+            // Public admission and Apply still require live authority below.
+            if (calculationOnly && (campaign is null || !campaign.MatchesCalculationOriginal(
+                    owner.Value, workspace, proposal.CampaignAuthority, cancellationToken)))
+            { blockers = [CharacterCreationCampaignExecutionContext.Blocker]; return false; }
             if (!WorkspaceAuxiliaryStateIntegrity.IsValidShape(workspace.Id, workspace.ContentRevision,
                     workspace.Document.AuxiliaryState, recovery)) return false;
             // A new real source observation for every admission, including the one
@@ -98,6 +105,7 @@ public static class CharacterCreationCompletionTransaction
             // that historical admission. No proposed draft is supplied here.
             CharacterCreationCompletionReviewInputs inputs;
             CharacterCreationRuleSourceExecutionContext? ruleSources = null;
+            CharacterCreationRuleSourceCapture? sourceCapture = null;
             if (proposal.EffectivePolicyDigest is not null || proposal.PolicyRequirement != CharacterCreationPolicyRequirement.None)
             {
                 // Reconstruct the same capability-free policy input identity as
@@ -105,7 +113,11 @@ public static class CharacterCreationCompletionTransaction
                 var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(
                     view, live, queries, new(workspace.Id)
                         { IncludeKarmaPurchasePolicy = proposal.Selections.SkillKarmaPurchases is not null },
-                    proposal, cancellationToken, captured: value => ruleSources = new(value, queries, owner.Value, workspace));
+                    proposal, cancellationToken, captured: value =>
+                    {
+                        sourceCapture = value;
+                        ruleSources = new(value, queries, owner.Value, workspace);
+                    });
                 if (loaded.Outcome != CharacterCreationFoundationOutcomes.Success || loaded.Value is null)
                 { blockers = loaded.Blockers; return false; }
                 inputs = loaded.Value;
@@ -137,9 +149,15 @@ public static class CharacterCreationCompletionTransaction
                 }
                 inputs = inputs with { SnapshotDigest = CharacterCreationCompletionReviewRules.ComputeInputsDigest(inputs) };
             }
+            string? privateInputsDigest = calculationOnly ? sourceCapture?.ComputePrivateInputsDigest() : null;
+            if (calculationOnly && (privateInputsDigest is null
+                || sourceCapture!.IntegrityDigest != proposal.RuleSourceCaptureDigest))
+            { blockers = [CharacterCreationCompletionReviewSchemas.SnapshotConflict]; return false; }
             if ((proposal.CampaignAuthority is null) != (campaign is null)
                 || campaign is not null && (campaign.Phase is not (CharacterCreationCampaignPhase.Review or CharacterCreationCampaignPhase.Apply)
-                    || !campaign.AuthorizesOriginal(owner.Value, workspace, proposal.CampaignAuthority, campaign.Phase, cancellationToken)))
+                    || !(calculationOnly
+                        ? campaign.MatchesCalculationOriginal(owner.Value, workspace, proposal.CampaignAuthority, cancellationToken)
+                        : campaign.AuthorizesOriginal(owner.Value, workspace, proposal.CampaignAuthority, campaign.Phase, cancellationToken))))
             { blockers = [CharacterCreationCampaignExecutionContext.Blocker]; return false; }
             var evaluated = CharacterCreationCompletionFinalizationProjector.ReviewProjectAndCapture(workspace, bootstrap, inputs,
                 proposal, sourceId => TryResolveStartingCash(context, sourceId, out var source) ? source : null,
@@ -162,7 +180,7 @@ public static class CharacterCreationCompletionTransaction
             // Keep this after capture, replay and compression, not before them.
             if (!CharacterCreationCompletionBootstrapSnapshot.TryCapture(context, workspace.Document.Content, out var after)
                 || after.SnapshotDigest != bootstrap.SnapshotDigest
-                || inputs.EffectivePolicy is not null
+                || !calculationOnly && inputs.EffectivePolicy is not null
                     && OwnerBoundCharacterCreationCompletionReader.LoadForProposal(
                         new WorkspaceContinuationReadView(workspace), live, queries,
                         new(workspace.Id) { IncludeKarmaPurchasePolicy = proposal.Selections.SkillKarmaPurchases is not null },
@@ -170,18 +188,28 @@ public static class CharacterCreationCompletionTransaction
                 || !TryResolveStartingCash(context, prepared.StartingLifestyleSourceId, out var cashAfter)
                 || !Same(cashSource, cashAfter))
             { blockers = [CharacterCreationCompletionReviewSchemas.SnapshotConflict]; return false; }
+            // Complete will independently observe these inputs again. Here the
+            // captured private bytes bind the actual calculation without repeating
+            // the expensive full input/history reconstruction used by live admission.
+            if (calculationOnly && (CharacterCreationCompletionDraftReviewer.CaptureCurrentSources(
+                    live, workspace.Document.Content, proposal) is not { } currentCapture
+                || currentCapture.IntegrityDigest != proposal.RuleSourceCaptureDigest
+                || currentCapture.ComputePrivateInputsDigest() != privateInputsDigest))
+            { blockers = [CharacterCreationCompletionReviewSchemas.SnapshotConflict]; return false; }
             cancellationToken.ThrowIfCancellationRequested();
             var candidate = new CharacterCreationCompletionAuthority(prepared.Projection.SkillGroupOrderAuthority is null
                 ? CharacterCreationCompletionAuthority.SchemaV3 : CharacterCreationCompletionAuthority.SchemaV4,
                 workspace.Document.Content, null, null, prepared.Proposal, cashSource, startingCash, string.Empty)
                 { SelectedReplay = replay };
-            if (campaign is not null && !campaign.AuthorizesOriginal(owner.Value, workspace,
-                    proposal.CampaignAuthority, campaign.Phase, cancellationToken))
+            if (campaign is not null && !(calculationOnly
+                    ? campaign.MatchesCalculationOriginal(owner.Value, workspace, proposal.CampaignAuthority, cancellationToken)
+                    : campaign.AuthorizesOriginal(owner.Value, workspace, proposal.CampaignAuthority, campaign.Phase, cancellationToken)))
             { blockers = [CharacterCreationCampaignExecutionContext.Blocker]; return false; }
             authority = candidate with { AuthorityDigest = AuthorityDigest(candidate) };
             projection = prepared.Projection;
             currentReview8568 = prepared.CurrentReview8563;
             blockers = [];
+            if (calculationOnly) capturedCalculation?.Invoke(prepared, privateInputsDigest!);
             if (ruleSources is not null) capturedRuleSources?.Invoke(ruleSources);
             return true;
         }
@@ -226,46 +254,27 @@ public static class CharacterCreationCompletionTransaction
         if ((request.Proposal.CampaignAuthority is null) != (campaign is null)
             || campaign is not null && !campaign.AuthorizesOriginal(owner.Value, workspace,
                 request.Proposal.CampaignAuthority, CharacterCreationCampaignPhase.Apply, cancellationToken)
-            || !IsConfirmed(request) || Lookup(workspace, request, recovery, campaign) is not null
-            || !TryAdmitCurrent8568(admittedStore, owner, workspace, resolver, queries, request.Proposal, request.StartingCash,
-                cancellationToken, out var authority, out var projection, out _, out var currentReview8568,
-                value => captured = value, recovery, campaign)
-            || projection!.Binding != request.Binding || projection.ReviewDigest != request.CompletionReviewDigest
-            || projection.ProjectionDigest != request.ProjectionDigest) return false;
-        string key = CharacterCreationFinalizationDigest.ComputeIdempotencyKeyDigest(request.IdempotencyKey);
-        string command = CommandDigest(request);
-        var result = new CharacterCreationFinalizationReceipt(CharacterCreationFinalizationSchemas.ReceiptV1,
-            ReceiptId(workspace.Id, key, command), workspace.Id, key, command,
-            workspace.ContentRevision, workspace.ContentRevision + 1,
-            workspace.SavedRevision, workspace.ContentRevision + 1, projection.Binding.RawCharacterXmlDigest,
-            projection.ExpectedResultRawCharacterXmlDigest, workspace.Document.AuxiliaryStateDigest,
-            projection.Binding.AuthorityDigest, projection.ReviewDigest, projection.ProjectionDigest,
-            projection.Binding.BuildMethod, true, true, CharacterCreationFinalizationDigest.ReceiptLedgerRootDigest,
-            string.Empty)
+            || !IsConfirmed(request) || Lookup(workspace, request, recovery, campaign) is not null) return false;
+
+        CharacterCreationCompletionAuthority? authority;
+        CharacterCreationCompletionFinalizationProjection? projection;
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568;
+        if (campaign?.VerifiedApply is { } continuation)
         {
-            CarryoverPolicy = projection.CarryoverPolicy,
-            StartingCash = request.StartingCash,
-            StartingCashAuthorityDigest = projection.StartingCash.AuthorityDigest,
-            CompletionAuthorityDigest = authority!.AuthorityDigest
-        };
-        result = result with { ReceiptDigest = CharacterCreationFinalizationDigest.ComputeReceiptDigest(result) };
-        var auxiliary = new WorkspaceDocumentAuxiliaryState(
-            CharacterCreationFinalizationReceipts: [new(key, command, result)],
-            CharacterCreationFinalizationArchive: new(workspace.Document.AuxiliaryState)
-            { CompletionAuthority = authority });
-        ICharacterCreationRuleSourceRecovery? admitted = captured is null ? recovery
-            : new AdmittedCharacterCreationRuleSources(request.Proposal.RuleSourceCaptureDigest!, captured, recovery);
-        if (campaign is not null) admitted = new CharacterCreationCampaignRecovery(campaign, admitted);
-        // This private proof comes only from the actual full review above. It may
-        // supply reputation's identical full review during this new archive's
-        // independent selected replay; it never replaces replay or store admission.
-        if (!WorkspaceAuxiliaryStateIntegrity.IsValidShape(workspace.Id, result.ContentRevision, auxiliary,
-                admitted, cancellationToken, currentReview8568)) return false;
-        replacement = workspace.Document with { State = workspace.Document.State with
-            { Payload = projection.CharacterXml, AuxiliaryState = auxiliary } };
-        receipt = result;
-        if (captured is not null) capturedRuleSources?.Invoke(captured);
-        return true;
+            // Both the original admission and the post-flush check run this branch.
+            // A mismatch terminates this operation without falling back to a fresh calculation.
+            if (!continuation.TryReadForApply(admittedStore, owner, workspace, resolver, queries, request, campaign,
+                    cancellationToken, out authority, out projection, out currentReview8568, out captured, recovery))
+                return false;
+        }
+        else if (!TryAdmitCurrent8568(admittedStore, owner, workspace, resolver, queries, request.Proposal, request.StartingCash,
+                     cancellationToken, out authority, out projection, out _, out currentReview8568,
+                     value => captured = value, recovery, campaign)) return false;
+        if (authority is null || projection is null || projection.Binding != request.Binding
+            || projection.ReviewDigest != request.CompletionReviewDigest
+            || projection.ProjectionDigest != request.ProjectionDigest) return false;
+        return TryMaterialize(workspace, request, authority!, projection, currentReview8568, captured,
+            cancellationToken, out replacement, out receipt, capturedRuleSources, recovery, campaign);
     }
 
     /// <summary>Bind history to the stored result at completion and to retained
