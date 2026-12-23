@@ -43,8 +43,12 @@ public sealed class CharacterSr5RangedTableTests
         var swapped = fixture.Read();
         Assert.AreEqual(8, CharacterSr5TableDiceProjection.Project("sr5", swapped, Second, Ordinary).WeaponAttack.DicePool);
         Assert.IsFalse(CharacterSr5TableDiceProjection.Project("sr5", swapped, First, Ordinary).WeaponAttack.CanRoll);
-        fixture.UseCanonicalLoadout();
-        var savedAttack = CharacterSr5TableDiceProjection.Project("sr5", fixture.Read(), First, Ordinary).WeaponAttack;
+        string catalogDigest = fixture.UseCanonicalLoadout();
+        var saved = fixture.Read();
+        Assert.AreEqual(2, saved.RangedWeaponTests!.Count);
+        foreach (var weapon in saved.RangedWeaponTests)
+            Assert.AreEqual(catalogDigest, weapon.LoadoutAuthorityDigest);
+        var savedAttack = CharacterSr5TableDiceProjection.Project("sr5", saved, First, Ordinary).WeaponAttack;
         Assert.AreEqual(8, savedAttack.DicePool, savedAttack.UnavailableReason);
     }
 
@@ -256,7 +260,7 @@ public sealed class CharacterSr5RangedTableTests
                 new XElement("linkedobject", spellId), new XElement("linkedobjecttype", "Spell"), new XElement("force", 2),
                 new XElement("nethits", 1), new XElement("self", true))));
         }
-        internal void UseCanonicalLoadout()
+        internal string UseCanonicalLoadout()
         {
             var context = Resolver.TryCreateContext(Xml)!;
             Assert.IsTrue(context.TryResolveCreationLoadoutAuthority(out var authority));
@@ -268,6 +272,7 @@ public sealed class CharacterSr5RangedTableTests
             weapons[0].SetElementValue("guid", First); weapons[1].SetElementValue("guid", Second);
             weapons[1].SetElementValue("equipped", false);
             Character.Element("weapons")!.ReplaceNodes(weapons);
+            return authority.AuthorityDigest;
         }
         internal void Edit(string file, Action<XDocument> edit)
         {

@@ -149,6 +149,11 @@ internal static class CharacterVehicleWorkshopCatalogProjector
             modifications.Add(ProjectModification(row, identity));
         }
 
+        var factoryGearLookup = new FactorySourceLookup<FactoryGearSourceRow>(
+            factoryGearSources, static source => source.Identity);
+        var factoryModificationLookup = new FactorySourceLookup<FactoryModificationSourceRow>(
+            factoryModificationSources, static source => source.Identity);
+
         foreach (XElement row in vehicleRows.OrderBy(RowIdText, StringComparer.Ordinal))
         {
             if (!TryReadEnabledIdentity(row, isSourceEnabled, out SourceIdentity identity, out bool enabled))
@@ -158,11 +163,11 @@ internal static class CharacterVehicleWorkshopCatalogProjector
             if (!chassisIds.Add(identity.Id))
                 return false;
             CharacterVehicleWorkshopChassisEntry current = ProjectChassis(
-                row, identity, droneMods, factoryGearSources, factoryModificationSources);
+                row, identity, droneMods, factoryGearLookup, factoryModificationLookup);
             CharacterVehicleWorkshopChassisEntry historical = ProjectChassis(
-                row, identity, droneMods, factoryGearSources, factoryModificationSources, legacyVariants: true);
+                row, identity, droneMods, factoryGearLookup, factoryModificationLookup, legacyVariants: true);
             CharacterVehicleWorkshopChassisEntry previous = ProjectChassis(
-                row, identity, droneMods, factoryGearSources, factoryModificationSources, legacyCategories: true);
+                row, identity, droneMods, factoryGearLookup, factoryModificationLookup, legacyCategories: true);
             chassis.Add(current with
             {
                 LegacyVariantProjection = new(historical.ModificationSlots,
@@ -242,8 +247,8 @@ internal static class CharacterVehicleWorkshopCatalogProjector
         XElement row,
         SourceIdentity identity,
         bool droneMods,
-        IReadOnlyList<FactoryGearSourceRow> factoryGearSources,
-        IReadOnlyList<FactoryModificationSourceRow> factoryModificationSources,
+        FactorySourceLookup<FactoryGearSourceRow> factoryGearSources,
+        FactorySourceLookup<FactoryModificationSourceRow> factoryModificationSources,
         bool legacyVariants = false,
         bool legacyCategories = false)
     {
@@ -407,7 +412,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
     private static IReadOnlyList<CharacterVehicleWorkshopFactoryGearEntry> ProjectFactoryGears(
         XElement vehicleRow,
         CharacterVehicleChassisSourceId chassisSourceId,
-        IReadOnlyList<FactoryGearSourceRow> sourceRows,
+        FactorySourceLookup<FactoryGearSourceRow> sourceLookup,
         ICollection<string> chassisIssues)
     {
         XElement[] containers = vehicleRow.Elements("gears").Take(2).ToArray();
@@ -428,7 +433,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
                 instruction,
                 chassisSourceId,
                 ordinal,
-                sourceRows))
+                sourceLookup))
             .ToArray();
         foreach (CharacterVehicleWorkshopFactoryGearEntry item in projected.Where(item =>
                      item.ProjectionStatus == CharacterVehicleWorkshopProjectionStatus.Unsupported))
@@ -442,7 +447,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
         XElement instruction,
         CharacterVehicleChassisSourceId chassisSourceId,
         int ordinal,
-        IReadOnlyList<FactoryGearSourceRow> sourceRows)
+        FactorySourceLookup<FactoryGearSourceRow> sourceLookup)
     {
         var issues = new List<string>();
         string instructionDigest = CharacterVehicleWorkshopRules.ComputeCharacterDigest(
@@ -483,10 +488,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
         }
 
         string reference = ReadFactoryGearReference(instruction, issues);
-        FactoryGearSourceRow[] matches = Guid.TryParse(reference, out Guid requestedId)
-            ? sourceRows.Where(row => row.Identity.Id == requestedId).Take(2).ToArray()
-            : sourceRows.Where(row => string.Equals(row.Identity.Name, reference, StringComparison.Ordinal)).Take(2).ToArray();
-        FactoryGearSourceRow? source = matches.Length == 1 ? matches[0] : null;
+        FactoryGearSourceRow? source = sourceLookup.Resolve(reference);
         if (source is null)
             issues.Add("The factory gear reference does not resolve to one enabled effective gear.xml row.");
 
@@ -779,7 +781,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
     private static IReadOnlyList<CharacterVehicleWorkshopFactoryModificationEntry> ProjectFactoryModifications(
         XElement vehicleRow,
         CharacterVehicleChassisSourceId chassisSourceId,
-        IReadOnlyList<FactoryModificationSourceRow> sourceRows,
+        FactorySourceLookup<FactoryModificationSourceRow> sourceLookup,
         ICollection<string> chassisIssues,
         bool legacyVariants)
     {
@@ -817,7 +819,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
                 instruction,
                 chassisSourceId,
                 ordinal,
-                sourceRows))
+                sourceLookup))
             .ToArray();
         foreach (CharacterVehicleWorkshopFactoryModificationEntry item in projected.Where(item =>
                      item.ProjectionStatus == CharacterVehicleWorkshopProjectionStatus.Unsupported))
@@ -831,16 +833,13 @@ internal static class CharacterVehicleWorkshopCatalogProjector
         XElement instruction,
         CharacterVehicleChassisSourceId chassisSourceId,
         int ordinal,
-        IReadOnlyList<FactoryModificationSourceRow> sourceRows)
+        FactorySourceLookup<FactoryModificationSourceRow> sourceLookup)
     {
         var issues = new List<string>();
         string instructionDigest = CharacterVehicleWorkshopRules.ComputeCharacterDigest(
             instruction.ToString(SaveOptions.DisableFormatting));
         string reference = ReadFactoryModificationReference(instruction, issues);
-        FactoryModificationSourceRow[] matches = Guid.TryParse(reference, out Guid requestedId)
-            ? sourceRows.Where(row => row.Identity.Id == requestedId).Take(2).ToArray()
-            : sourceRows.Where(row => string.Equals(row.Identity.Name, reference, StringComparison.Ordinal)).Take(2).ToArray();
-        FactoryModificationSourceRow? source = matches.Length == 1 ? matches[0] : null;
+        FactoryModificationSourceRow? source = sourceLookup.Resolve(reference);
         if (source is null)
             issues.Add("The factory modification reference does not resolve to one enabled effective vehicles.xml modification row.");
 
@@ -1526,6 +1525,58 @@ internal static class CharacterVehicleWorkshopCatalogProjector
                 string.Empty, string.Empty, string.Empty, string.Empty, string.Empty,
                 string.Empty, string.Empty, string.Empty, false, 0m, false, 0m, false),
             [], [], [], string.Empty);
+
+    private sealed class FactorySourceLookup<TSource>(
+        IReadOnlyList<TSource> rows,
+        Func<TSource, SourceIdentity> readIdentity)
+        where TSource : class
+    {
+        private Dictionary<Guid, TSource?>? _byId;
+        private Dictionary<string, TSource?>? _byName;
+        private bool _resolvedOnce;
+
+        public TSource? Resolve(string reference)
+        {
+            bool byId = Guid.TryParse(reference, out Guid requestedId);
+            // Avoid indexes for tiny catalogs and one-off resolutions. The lists
+            // and captured identities are fixed; the caller-owned XML is not.
+            if (_byId is null && _resolvedOnce && rows.Count > 8)
+            {
+                _byId = new Dictionary<Guid, TSource?>(rows.Count);
+                _byName = new Dictionary<string, TSource?>(rows.Count, StringComparer.Ordinal);
+                foreach (TSource source in rows)
+                {
+                    SourceIdentity identity = readIdentity(source);
+                    if (!_byId.TryAdd(identity.Id, source))
+                        _byId[identity.Id] = null;
+                    if (!_byName.TryAdd(identity.Name, source))
+                        _byName[identity.Name] = null;
+                }
+            }
+            _resolvedOnce = true;
+
+            if (_byId is not null)
+            {
+                return byId
+                    ? _byId.GetValueOrDefault(requestedId)
+                    : _byName!.GetValueOrDefault(reference);
+            }
+
+            TSource? match = null;
+            foreach (TSource source in rows)
+            {
+                SourceIdentity identity = readIdentity(source);
+                if (byId
+                        ? identity.Id != requestedId
+                        : !string.Equals(identity.Name, reference, StringComparison.Ordinal))
+                    continue;
+                if (match is not null)
+                    return null;
+                match = source;
+            }
+            return match;
+        }
+    }
 
     private readonly record struct SourceIdentity(Guid Id, string Name, string SourceBook);
 

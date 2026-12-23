@@ -448,14 +448,79 @@ public static class CharacterCreationQualitiesRules
         CharacterCreationQualitiesInput input, int proposedAttributeKarmaUsed)
     {
         ArgumentNullException.ThrowIfNull(input);
-        var envelope = ValidateEnvelope(input.Binding, input.Authority);
+        return EvaluateCompletionCore(input, proposedAttributeKarmaUsed,
+            ValidateEnvelope(input.Binding, input.Authority), Catalog(input.Authority));
+    }
+
+    /// <summary>
+    /// Admit an empty quality baseline before requesting the proposed Attributes
+    /// cost. Both evaluations use one binding and a privately detached full catalog.
+    /// Null means the baseline or Attributes were refused; no result authorizes a write.
+    /// </summary>
+    public static CharacterCreationQualitiesCompletionEvaluation? EvaluateCompletionFromEmpty(
+        CharacterCreationQualitiesInput proposal,
+        Func<int?> getProposedAttributeKarma,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(proposal);
+        ArgumentNullException.ThrowIfNull(getProposedAttributeKarma);
+        cancellationToken.ThrowIfCancellationRequested();
+        var authority = proposal.Authority;
+        if (authority.Options.Count > 65_536 || authority.GrantedQualities.Count > 65_536)
+            return null;
+        var detached = authority with
+        {
+            Options = Array.AsReadOnly(authority.Options.Select(option =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return option with
+                {
+                    SourceAnchorIds = Array.AsReadOnly(option.SourceAnchorIds.ToArray()),
+                    OwnedPrerequisite = option.OwnedPrerequisite is null ? null : Detach(option.OwnedPrerequisite)
+                };
+            }).ToArray()),
+            GrantedQualities = Array.AsReadOnly(authority.GrantedQualities.Select(grant =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return grant with { SourceAnchorIds = Array.AsReadOnly(grant.SourceAnchorIds.ToArray()) };
+            }).ToArray()),
+            SourceAnchorIds = Array.AsReadOnly(authority.SourceAnchorIds.ToArray()),
+            Blockers = Array.AsReadOnly(authority.Blockers.ToArray()),
+            CostPolicy = authority.CostPolicy is null ? null : Detach(authority.CostPolicy)
+        };
+        // Keep the ordinary evaluator's oversized-selection rejection without
+        // copying an arbitrarily large proposal. No caller-owned list survives admission.
+        proposal = proposal with { Authority = detached,
+            SelectedOptionIds = proposal.SelectedOptionIds?.Take(65_537).ToArray() ?? [] };
+        cancellationToken.ThrowIfCancellationRequested();
+        var envelope = ValidateEnvelope(proposal.Binding, detached);
+        var catalog = Catalog(detached);
+        var baseline = EvaluateCompletionCore(proposal with { SelectedOptionIds = [] },
+            proposal.Binding.CreationKarmaUsedBeforeQualities, new(envelope), catalog);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (baseline.Blockers.Count != 0) return null;
+
+        int? attributeKarma = getProposedAttributeKarma();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (attributeKarma is null) return null;
+        var result = EvaluateCompletionCore(proposal, attributeKarma.Value, new(envelope), catalog);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+
+        static T Detach<T>(T value) => JsonSerializer.Deserialize<T>(JsonSerializer.SerializeToUtf8Bytes(value))!;
+    }
+
+    private static CharacterCreationQualitiesCompletionEvaluation EvaluateCompletionCore(
+        CharacterCreationQualitiesInput input, int proposedAttributeKarmaUsed,
+        List<string> envelope, Dictionary<string, CharacterCreationQualityCatalogOption> catalog)
+    {
         // Only this distinct, non-confirmable path accepts the exact absence of
         // saved Attributes. Ordinary ValidateEnvelope and Evaluate are unchanged.
         if (input.Binding.AttributesDraftRevision == 0 && input.Binding.AttributesDraftDigest == string.Empty)
             envelope.Remove(CharacterCreationQualitiesBlockers.AttributesDraftRequired);
         if (proposedAttributeKarmaUsed < 0 || proposedAttributeKarmaUsed > input.Binding.CreationKarmaTotal)
             envelope.Add(CharacterCreationQualitiesBlockers.KarmaExceeded);
-        return EvaluateSelectionCore(input, envelope, Catalog(input.Authority), proposedAttributeKarmaUsed);
+        return EvaluateSelectionCore(input, envelope, catalog, proposedAttributeKarmaUsed);
     }
 
     public static string ComputeCompletionInputsDigest(CharacterCreationQualitiesCompletionInputs inputs)

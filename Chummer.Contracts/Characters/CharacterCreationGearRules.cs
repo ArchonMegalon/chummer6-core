@@ -154,7 +154,7 @@ public static class CharacterCreationGearRules
         {
             writer.WriteStartObject();
             writer.WriteString("AuthorityDigest", string.Empty);
-            WriteStrings(writer, "Blockers", value.Blockers);
+            WriteStrings(writer, CanonicalNames.Blockers, value.Blockers);
             writer.WriteBoolean("IsAuthoritative", value.IsAuthoritative);
             writer.WriteNumber("MaximumAvailability", value.MaximumAvailability);
             writer.WriteNumber("MaximumBasketLines", value.MaximumBasketLines);
@@ -177,7 +177,7 @@ public static class CharacterCreationGearRules
             writer.WriteString("RuntimeDigest", value.RuntimeDigest);
             writer.WriteString("Schema", value.Schema);
             writer.WriteString("SettingsProfileId", value.SettingsProfileId);
-            WriteStrings(writer, "SourceAnchorIds", value.SourceAnchorIds);
+            WriteStrings(writer, CanonicalNames.SourceAnchorIds, value.SourceAnchorIds);
             writer.WriteString("SourceDigest", value.SourceDigest);
             writer.WriteEndObject();
         });
@@ -570,41 +570,112 @@ public static class CharacterCreationGearRules
         }
     }
 
+    // Only fixed property names are retained; all domain values are read on every call.
+    private static class CanonicalNames
+    {
+        public static readonly JsonEncodedText Availability = JsonEncodedText.Encode("Availability");
+        public static readonly JsonEncodedText AvailabilityExpression = JsonEncodedText.Encode("AvailabilityExpression");
+        public static readonly JsonEncodedText AvailabilityIsExact = JsonEncodedText.Encode("AvailabilityIsExact");
+        public static readonly JsonEncodedText Blockers = JsonEncodedText.Encode("Blockers");
+        public static readonly JsonEncodedText Category = JsonEncodedText.Encode("Category");
+        public static readonly JsonEncodedText CostExpression = JsonEncodedText.Encode("CostExpression");
+        public static readonly JsonEncodedText FocusSource = JsonEncodedText.Encode("FocusSource");
+        public static readonly JsonEncodedText IncludedSources = JsonEncodedText.Encode("IncludedSources");
+        public static readonly JsonEncodedText IsSelectable = JsonEncodedText.Encode("IsSelectable");
+        public static readonly JsonEncodedText Legality = JsonEncodedText.Encode("Legality");
+        public static readonly JsonEncodedText MaximumRating = JsonEncodedText.Encode("MaximumRating");
+        public static readonly JsonEncodedText MinimumRating = JsonEncodedText.Encode("MinimumRating");
+        public static readonly JsonEncodedText Name = JsonEncodedText.Encode("Name");
+        public static readonly JsonEncodedText OptionDigest = JsonEncodedText.Encode("OptionDigest");
+        public static readonly JsonEncodedText OptionId = JsonEncodedText.Encode("OptionId");
+        public static readonly JsonEncodedText PackageCost = JsonEncodedText.Encode("PackageCost");
+        public static readonly JsonEncodedText PackageQuantity = JsonEncodedText.Encode("PackageQuantity");
+        public static readonly JsonEncodedText Page = JsonEncodedText.Encode("Page");
+        public static readonly JsonEncodedText PricingIsExact = JsonEncodedText.Encode("PricingIsExact");
+        public static readonly JsonEncodedText RequiredQuality1253 = JsonEncodedText.Encode("RequiredQuality1253");
+        public static readonly JsonEncodedText SelectTradition = JsonEncodedText.Encode("SelectTradition");
+        public static readonly JsonEncodedText SourceAnchorIds = JsonEncodedText.Encode("SourceAnchorIds");
+        public static readonly JsonEncodedText SourceBook = JsonEncodedText.Encode("SourceBook");
+        public static readonly JsonEncodedText SourceId = JsonEncodedText.Encode("SourceId");
+        public static readonly JsonEncodedText SourceNodeDigest = JsonEncodedText.Encode("SourceNodeDigest");
+        public static readonly JsonEncodedText SourceNodeXml = JsonEncodedText.Encode("SourceNodeXml");
+    }
+
     private static void WriteOption(CharacterCreationGearCatalogOption value, Utf8JsonWriter writer, string? digest)
     {
         writer.WriteStartObject();
-        writer.WriteNumber("Availability", value.Availability);
-        writer.WriteBoolean("AvailabilityIsExact", value.AvailabilityIsExact);
-        WriteStrings(writer, "Blockers", value.Blockers);
-        writer.WriteString("Category", value.Category);
+        writer.WriteNumber(CanonicalNames.Availability, value.Availability);
+        writer.WriteBoolean(CanonicalNames.AvailabilityIsExact, value.AvailabilityIsExact);
+        WriteStrings(writer, CanonicalNames.Blockers, value.Blockers);
+        writer.WriteString(CanonicalNames.Category, value.Category);
         if (value.FocusSource is not null)
         {
-            writer.WritePropertyName("FocusSource");
-            WriteCanonical(JsonSerializer.SerializeToElement(value.FocusSource), writer);
+            writer.WritePropertyName(CanonicalNames.FocusSource);
+            WriteFocusSource(value.FocusSource, writer);
         }
         if (value.IncludedSources is not null)
         {
-            writer.WritePropertyName("IncludedSources");
-            WriteCanonical(JsonSerializer.SerializeToElement(value.IncludedSources), writer);
+            writer.WritePropertyName(CanonicalNames.IncludedSources);
+            WriteIncludedSources(value.IncludedSources, writer);
         }
-        writer.WriteBoolean("IsSelectable", value.IsSelectable);
-        writer.WriteString("Legality", value.Legality);
-        writer.WriteString("Name", value.Name);
-        writer.WriteString("OptionDigest", digest);
-        writer.WriteString("OptionId", value.OptionId);
-        writer.WriteNumber("PackageCost", value.PackageCost);
-        writer.WriteNumber("PackageQuantity", value.PackageQuantity);
-        writer.WriteString("Page", value.Page);
-        writer.WriteBoolean("PricingIsExact", value.PricingIsExact);
-        WriteStrings(writer, "SourceAnchorIds", value.SourceAnchorIds);
-        writer.WriteString("SourceBook", value.SourceBook);
-        writer.WriteString("SourceId", value.SourceId);
-        writer.WriteString("SourceNodeDigest", value.SourceNodeDigest);
-        writer.WriteString("SourceNodeXml", value.SourceNodeXml);
+        writer.WriteBoolean(CanonicalNames.IsSelectable, value.IsSelectable);
+        writer.WriteString(CanonicalNames.Legality, value.Legality);
+        writer.WriteString(CanonicalNames.Name, value.Name);
+        writer.WriteString(CanonicalNames.OptionDigest, digest);
+        writer.WriteString(CanonicalNames.OptionId, value.OptionId);
+        writer.WriteNumber(CanonicalNames.PackageCost, value.PackageCost);
+        writer.WriteNumber(CanonicalNames.PackageQuantity, value.PackageQuantity);
+        writer.WriteString(CanonicalNames.Page, value.Page);
+        writer.WriteBoolean(CanonicalNames.PricingIsExact, value.PricingIsExact);
+        WriteStrings(writer, CanonicalNames.SourceAnchorIds, value.SourceAnchorIds);
+        writer.WriteString(CanonicalNames.SourceBook, value.SourceBook);
+        writer.WriteString(CanonicalNames.SourceId, value.SourceId);
+        writer.WriteString(CanonicalNames.SourceNodeDigest, value.SourceNodeDigest);
+        writer.WriteString(CanonicalNames.SourceNodeXml, value.SourceNodeXml);
         writer.WriteEndObject();
     }
 
-    private static void WriteStrings(Utf8JsonWriter writer, string name, IReadOnlyList<string>? values)
+    // These sealed source records have fixed scalar shapes. Keep ordinal property
+    // order and the model's WhenWritingNull omission without a temporary JSON DOM.
+    private static void WriteFocusSource(CharacterCreationFocusSource value, Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString(CanonicalNames.AvailabilityExpression, value.AvailabilityExpression);
+        writer.WriteString(CanonicalNames.Category, value.Category);
+        writer.WriteString(CanonicalNames.CostExpression, value.CostExpression);
+        writer.WriteNumber(CanonicalNames.MaximumRating, value.MaximumRating);
+        writer.WriteNumber(CanonicalNames.MinimumRating, value.MinimumRating);
+        writer.WriteString(CanonicalNames.Name, value.Name);
+        writer.WriteString(CanonicalNames.Page, value.Page);
+        if (value.RequiredQuality1253 is not null)
+            writer.WriteString(CanonicalNames.RequiredQuality1253, value.RequiredQuality1253);
+        writer.WriteBoolean(CanonicalNames.SelectTradition, value.SelectTradition);
+        writer.WriteString(CanonicalNames.SourceBook, value.SourceBook);
+        writer.WriteString(CanonicalNames.SourceId, value.SourceId);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteIncludedSources(IReadOnlyList<CharacterCreationGearIncludedSource> values,
+        Utf8JsonWriter writer)
+    {
+        writer.WriteStartArray();
+        foreach (var value in values)
+        {
+            if (value is null)
+            {
+                writer.WriteNullValue();
+                continue;
+            }
+            writer.WriteStartObject();
+            writer.WriteString(CanonicalNames.SourceId, value.SourceId);
+            writer.WriteString(CanonicalNames.SourceNodeDigest, value.SourceNodeDigest);
+            writer.WriteString(CanonicalNames.SourceNodeXml, value.SourceNodeXml);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
+    private static void WriteStrings(Utf8JsonWriter writer, JsonEncodedText name, IReadOnlyList<string>? values)
     {
         writer.WritePropertyName(name);
         if (values is null) writer.WriteNullValue();

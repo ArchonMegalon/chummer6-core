@@ -13,6 +13,166 @@ public sealed class CharacterCreationQualitiesRulesTests
     [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority)]
     [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Completion_from_empty_preserves_proposal_bytes_and_admits_the_single_binding(string method)
+    {
+        var disabled = Option("disabled", CharacterCreationQualityType.Positive, 3) with
+        { IsSelectable = false, DisableReasonKey = "requires-choice" };
+        disabled = disabled with { OptionDigest = CharacterCreationQualitiesRules.ComputeOptionDigest(disabled) };
+        var authority = Authority(Option("chosen", CharacterCreationQualityType.Positive, 5),
+            Option("expensive", CharacterCreationQualityType.Positive, 30),
+            Option("negative", CharacterCreationQualityType.Negative, -10), disabled);
+        foreach (var policy in new CharacterCreationQualityCostPolicy?[] { null, new(2, true, true) })
+        foreach (bool savedAttributes in new[] { false, true })
+        {
+            var current = authority with { CostPolicy = policy };
+            current = current with { AuthorityDigest = CharacterCreationQualitiesRules.ComputeAuthorityDigest(current) };
+            var baseline = Binding(current) with { BuildMethod = method };
+            if (!savedAttributes) baseline = baseline with { AttributesDraftRevision = 0, AttributesDraftDigest = "" };
+            foreach (var binding in new[] { baseline,
+                baseline with { CreationKarmaUsedBeforeQualities = 20 },
+                baseline with { CreationKarmaUsedBeforeQualities = 26 },
+                baseline with { SavedRevision = baseline.SavedRevision - 1 },
+                baseline with { AuthorityDigest = Digest('f') },
+                baseline with { RuntimeDigest = Digest('f') },
+                baseline with { AttributesDraftRevision = 0, AttributesDraftDigest = Digest('8') },
+                baseline with { CharacterCreated = true } })
+            foreach (int karma in new[] { -1, 0, 20, 26 })
+            foreach (string[] selected in new string[][]
+                { [], ["chosen"], ["chosen", "negative"], ["chosen", "chosen"], ["expensive"], ["disabled"], ["missing"] })
+            {
+                var expectedBaseline = CharacterCreationQualitiesRules.EvaluateCompletion(
+                    new(binding, current, []), binding.CreationKarmaUsedBeforeQualities);
+                int attributeCalls = 0;
+                var actual = CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(new(binding, current, selected),
+                    () => { attributeCalls++; return karma; });
+                bool admitted = expectedBaseline.Blockers.Count == 0;
+                Assert.AreEqual(admitted ? 1 : 0, attributeCalls);
+                if (!admitted)
+                    Assert.IsNull(actual);
+                else
+                    Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationQualitiesRules.EvaluateCompletion(
+                        new(binding, current, selected), karma)), JsonSerializer.Serialize(actual));
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Completion_from_empty_detaches_nested_data_and_revalidates_unused_rows_on_next_call()
+    {
+        string[] optionAnchors = ["qualities.xml#chosen"];
+        string[] grantAnchors = ["metatypes.xml#heritage"];
+        string[] authorityAnchors = ["settings.xml#test"];
+        var chosen = Option("chosen", CharacterCreationQualityType.Positive, 5) with { SourceAnchorIds = optionAnchors };
+        chosen = chosen with { OptionDigest = CharacterCreationQualitiesRules.ComputeOptionDigest(chosen) };
+        var other = Option("unused", CharacterCreationQualityType.Positive, 3);
+        CharacterCreationQualityCatalogOption[] options = [chosen, other];
+        var grant = new CharacterCreationGrantedQuality("heritage", Guid.NewGuid(), "heritage", "Heritage",
+            CharacterCreationQualityType.Negative, 1, -3, false, true, true, "Heritage", grantAnchors, "");
+        grant = grant with { GrantDigest = CharacterCreationQualitiesRules.ComputeGrantDigest(grant) };
+        var authority = Authority(options) with
+        { GrantedQualities = [grant], SourceAnchorIds = authorityAnchors, CostPolicy = new(2, true, true) };
+        authority = authority with { AuthorityDigest = CharacterCreationQualitiesRules.ComputeAuthorityDigest(authority) };
+        var binding = Binding(authority);
+        string expected = JsonSerializer.Serialize(CharacterCreationQualitiesRules.EvaluateCompletion(
+            new(binding, authority, ["chosen"]), 1));
+        string[] selections = ["chosen"];
+        var result = CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(new(binding, authority, selections), () =>
+        {
+            optionAnchors[0] = "changed-option";
+            grantAnchors[0] = "changed-grant";
+            authorityAnchors[0] = "changed-authority";
+            options[1] = other with { KarmaCost = 999 };
+            selections[0] = "missing";
+            return 1;
+        });
+        Assert.IsNotNull(result);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(result));
+        int attributeCalls = 0;
+        Assert.IsNull(CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(new(binding, authority, ["chosen"]),
+            () => { attributeCalls++; return 0; }));
+        Assert.AreEqual(0, attributeCalls);
+
+        // A valid changed unused row still requires a fresh full-authority digest.
+        optionAnchors[0] = "qualities.xml#chosen";
+        grantAnchors[0] = "metatypes.xml#heritage";
+        authorityAnchors[0] = "settings.xml#test";
+        var unusedChanged = other with { SourceAnchorIds = ["changed-unused-source"] };
+        options[1] = unusedChanged with { OptionDigest = CharacterCreationQualitiesRules.ComputeOptionDigest(unusedChanged) };
+        Assert.IsNull(CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(new(binding, authority, ["chosen"]),
+            () => { attributeCalls++; return 0; }));
+        Assert.AreEqual(0, attributeCalls);
+        var refreshed = authority with { AuthorityDigest = CharacterCreationQualitiesRules.ComputeAuthorityDigest(authority) };
+        var next = CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(new(Binding(refreshed), refreshed, ["chosen"]), () => 1);
+        Assert.IsNotNull(next);
+        Assert.AreEqual(0, next.Blockers.Count);
+        Assert.AreEqual(refreshed.AuthorityDigest, next.AuthorityDigest);
+        Assert.AreNotEqual(result.AuthorityDigest, next.AuthorityDigest);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(result));
+        string nextJson = JsonSerializer.Serialize(next);
+        Assert.ThrowsExactly<NotSupportedException>(() => ((IList<string>)next.Selections[0].SourceAnchorIds)[0] = "changed-output");
+        Assert.ThrowsExactly<NotSupportedException>(() => ((IList<string>)next.GrantedQualities[0].SourceAnchorIds)[0] = "changed-output");
+        ((IList<CharacterCreationQualitySelection>)next.Selections)[0] = next.Selections[0] with { KarmaCost = 999 };
+        ((IList<CharacterCreationGrantedQuality>)next.GrantedQualities)[0] = next.GrantedQualities[0] with { KarmaCost = -999 };
+        Assert.AreEqual(nextJson, JsonSerializer.Serialize(CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(
+            new(Binding(refreshed), refreshed, ["chosen"]), () => 1)));
+    }
+
+    [TestMethod]
+    public void Completion_from_empty_requires_the_empty_baseline_before_attributes_and_proposed_selections()
+    {
+        var authority = Authority(Option("negative", CharacterCreationQualityType.Negative, -10));
+        var grant = new CharacterCreationGrantedQuality("heritage", Guid.NewGuid(), "heritage", "Heritage",
+            CharacterCreationQualityType.Positive, 1, 30, false, false, true, "Heritage", ["metatypes.xml#heritage"], "");
+        grant = grant with { GrantDigest = CharacterCreationQualitiesRules.ComputeGrantDigest(grant) };
+        authority = authority with { GrantedQualities = [grant] };
+        authority = authority with { AuthorityDigest = CharacterCreationQualitiesRules.ComputeAuthorityDigest(authority) };
+        var proposal = new CharacterCreationQualitiesInput(Binding(authority), authority, ["negative"]);
+        Assert.AreEqual(0, CharacterCreationQualitiesRules.EvaluateCompletion(proposal, 0).Blockers.Count);
+        int attributeCalls = 0;
+        Assert.IsNull(CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(proposal,
+            () => { attributeCalls++; return 0; }));
+        Assert.AreEqual(0, attributeCalls, "A proposal cannot repair the baseline to admit Attributes.");
+    }
+
+    [TestMethod]
+    public void Completion_from_empty_reads_catalog_once_and_stops_on_attribute_refusal_or_cancellation()
+    {
+        var authority = Authority(Option("chosen", CharacterCreationQualityType.Positive, 5),
+            Option("unused", CharacterCreationQualityType.Positive, 3));
+        var options = new ObservedList<CharacterCreationQualityCatalogOption>(authority.Options, () => { });
+        authority = authority with { Options = options };
+        var proposal = new CharacterCreationQualitiesInput(Binding(authority), authority, ["chosen"]);
+        int attributeCalls = 0;
+        var result = CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(proposal,
+            () => { attributeCalls++; return 7; });
+        Assert.AreEqual(1, options.Enumerations);
+        Assert.AreEqual(1, attributeCalls);
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationQualitiesRules.EvaluateCompletion(proposal, 7)),
+            JsonSerializer.Serialize(result));
+        Assert.IsNull(CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(proposal with { SelectedOptionIds = ["missing"] },
+            () => { attributeCalls++; return null; }));
+        Assert.AreEqual(2, attributeCalls);
+        Assert.ThrowsExactly<OperationCanceledException>(() => CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(
+            proposal, () => { attributeCalls++; return 0; }, new CancellationToken(true)));
+        using var duringCopy = new CancellationTokenSource();
+        var canceled = authority with
+        { Options = new ObservedList<CharacterCreationQualityCatalogOption>(authority.Options, duringCopy.Cancel) };
+        Assert.ThrowsExactly<OperationCanceledException>(() => CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(
+            proposal with { Authority = canceled }, () => { attributeCalls++; return 0; }, duringCopy.Token));
+        Assert.AreEqual(2, attributeCalls);
+        foreach (int? cost in new int?[] { 0, null })
+        {
+            using var duringAttributes = new CancellationTokenSource();
+            Assert.ThrowsExactly<OperationCanceledException>(() => CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(
+                proposal, () => { duringAttributes.Cancel(); return cost; }, duringAttributes.Token));
+        }
+        Assert.ThrowsExactly<InvalidOperationException>(() => CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(
+            proposal, () => throw new InvalidOperationException("attribute preview failed")));
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
     public void Addition_batch_preserves_individual_quotes_budgets_blockers_and_digests(string method)
     {
         var disabled = Option("disabled", CharacterCreationQualityType.Positive, 3) with

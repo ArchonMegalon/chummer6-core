@@ -48,9 +48,15 @@ internal sealed partial class CharacterSheetOwnerGraph
                 }
                 Require(range is not null, "The current effective firearm range table or modifiers are unavailable.");
                 if (range is null) throw new InvalidDataException();
-                Require(context.TryResolveCreationLoadoutAuthority(out var loadout)
-                    && CharacterCreationLoadoutRules.IsValidAuthority(loadout), "Current firearm category/loadout source evidence is unavailable.");
-                var options = loadout?.Options.Where(o => o.Kind == "weapon" && o.SourceId == weapon.SourceId).ToArray() ?? [];
+                // Resolve each weapon afresh. Use the same validated, detached catalog
+                // for both the source match and the one-item basket.
+                if (!context.TryResolveCreationLoadoutAuthority(out var loadout)
+                    || CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218.Create(loadout) is not { } catalog)
+                {
+                    Require(false, "Current firearm category/loadout source evidence is unavailable.");
+                    throw new InvalidDataException();
+                }
+                var options = catalog.Authority.Options.Where(o => o.Kind == "weapon" && o.SourceId == weapon.SourceId).ToArray();
                 var option = options.Length == 1 ? options[0] : null;
                 XElement? canonical = null;
                 if (option is not null)
@@ -61,14 +67,15 @@ internal sealed partial class CharacterSheetOwnerGraph
                         && sourceCategory.Name == "category" && !sourceCategory.HasElements
                         && sourceCategory.Value == category && (string?)sourceCategory.Attribute("type") == "gun",
                         "The selected firearm and its category no longer agree with current loadout sources.");
-                    if (CharacterCreationLoadoutRules.TryProjectBasket(new([new(option.OptionId)], []), loadout!, out var lines, out _, out _)
+                    if (catalog.TryProjectBasket(new([new(option.OptionId)], []), out var lines, out _, out _)
                         && CharacterCreationLoadoutSourceProjector.TryBuildGraph(lines,
                             CharacterCreationFinalizationDigest.ComputeUtf8("ordinary-ranged-read"), out var saved, out _))
                         canonical = saved.Single();
-                    var captured = loadout!;
-                    loadoutDigest = captured.AuthorityDigest;
+                    string capturedDigest = catalog.Authority.AuthorityDigest;
+                    loadoutDigest = capturedDigest;
                     checks.Add(() => context.TryResolveCreationLoadoutAuthority(out var current)
-                        && current.AuthorityDigest == captured.AuthorityDigest);
+                        && current.AuthorityDigest == capturedDigest
+                        && CharacterCreationLoadoutRules.ComputeAuthorityDigest(current) == capturedDigest);
                 }
                 else Require(false, "The selected weapon lacks a unique current loadout source.");
 

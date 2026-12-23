@@ -29,13 +29,19 @@ public static partial class CharacterCreationCompletionReviewService
         WorkspaceStoredDocument original,
         CharacterCreationRuleSourceExecutionContext ruleSources, CharacterCreationCampaignExecutionContext campaign,
         CancellationToken cancellationToken)
-        => campaign is { IsCommittedReplay: true, Phase: CharacterCreationCampaignPhase.Replay,
+    {
+        if (campaign is not { IsCommittedReplay: true, Phase: CharacterCreationCampaignPhase.Replay,
                 Binding.RetainedIdentity: { } identity }
-            && campaign.AuthorizesOriginal(identity.OwnerId, original, request.CampaignAuthority,
-                CharacterCreationCampaignPhase.Replay, cancellationToken)
-            ? ReviewCore(inputs, request, cancellationToken, CharacterCreationCompositeEditStage.None,
-                ruleSources, campaign, committedReplay: true)
-            : Refused(CharacterCreationFoundationOutcomes.Blocked, CharacterCreationCampaignExecutionContext.Blocker);
+            || !campaign.AuthorizesOriginal(identity.OwnerId, original, request.CampaignAuthority,
+                CharacterCreationCampaignPhase.Replay, cancellationToken))
+            return Refused(CharacterCreationFoundationOutcomes.Blocked, CharacterCreationCampaignExecutionContext.Blocker);
+
+        // Reputation rebuilds the full review after the selected replay scope ends.
+        // Reuse canonical results only for identical, freshly captured inputs in this call.
+        using var canonicalReuse = CharacterCreationFinalizationDigest.BeginReplayCanonicalReuse();
+        return ReviewCore(inputs, request, cancellationToken, CharacterCreationCompositeEditStage.None,
+            ruleSources, campaign, committedReplay: true);
+    }
 
     // Read-only observation of exactly the admitted composite choices. Reuse
     // the complete canonical projection (including versioned source consumers),
