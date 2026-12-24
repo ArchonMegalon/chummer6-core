@@ -1122,6 +1122,266 @@ public sealed class CharacterCreationCompletionLoadoutReplayTests
         Assert.AreEqual(before, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value));
     }
 
+    [TestMethod]
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(false, true, false)]
+    [DataRow(true, true, false)]
+    [DataRow(true, false, true)]
+    [DataRow(false, true, true)]
+    [DataRow(true, true, true)]
+    public void Former_blades_catalog_preserves_selectable_draft_and_cold_selected_replay(
+        bool multiplyRestricted, bool multiplyForbidden, bool formerLegalityExclusion)
+    {
+        using var context = CreateFormerBladesContext(multiplyRestricted, multiplyForbidden);
+        var loadout = SaveFormerBladesHistory(context, multiplyRestricted, multiplyForbidden, formerLegalityExclusion);
+        var original = context.Store.Get(context.WorkspaceId).Value!;
+        string before = JsonSerializer.Serialize(original);
+        var draft = loadout.PendingDraft!;
+        Assert.AreNotEqual(draft.Authority.AuthorityDigest, loadout.Authority.AuthorityDigest);
+        Assert.IsTrue(CharacterCreationLoadoutReceiptLedgerIntegrity.MatchesLive(draft,
+            loadout.Authority, loadout.Binding.RawCharacterXmlDigest));
+        var preview = CharacterCreationLoadoutCompletionService.Preview(loadout, draft.Selections);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, preview.Outcome, string.Join(",", preview.Blockers));
+        Assert.AreEqual(draft.PurchaseCost, preview.Value!.PurchaseCost);
+        Assert.AreEqual(JsonSerializer.Serialize(draft.Lines), JsonSerializer.Serialize(preview.Value.Lines));
+        Assert.AreEqual(JsonSerializer.Serialize(draft.Instances), JsonSerializer.Serialize(preview.Value.RetainedInstances));
+
+        var inputs = CharacterCreationCompletionReviewServiceTests.LoadInputs(context) with
+            { Schema = CharacterCreationCompletionReviewSchemas.InputsV2, Loadout = loadout };
+        inputs = inputs with { SnapshotDigest = CharacterCreationCompletionReviewRules.ComputeInputsDigest(inputs) };
+        var selections = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs) with { Loadout = draft.Selections };
+        var request = new CharacterCreationCompletionReviewRequest(inputs.SnapshotDigest, selections);
+        var source = context.Resolver.TryCreateContext(original.Document.Content)!;
+        Assert.IsTrue(CharacterCreationCompletionBootstrapSnapshot.TryCapture(source, original.Document.Content, out var bootstrap));
+        var captured = CharacterCreationSelectedCompletionEvaluator.Capture(original, bootstrap, inputs, request);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, captured.Outcome, string.Join(",", captured.Blockers));
+        Assert.IsNotNull(captured.Value!.Loadout);
+        Assert.AreEqual(formerLegalityExclusion && multiplyRestricted ? 1 : 2, captured.Value.Loadout.Options.Count);
+        Assert.IsFalse(captured.Value.Loadout.Options.Any(option => option.Category == "Blades"));
+        Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryEncode(bootstrap, captured.Value, out var archive));
+        Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryDecode(archive, out var coldBootstrap, out var coldWitness));
+        var replay = CharacterCreationSelectedCompletionEvaluator.Replay(original, coldBootstrap!, coldWitness!, request);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, replay.Outcome, string.Join(",", replay.Blockers));
+        Assert.AreEqual(draft.PurchaseCost, replay.Value!.Loadout!.PurchaseCost);
+        Assert.AreEqual(JsonSerializer.Serialize(draft.Lines), JsonSerializer.Serialize(replay.Value.Loadout.Lines));
+        Assert.AreEqual(JsonSerializer.Serialize(draft.Instances), JsonSerializer.Serialize(replay.Value.Loadout.RetainedInstances));
+        Assert.AreEqual(before, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value),
+            "Catalog admission and cold replay must not rewrite the historical draft, receipts or instance IDs.");
+    }
+
+    [TestMethod]
+    [DataRow(false, false, false)]
+    [DataRow(true, false, false)]
+    [DataRow(false, true, false)]
+    [DataRow(true, true, false)]
+    [DataRow(true, false, true)]
+    [DataRow(false, true, true)]
+    [DataRow(true, true, true)]
+    public void Former_blades_catalog_rejects_resealed_blade_selection_in_historical_draft(
+        bool multiplyRestricted, bool multiplyForbidden, bool formerLegalityExclusion)
+    {
+        using var context = CreateFormerBladesContext(multiplyRestricted, multiplyForbidden);
+        var loadout = SaveFormerBladesHistory(context, multiplyRestricted, multiplyForbidden, formerLegalityExclusion);
+        string before = JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value);
+        var draft = loadout.PendingDraft!;
+        var knife = loadout.Authority.Options.Single(option => option.OptionId == "weapon:eb16de72-e646-4880-aa5b-21a5a0a2b342");
+        Assert.IsTrue(knife.IsSelectable);
+        var selections = draft.Selections with { Weapons = [.. draft.Selections.Weapons, new(knife.OptionId)] };
+        var former = FormerBladesCatalog(loadout.Authority, multiplyRestricted, multiplyForbidden, formerLegalityExclusion);
+        Assert.IsFalse(CharacterCreationLoadoutRules.TryProjectBasket(selections, former, out _, out _, out _));
+        Assert.IsFalse(CharacterCreationLoadoutRules.TryCaptureSelectedAuthority(former,
+            CharacterCreationLoadoutSelections.Empty, selections, out _));
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryCaptureSelectedAuthority(loadout.Authority,
+            CharacterCreationLoadoutSelections.Empty, selections, out var selected));
+        selected = selected! with { AuthorityDigest = draft.Authority.AuthorityDigest };
+        selected = selected with { WitnessDigest = CharacterCreationLoadoutRules.ComputeSelectedAuthorityDigest(selected) };
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsValidSelectedAuthority(selected));
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectBasket(selections, loadout.Authority,
+            out var lines, out decimal cost, out _));
+        var forged = ResealFormerBladesDraft(loadout, draft with
+        {
+            Authority = selected, Selections = selections, Lines = lines, PurchaseCost = cost,
+            Instances = CharacterCreationLoadoutReceiptLedgerIntegrity.CreateInstances(draft.WorkspaceId,
+                draft.BaseContentRevision, lines, null)
+        });
+        Assert.IsTrue(CharacterCreationLoadoutReceiptLedgerIntegrity.IsValidLedger(forged.Binding.WorkspaceId,
+            forged.Binding.ContentRevision, forged.PendingDraft, forged.Receipts),
+            "Exercise historical catalog admission after every structural digest and instance check passes.");
+        Assert.IsFalse(CharacterCreationLoadoutReceiptLedgerIntegrity.MatchesLive(forged.PendingDraft,
+            forged.Authority, forged.Binding.RawCharacterXmlDigest),
+            "A former catalog digest cannot authorize a Blade that was excluded from that catalog.");
+        var rejected = CharacterCreationLoadoutCompletionService.Preview(forged, selections);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, rejected.Outcome);
+        Assert.IsNull(rejected.Value);
+        Assert.AreEqual(before, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value));
+    }
+
+    [TestMethod]
+    [DataRow("price", false)]
+    [DataRow("source", false)]
+    [DataRow("digest", false)]
+    [DataRow("price", true)]
+    [DataRow("source", true)]
+    [DataRow("digest", true)]
+    public void Former_blades_catalog_refuses_price_source_and_arbitrary_digest_drift(string drift, bool formerLegalityExclusion)
+    {
+        using var context = CreateFormerBladesContext(formerLegalityExclusion, formerLegalityExclusion);
+        var loadout = SaveFormerBladesHistory(context, formerLegalityExclusion, formerLegalityExclusion, formerLegalityExclusion);
+        string before = JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value);
+        var draft = loadout.PendingDraft!;
+        if (drift == "digest")
+        {
+            var selected = draft.Authority with { AuthorityDigest = CharacterCreationLoadoutRules.Compute("unrelated-former-catalog") };
+            selected = selected with { WitnessDigest = CharacterCreationLoadoutRules.ComputeSelectedAuthorityDigest(selected) };
+            loadout = ResealFormerBladesDraft(loadout, draft with { Authority = selected });
+        }
+        else
+        {
+            string selectedId = draft.Selections.Weapons.SingleOrDefault()?.OptionId ?? draft.Selections.Armor.Single().OptionId;
+            var option = loadout.Authority.Options.Single(row => row.OptionId == selectedId);
+            var source = XElement.Parse(option.SourceNodeXml);
+            if (drift == "price") source.SetElementValue("cost", option.UnitCost + 1m);
+            else source.SetElementValue("page", option.Page + "-changed");
+            string xml = source.ToString(SaveOptions.DisableFormatting);
+            var changed = option with
+            {
+                UnitCost = drift == "price" ? option.UnitCost + 1m : option.UnitCost,
+                Page = source.Element("page")!.Value, SourceNodeXml = xml,
+                SourceNodeDigest = CharacterCreationLoadoutRules.ComputeSourceNodeDigest(xml)
+            };
+            changed = changed with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(changed) };
+            if (drift == "price")
+            {
+                // Keep the exact former full-catalog digest, but reprice its saved
+                // selected closure coherently. Live replay must still check the original lines.
+                var selected = draft.Authority with
+                    { Options = draft.Authority.Options.Select(row => row.OptionId == option.OptionId ? changed : row).ToArray() };
+                selected = selected with { WitnessDigest = CharacterCreationLoadoutRules.ComputeSelectedAuthorityDigest(selected) };
+                Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectSelectedBasket(draft.Selections, selected,
+                    out var lines, out decimal cost, out _));
+                loadout = ResealFormerBladesDraft(loadout, draft with { Authority = selected, Lines = lines, PurchaseCost = cost });
+            }
+            else
+            {
+                var options = loadout.Authority.Options.Select(row => row.OptionId == option.OptionId ? changed : row).ToArray();
+                var authority = loadout.Authority with { Options = options, SourceDigest = CharacterCreationLoadoutRules.Compute(options) };
+                authority = authority with { AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(authority) };
+                Assert.IsTrue(CharacterCreationLoadoutRules.IsValidAuthority(authority));
+                loadout = loadout with { Authority = authority };
+                loadout = loadout with { SnapshotDigest = CharacterCreationLoadoutCompletionRules.ComputeInputsDigest(loadout) };
+            }
+        }
+        Assert.IsTrue(CharacterCreationLoadoutReceiptLedgerIntegrity.IsValidLedger(loadout.Binding.WorkspaceId,
+            loadout.Binding.ContentRevision, loadout.PendingDraft, loadout.Receipts));
+        Assert.IsFalse(CharacterCreationLoadoutReceiptLedgerIntegrity.MatchesLive(loadout.PendingDraft,
+            loadout.Authority, loadout.Binding.RawCharacterXmlDigest), drift);
+        var rejected = CharacterCreationLoadoutCompletionService.Preview(loadout, draft.Selections);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, rejected.Outcome, drift);
+        Assert.IsNull(rejected.Value, drift);
+        Assert.AreEqual(before, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value));
+    }
+
+    private static ReadyContext CreateFormerBladesContext(bool multiplyRestricted, bool multiplyForbidden)
+        => CharacterCreationCompletionReviewServiceTests.CreateSavedContext(amendSettings: settings =>
+        {
+            settings.SetElementValue("multiplyrestrictedcost", multiplyRestricted);
+            settings.SetElementValue("multiplyforbiddencost", multiplyForbidden);
+        });
+
+    private static CharacterCreationLoadoutCompletionInputs SaveFormerBladesHistory(ReadyContext context,
+        bool multiplyRestricted, bool multiplyForbidden, bool formerLegalityExclusion)
+    {
+        var resolver = new FormerBladesSourceResolver(context.Resolver,
+            authority => FormerBladesCatalog(authority, multiplyRestricted, multiplyForbidden, formerLegalityExclusion));
+        var service = new CharacterCreationLoadoutService(context.Store, resolver);
+        var prepared = service.Prepare(context.WorkspaceId);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, prepared.Outcome, string.Join(",", prepared.Blockers));
+        var state = prepared.Value!;
+        var former = state.Inputs.Authority;
+        var knife = former.Options.Single(option => option.OptionId == "weapon:eb16de72-e646-4880-aa5b-21a5a0a2b342");
+        Assert.IsFalse(knife.IsSelectable);
+        Assert.IsTrue(knife.PricingIsExact, "Blades exclusion did not change exact source prices.");
+        CollectionAssert.AreEqual(new[] { CharacterCreationLoadoutBlockers.UnsupportedSemantics }, knife.Blockers.ToArray());
+        // The old exclusion removed every supported stock firearm when restricted prices were multiplied.
+        // A saved armor purchase must still replay in that catalog.
+        bool armorOnly = formerLegalityExclusion && multiplyRestricted;
+        var weapon = armorOnly ? null : former.Options.Where(option => option.IsSelectable && option.Kind == CharacterCreationLoadoutKinds.Weapon
+                && option.Legality == CharacterCreationGearLegality.Restricted
+                && XElement.Parse(option.SourceNodeXml).Element("type")?.Value == "Ranged")
+            .OrderBy(option => option.UnitCost).ThenBy(option => option.OptionId, StringComparer.Ordinal).First();
+        var armor = former.Options.Where(option => option.IsSelectable && option.Kind == CharacterCreationLoadoutKinds.Armor)
+            .OrderBy(option => option.UnitCost).ThenBy(option => option.OptionId, StringComparer.Ordinal).First();
+        var selections = new CharacterCreationLoadoutSelections(
+            weapon is null ? [] : [new(weapon.OptionId, 2)], [new(armor.OptionId)]);
+        var preview = service.Preview(new(state.Inputs.Binding, state.Inputs.SnapshotDigest, selections));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, preview.Outcome, string.Join(",", preview.Blockers));
+        var confirmed = service.Confirm(new(preview.Value!.Request, preview.Value.PreviewDigest, "former-blades-loadout", true));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, confirmed.Outcome, string.Join(",", confirmed.Blockers));
+        var observed = CharacterCreationLoadoutCompletionService.LoadFromObservation(
+            context.Store.Get(context.WorkspaceId).Value!, context.Resolver, true);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, observed.Outcome, string.Join(",", observed.Blockers));
+        Assert.AreEqual(former.AuthorityDigest, observed.Value!.PendingDraft!.Authority.AuthorityDigest);
+        Assert.AreEqual(2 * (weapon?.UnitCost ?? 0m) + armor.UnitCost, observed.Value.PendingDraft.PurchaseCost);
+        return observed.Value;
+    }
+
+    private static CharacterCreationLoadoutAuthority FormerBladesCatalog(CharacterCreationLoadoutAuthority current,
+        bool multiplyRestricted, bool multiplyForbidden, bool formerLegalityExclusion)
+    {
+        Assert.AreEqual(new CharacterCreationLoadoutLegalityPolicy(current.SettingsProfileId, current.ProfileDigest,
+            multiplyRestricted, multiplyForbidden, string.Empty).ComputeRulesDigest(current.MaximumAvailability), current.RulesDigest);
+        var options = current.Options.Select(option =>
+        {
+            bool blade = option.Kind == CharacterCreationLoadoutKinds.Weapon && option.Category == "Blades"
+                && CharacterCreationLoadoutRules.IsSourceProjectable(option.Kind, option.SourceNodeXml, option.SourceCategoryXml)
+                && XElement.Parse(option.SourceNodeXml).Element("type")?.Value == "Melee";
+            bool excludedPrice = formerLegalityExclusion && (multiplyRestricted && option.Legality == CharacterCreationGearLegality.Restricted
+                || multiplyForbidden && option.Legality == CharacterCreationGearLegality.Forbidden);
+            if (!blade && !excludedPrice) return option;
+            var excluded = option with
+            {
+                IsSelectable = false, PricingIsExact = excludedPrice ? false : option.PricingIsExact,
+                Blockers = option.Blockers.Append(CharacterCreationLoadoutBlockers.UnsupportedSemantics)
+                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+            };
+            return excluded with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(excluded) };
+        }).ToArray();
+        if (formerLegalityExclusion)
+            Assert.IsTrue(options.Where((option, index) => current.Options[index].PricingIsExact && !option.PricingIsExact).Any(),
+                "The fixture must exercise the former R/F price exclusion as well as Blades admission.");
+        var former = current with { Options = options };
+        former = former with { AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(former) };
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsValidAuthority(former));
+        Assert.AreNotEqual(current.AuthorityDigest, former.AuthorityDigest);
+        return former;
+    }
+
+    private static CharacterCreationLoadoutCompletionInputs ResealFormerBladesDraft(
+        CharacterCreationLoadoutCompletionInputs inputs, CharacterCreationLoadoutDraft draft)
+    {
+        draft = draft with { DraftDigest = CharacterCreationLoadoutDraftRules.DraftDigest(draft) };
+        var receipt = inputs.Receipts!.Single() with { Draft = draft };
+        receipt = receipt with { ReceiptDigest = CharacterCreationLoadoutDraftRules.ReceiptDigest(receipt) };
+        var changed = inputs with { PendingDraft = draft, OriginalSelections = draft.Selections, Receipts = [receipt] };
+        return changed with { SnapshotDigest = CharacterCreationLoadoutCompletionRules.ComputeInputsDigest(changed) };
+    }
+
+    private sealed class FormerBladesSourceResolver(ICharacterSourceDataResolver inner,
+        Func<CharacterCreationLoadoutAuthority, CharacterCreationLoadoutAuthority> transform) : ICharacterSourceDataResolver
+    {
+        public ICharacterSourceDataContext? TryCreateContext(string xml)
+        {
+            var context = inner.TryCreateContext(xml);
+            if (context is null) return null;
+            var proxy = DispatchProxy.Create<ICharacterSourceDataContext, AssignmentSourceProxy>();
+            var wrapper = (AssignmentSourceProxy)(object)proxy;
+            wrapper.Inner = context;
+            wrapper.Transform = transform;
+            return proxy;
+        }
+    }
+
     private static CharacterCreationCompletionPlanRequest BoundaryAmmunitionRequest(Fixture fixture,
         CharacterCreationAmmunitionWeaponTarget? weapon)
     {

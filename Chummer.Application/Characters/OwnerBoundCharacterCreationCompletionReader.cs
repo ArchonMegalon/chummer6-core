@@ -523,7 +523,13 @@ public sealed partial class OwnerBoundCharacterCreationCompletionReader(
             ? producer.TryCaptureVehicleCompletionRuleSources(characterXml, out capture)
             : producer.TryCaptureSourcebookRuleSources(characterXml, out capture);
         if (!captured || capture is null) return false;
-        if (!includeVehicles || schema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+        // A no-vehicle proposal can originate from a vehicle-enabled V4 opening.
+        // Only a distinct expected digest may select that recipe; fresh
+        // sourcebook-only reads retain their original capture.
+        bool matchExpectedCapture = !includeVehicles && !string.IsNullOrEmpty(expectedCaptureDigest)
+            && capture.IntegrityDigest != expectedCaptureDigest;
+        if ((!includeVehicles && !matchExpectedCapture)
+            || schema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
             || capture.CompatibilityProfile is not null
             || expectedCaptureDigest is not null && capture.IntegrityDigest == expectedCaptureDigest)
             return true;
@@ -554,7 +560,8 @@ public sealed partial class OwnerBoundCharacterCreationCompletionReader(
             || compatible.CreateReplayResolver().ForCreationSourceExecution(schema)
                 is not ICharacterCreationRuleSourceCapture retained) return false;
         return retained.TryCaptureVehicleCompletionRuleSources(characterXml, out capture)
-            && capture is not null && capture.CompatibilityProfile == compatible.CompatibilityProfile;
+            && capture is not null && capture.CompatibilityProfile == compatible.CompatibilityProfile
+            && (!matchExpectedCapture || capture.IntegrityDigest == expectedCaptureDigest);
     }
 
     // Explicit queries and an already owner-bound observation are mandatory.

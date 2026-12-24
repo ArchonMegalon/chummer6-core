@@ -47,11 +47,13 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 || regular is null || !IsOrdinaryAmmunitionSource(regular))
                 return Refuse(CharacterCreationAmmunitionEvaluation.EffectsUnavailable);
 
+            stage = "weapon-classification";
+            if (!TryGetAmmunitionWeapons(graph, context, sources, out var weapons, out var witnesses,
+                    out var ammoFreeAuthorityDigest)) return Unavailable("weapon-classification");
             var diagnostics = new List<SessionPlayDiagnostic>();
             stage = "custody";
             var states = SessionPlayWeaponAuthority.ResolveForPhysicalRoutine3828(graph, xml, resolver,
                 diagnostics, out var custody, original.PriorityGrants3563(context));
-            var weapons = graph.Element("weapons")?.Elements("weapon").ToArray() ?? [];
             var ammunition = graph.Descendants("gear")
                 .Where(row => row.Element("category")?.Value == "Ammunition").ToArray();
             // A supported subset cannot prove the whole ammunition category.
@@ -67,7 +69,6 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             if (custody.Inventory.Any(row => row.SourceId != regular.SourceId)) return Unavailable("ammunition-source");
             string regularDigest = CharacterCreationFinalizationDigest.ComputeUtf8(regular.SourceXml);
             var ready = new List<CharacterCreationAmmunitionReadyWeapon>();
-            var witnesses = new List<CharacterSheetOwnerSource>();
             var options = new List<CharacterCreationAmmunitionLoadOption>();
             bool reviewed = true;
             stage = "weapon-witnesses";
@@ -119,6 +120,10 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 || currentRegular != regular) return Unavailable("ammunition-source-changed");
             if (witnesses.Any(prior => !sources.TryResolveSheetOwnerSource("Weapon", prior.SourceId, out var current)
                     || current != prior)) return Unavailable("weapon-source-changed");
+            if (ammoFreeAuthorityDigest is not null
+                && (!context.TryResolveCreationLoadoutAuthority(out var currentLoadout)
+                    || CharacterCreationFinalizationDigest.Compute(currentLoadout) != ammoFreeAuthorityDigest))
+                return Unavailable("weapon-source-changed");
             if (loads.Any(load => !CurrentPhysicalSources3847(context, load))) return Unavailable("load-source-changed");
             stage = "stock-recheck";
             if (!stock.MatchesCombinedLoadout3497(graph, EmptyPhysicalStockBasket3861(), requestDigest))
@@ -173,11 +178,13 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 || regular is null || !IsOrdinaryAmmunitionSource(regular))
                 return Refuse(CharacterCreationAmmunitionEvaluation.EffectsUnavailable);
 
+            stage = "weapon-classification";
+            if (!TryGetAmmunitionWeapons(graph, context, sources, out var weapons, out var witnesses,
+                    out var ammoFreeAuthorityDigest)) return Unavailable("weapon-classification");
             var diagnostics = new List<SessionPlayDiagnostic>();
             stage = "custody";
             var states = SessionPlayWeaponAuthority.ResolveForPhysicalRoutine3828(graph, xml, resolver,
                 diagnostics, out var custody, original.PriorityGrants3563(context));
-            var weapons = graph.Element("weapons")?.Elements("weapon").ToArray() ?? [];
             var ammunition = graph.Descendants("gear")
                 .Where(row => row.Element("category")?.Value == "Ammunition").ToArray();
             // A supported subset cannot prove the whole ammunition category.
@@ -193,7 +200,6 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             if (custody.Inventory.Any(row => row.SourceId != regular.SourceId)) return Unavailable("ammunition-source");
             string regularDigest = CharacterCreationFinalizationDigest.ComputeUtf8(regular.SourceXml);
             var ready = new List<CharacterCreationAmmunitionReadyWeapon>();
-            var witnesses = new List<CharacterSheetOwnerSource>();
             stage = "weapon-witnesses";
             foreach (var weapon in weapons)
             {
@@ -218,6 +224,10 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 || currentRegular != regular) return Unavailable("ammunition-source-changed");
             if (witnesses.Any(prior => !sources.TryResolveSheetOwnerSource("Weapon", prior.SourceId, out var current)
                     || current != prior)) return Unavailable("weapon-source-changed");
+            if (ammoFreeAuthorityDigest is not null
+                && (!context.TryResolveCreationLoadoutAuthority(out var currentLoadout)
+                    || CharacterCreationFinalizationDigest.Compute(currentLoadout) != ammoFreeAuthorityDigest))
+                return Unavailable("weapon-source-changed");
             if (loads.Any(load => !CurrentPhysicalSources3847(context, load))) return Unavailable("load-source-changed");
             stage = "stock-recheck";
             if (!stock.MatchesCombinedLoadout3497(graph, EmptyPhysicalStockBasket3861(), requestDigest))
@@ -233,6 +243,36 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException
             or FormatException or OverflowException or System.Xml.XmlException or SessionPlayException)
         { return Unavailable(stage + "." + error.GetType().Name); }
+    }
+
+    // Exclude only authenticated, direct stock Blades from round custody. The
+    // complete graph still goes through stock/sheet validation and digest binding;
+    // excluded owners keep their source witnesses and never hide diagnostics.
+    private static bool TryGetAmmunitionWeapons(XElement graph, ICharacterSourceDataContext context,
+        ICharacterSheetOwnerSourceContext sources, out XElement[] weapons,
+        out List<CharacterSheetOwnerSource> witnesses, out string? ammoFreeAuthorityDigest)
+    {
+        weapons = graph.Element("weapons")?.Elements("weapon").ToArray() ?? [];
+        witnesses = [];
+        ammoFreeAuthorityDigest = null;
+        var blades = weapons.Where(row => row.Element("type")?.Value == "Melee").ToArray();
+        if (blades.Length == 0) return true;
+        var ids = new HashSet<Guid>();
+        if (graph.Descendants().Count(row => row.Name.LocalName == "weapon") != weapons.Length
+            || weapons.Any(row => !Guid.TryParse(row.Element("guid")?.Value, out var id)
+                || id == Guid.Empty || !ids.Add(id))
+            || !context.TryResolveCreationLoadoutAuthority(out var authority)
+            || !CharacterCreationLoadoutRules.IsValidAuthority(authority)
+            || authority.SettingsProfileId != graph.Element("settings")?.Value) return false;
+        ammoFreeAuthorityDigest = CharacterCreationFinalizationDigest.Compute(authority);
+        foreach (var blade in blades)
+        {
+            if (!SessionPlayWeaponAuthority.TryGetAmmoFreeStockBlade3828(graph, blade, authority, sources,
+                    out var witness) || witness is null) return false;
+            witnesses.Add(witness);
+        }
+        weapons = weapons.Except(blades).ToArray();
+        return true;
     }
 
     internal static bool HasBlockingAmmunitionDiagnostics(IReadOnlyList<SessionPlayDiagnostic> diagnostics)

@@ -27,6 +27,10 @@ public static partial class CharacterCreationLoadoutRules
         "accessorymounts", "spec", "spec2", "ammocategory", "range", "alternaterange",
         "weapontype", "sizecategory", "useskill", "useskillspec", "allowaccessory", "requireammo"
     };
+    private static readonly HashSet<string> s_PlainBladeFields = new(StringComparer.Ordinal)
+    {
+        "type", "conceal", "accuracy", "reach", "damage", "ap", "mode", "rc", "ammo", "spec", "weapontype"
+    };
     private static readonly HashSet<string> s_ArmorFields = new(StringComparer.Ordinal)
     { "armor", "armoroverride", "armorcapacity", "encumbrance" };
 
@@ -287,8 +291,9 @@ public static partial class CharacterCreationLoadoutRules
     private static bool Digest(string? value) => CharacterCreationFinalizationDigest.IsCanonical(value);
     private static bool Equal(string? left, string? right) => CharacterCreationFinalizationDigest.EqualsFixedTime(left, right);
 
-    /// <summary>Only plain, unloaded firearms and one plain armor are supported in v1.
-    /// Every unknown source child, expression, intrinsic child or improvement is rejected.</summary>
+    /// <summary>Only plain, unloaded firearms, ordinary Blades and one plain armor are supported in v1.
+    /// Blades retain the stock STR-plus-literal damage expression; other expressions,
+    /// unknown source children, intrinsic children and improvements are rejected.</summary>
     public static bool IsSourceProjectable(string kind, string xml, string categoryXml)
         => TryReadNode(xml, kind, out XElement? source) && IsParsedSourceProjectable(kind, source, categoryXml);
 
@@ -321,6 +326,12 @@ public static partial class CharacterCreationLoadoutRules
             return NonnegativeInteger(Scalar(source, "armor")) && NonnegativeInteger(Scalar(source, "armorcapacity"))
                    && (Scalar(source, "armoroverride") == "" || NonnegativeInteger(Scalar(source, "armoroverride")))
                    && OptionalBoolean(source, "encumbrance");
+        // Route conflicting melee/gun declarations through the same narrow predicate.
+        // An explicit gun override must not turn a blade into a supported firearm.
+        if (kind == CharacterCreationLoadoutKinds.Weapon
+            && (Scalar(source, "type") == "Melee" || Scalar(source, "category") == "Blades"
+                || (string?)category.Attribute("type") == "melee"))
+            return IsPlainBladeSource(source, category);
         if (kind != CharacterCreationLoadoutKinds.Weapon || Scalar(source, "type") != "Ranged"
             || (Scalar(source, "weapontype") is { Length: > 0 } weaponType ? weaponType : (string?)category.Attribute("type")) != "gun"
             || !NonnegativeInteger(Scalar(source, "accuracy")) || !NonnegativeInteger(Scalar(source, "rc"))
@@ -343,6 +354,48 @@ public static partial class CharacterCreationLoadoutRules
             && !mounts.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))
             && mounts.Elements().All(mount => mount.Name == "mount" && !mount.HasAttributes && !mount.HasElements
                 && !string.IsNullOrWhiteSpace(mount.Value) && !mount.Value.Contains('/'));
+    }
+
+    private static bool IsPlainBladeSource(XElement source, XElement category)
+    {
+        // Knife and the same ordinary stock mechanics only. Spec is source metadata,
+        // never a granted skill/specialization. The sheet owner graph still requires
+        // its resolved trained Blades skill and consumes the actual active effects.
+        if (Scalar(source, "type") != "Melee" || Scalar(source, "category") != "Blades"
+            || (string?)category.Attribute("type") != "melee" || category.Attribute("gunneryspec") is not null
+            || source.Element("weapontype") is { } weaponType && weaponType.Value != "melee"
+            || source.Elements().Any(element => !s_CommonFields.Contains(element.Name.LocalName)
+                && !s_PlainBladeFields.Contains(element.Name.LocalName))
+            || !PlainBladeUnsignedInteger(Scalar(source, "accuracy"))
+            || !PlainBladeUnsignedInteger(Scalar(source, "reach"))
+            || !PlainBladeInteger(Scalar(source, "conceal"))
+            || !PlainBladeInteger(Scalar(source, "ap"))
+            || Scalar(source, "mode") != "0" || Scalar(source, "rc") != "0" || Scalar(source, "ammo") != "0"
+            || !PlainBladeFixedCost(Scalar(source, "cost"), out decimal cost) || cost <= 0m
+            || !Regex.IsMatch(Scalar(source, "avail"), @"\A[0-9]+[RF]?\z", RegexOptions.CultureInvariant)
+            || source.Element("weight") is { } weight && !PlainBladeFixedCost(weight.Value, out _)) return false;
+
+        // Preserve the expression verbatim. Admission does not calculate strength,
+        // damage, reach bonuses, accuracy limits or a melee test pool.
+        Match damage = Regex.Match(Scalar(source, "damage"), @"\A\(\{STR\}\+([1-9][0-9]*)\)P\z",
+            RegexOptions.CultureInvariant);
+        return damage.Success && PlainBladeUnsignedInteger(damage.Groups[1].Value);
+    }
+
+    private static bool PlainBladeUnsignedInteger(string value)
+        => Regex.IsMatch(value, @"\A[0-9]+\z", RegexOptions.CultureInvariant) && NonnegativeInteger(value);
+    private static bool PlainBladeInteger(string value)
+        => Regex.IsMatch(value, @"\A[+-]?[0-9]+\z", RegexOptions.CultureInvariant) && Integer(value);
+    private static bool PlainBladeFixedCost(string value, out decimal cost)
+    {
+        cost = 0m;
+        if (!Regex.IsMatch(value, @"\A[0-9]+(?:\.[0-9]+)?\z", RegexOptions.CultureInvariant)
+            || !TryReadFixedCost(value, out cost)) return false;
+        // Decimal parsing can round excessive fractional precision. A fixed price
+        // is exact only when the parsed decimal retains every significant digit.
+        static string Normalize(string text)
+            => (text.Contains('.') ? text.TrimEnd('0').TrimEnd('.') : text).TrimStart('0');
+        return Normalize(value) == Normalize(cost.ToString(CultureInfo.InvariantCulture));
     }
 
     public static bool TryReadFixedCost(string text, out decimal cost)

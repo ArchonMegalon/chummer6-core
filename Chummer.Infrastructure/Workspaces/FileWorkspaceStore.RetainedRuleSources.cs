@@ -406,7 +406,7 @@ public sealed partial class FileWorkspaceStore
                 // File length, containment, links, owner/incarnation reference and
                 // exact newly read bytes were checked for THIS read. Retain the
                 // existing execution guard; sharing only avoids archive decoding.
-                if (!(_observationOnly || sharedCapture.CreateExecutionResolution() is not null))
+                if (!(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(sharedCapture)))
                     throw RetainedRuleSourceRejected();
                 return sharedCapture;
             }
@@ -416,7 +416,7 @@ public sealed partial class FileWorkspaceStore
             {
                 // Keep TryImport's execution guard fresh even when reconstruction is reused.
                 if (retainedCapture.IntegrityDigest != reference.CaptureDigest
-                    || !(_observationOnly || retainedCapture.CreateExecutionResolution() is not null))
+                    || !(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(retainedCapture)))
                     throw RetainedRuleSourceRejected();
                 return retainedCapture;
             }
@@ -429,7 +429,7 @@ public sealed partial class FileWorkspaceStore
                     && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
                         previous.Capture, bytes, reference.CaptureDigest, default, out _))
                 {
-                    if (!_observationOnly && previous.Capture.CreateExecutionResolution() is null)
+                    if (!(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(previous.Capture)))
                         throw RetainedRuleSourceRejected();
                     return previous.Capture;
                 }
@@ -466,7 +466,7 @@ public sealed partial class FileWorkspaceStore
             out CharacterCreationRuleSourceCapture? capture)
             => _preparedImports.TryRestore(bytes, reference.CaptureDigest, out capture)
                 && capture is not null && capture.IntegrityDigest == reference.CaptureDigest
-                && (_observationOnly || capture.CreateExecutionResolution() is not null);
+                && (_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(capture));
 
         private void ValidateReference(CharacterCreationRetainedRuleSourceReference reference)
         {

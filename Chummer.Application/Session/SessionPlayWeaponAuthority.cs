@@ -108,6 +108,9 @@ internal static partial class SessionPlayWeaponAuthority
             var catalog = authority.Options;
             var gearWitnesses = new Dictionary<Guid, CharacterCareerGearPurchaseSource>();
             var attachmentWitnesses = new Dictionary<Guid, CharacterSheetOwnerSource>();
+            var ammoFreeWeapons = new List<(XElement Owner, CharacterSheetOwnerSource Source)>();
+            string? ammoFreeAuthorityDigest = owned.Any(row => row.Element("type")?.Value == "Melee")
+                ? CharacterCreationFinalizationDigest.Compute(authority) : null;
             var ownerSources = context as ICharacterSheetOwnerSourceContext;
             CharacterSheetOwnerSource AttachmentSource(Guid id)
             {
@@ -205,6 +208,14 @@ internal static partial class SessionPlayWeaponAuthority
                         && !source.Descendants("weapon").Any()
                         && !source.Descendants("addweapon").Any(), "weapon-source-effects-unavailable");
                     var option = catalog.Single(o => o.Kind == "weapon" && o.SourceId == Guid.Parse(Text(row, "sourceid")));
+                    // A proved direct stock blade has no round custody. Failed
+                    // classification still reaches the ordinary ranged guards.
+                    if (ownerSources is not null && TryGetAmmoFreeStockBlade3828(root, row, authority, ownerSources,
+                            out var bladeSource) && bladeSource is not null)
+                    {
+                        ammoFreeWeapons.Add((row, bladeSource));
+                        continue;
+                    }
                     var category = Parse(option.SourceCategoryXml);
                     string type = Text(source, "weapontype", (string?)category.Attribute("type") ?? Text(source, "category").ToLowerInvariant());
                     string sourceCategory = Text(source, "ammocategory", ""), savedCategory = Text(row, "ammocategory", "");
@@ -292,6 +303,14 @@ internal static partial class SessionPlayWeaponAuthority
                 - custody.Where(w => w.LoadedGearId == a.Item.GearId).Sum(w => w.LoadedRounds)) }).ToArray();
             Require(inventory.All(a => a.AvailableRounds >= 0), "loaded-ammunition-overallocated");
             Require(context.TryResolveCreationLoadoutAuthority(out var final) && final.AuthorityDigest == authority.AuthorityDigest, "weapon-source-changed");
+            if (ammoFreeWeapons.Count > 0)
+            {
+                Require(CharacterCreationFinalizationDigest.Compute(final) == ammoFreeAuthorityDigest, "weapon-source-changed");
+                foreach (var blade in ammoFreeWeapons)
+                    Require(ownerSources is not null
+                        && TryGetAmmoFreeStockBlade3828(root, blade.Owner, final, ownerSources, out var latest)
+                        && latest == blade.Source, "weapon-source-changed");
+            }
             foreach (var witness in gearWitnesses)
                 Require(context.TryResolveCareerGearPurchaseSource(witness.Key, out var latest) && latest is not null
                     && Digest(latest) == Digest(witness.Value), "ammunition-source-changed");
@@ -302,6 +321,9 @@ internal static partial class SessionPlayWeaponAuthority
             // Keep the prior digest shape when this resolver has no new attachment witnesses.
             string revision = attachmentWitnesses.Count == 0 ? Digest(new { inventory, custody, sources })
                 : Digest(new { inventory, custody, sources, attachments = attachmentWitnesses.OrderBy(x => x.Key).Select(x => x.Value).ToArray() });
+            if (ammoFreeWeapons.Count > 0)
+                revision = Digest(new { revision, ammoFreeAuthorityDigest,
+                    blades = ammoFreeWeapons.OrderBy(row => Id(row.Owner)).Select(row => new { WeaponId = Id(row.Owner), row.Source }).ToArray() });
             ammunition = new(revision, inventory, custody);
             // Historical diagnostic bytes bind existing journal authority. The native UI
             // supplies the current After Run explanation without changing that identity.
@@ -315,6 +337,42 @@ internal static partial class SessionPlayWeaponAuthority
             return [];
         }
     }
+    // Both completion evaluators and physical sheet custody use this exact
+    // classifier with their current, validated loadout authority. Stock projection
+    // retains requireammo=True even for Blades: the authenticated Melee/ammo=0
+    // source and complete projected owner, never that flag alone, prove exclusion.
+    internal static bool TryGetAmmoFreeStockBlade3828(XElement root, XElement owner,
+        CharacterCreationLoadoutAuthority authority, ICharacterSheetOwnerSourceContext sources,
+        out CharacterSheetOwnerSource? witness)
+    {
+        witness = null;
+        if (owner.Name != "weapon" || root.Elements("weapons").ToArray() is not [var directWeapons]
+            || !ReferenceEquals(owner.Parent, directWeapons)
+            || owner.Element("type")?.Value != "Melee" || owner.Element("category")?.Value != "Blades"
+            || owner.Element("weapontype")?.Value != "melee" || owner.Element("ammo")?.Value != "0"
+            || root.Elements("settings").ToArray() is not [var settings] || settings.HasAttributes || settings.HasElements
+            || authority.SettingsProfileId != settings.Value
+            || !bool.TryParse(owner.Element("equipped")?.Value, out bool equipped) || !equipped
+            || !bool.TryParse(owner.Element("wirelesson")?.Value, out bool wireless) || wireless
+            || !CharacterCreationOwnedGearGraph1233.Empty(owner, "clips")
+            || !Guid.TryParse(owner.Element("sourceid")?.Value, out var sourceId) || sourceId == Guid.Empty)
+            return false;
+        var options = authority.Options.Where(row => row.Kind == CharacterCreationLoadoutKinds.Weapon
+            && row.SourceId == sourceId).ToArray();
+        if (options is not [var option] || !option.IsSelectable || option.Category != "Blades"
+            || !sources.TryResolveSheetOwnerSource("Weapon", sourceId, out var current) || current is null
+            || current.Kind != "Weapon" || current.SourceId != sourceId
+            || option.Name != current.Name || option.SourceBook != current.SourceBook
+            || !new[] { current.CatalogDigest, current.ProfileDigest, current.CustomDataDigest, current.PolicyDigest }
+                .All(CharacterCreationFinalizationDigest.IsCanonical)
+            || current.SourceXml.Length > CharacterCreationLoadoutRules.MaximumSourceNodeLength
+            || !XNode.DeepEquals(Parse(option.SourceNodeXml), Parse(current.SourceXml))
+            || !CharacterCreationLoadoutRules.IsSourceProjectable(option.Kind, option.SourceNodeXml, option.SourceCategoryXml)
+            || !CharacterCreationOriginalInventory3475.IsCurrentStockOwner5696(owner, authority)) return false;
+        witness = current;
+        return true;
+    }
+
     private sealed record Attachment(XElement Source, CharacterSheetOwnerSource Evidence, SessionPlayWeaponAttachment Selection, string ChildDigest);
 
     // This is a vocabulary of source semantics, never a list of accessory names. Attack-only

@@ -6,7 +6,7 @@ using Chummer.Contracts.Characters;
 
 namespace Chummer.Application.Characters;
 
-/// <summary>Source-faithful, prompt-free Weapon/Armor Create+Save subset.
+/// <summary>Source-faithful, prompt-free firearm/ordinary Blades/Armor Create+Save subset.
 /// This does not add ammunition, attachments, improvements or implied loaded clips.</summary>
 public static partial class CharacterCreationLoadoutSourceProjector
 {
@@ -154,6 +154,10 @@ public static partial class CharacterCreationLoadoutSourceProjector
 
     private static void AddWeaponFields(XElement saved, XElement source, XElement category)
     {
+        // The admitted blade uses this same Save shape: retain ({STR}+N)P and
+        // mode/rc/ammo=0 verbatim, plus the category-bound melee weapon type.
+        // Keep owner identities and creation defaults; do not evaluate STR or
+        // synthesize clips, accessories, skill overrides or wireless effects.
         foreach (string field in new[] { "type", "spec", "spec2", "reach", "damage", "ap", "mode", "rc", "ammo",
                      "ammocategory", "accuracy", "conceal", "useskill", "useskillspec", "range", "alternaterange" })
             saved.Add(new XElement(field, Value(source, field)));

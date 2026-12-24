@@ -15,6 +15,7 @@ public sealed class CharacterCreationLoadoutSourceTests
 {
     private const string WeaponId = "weapon:676660a2-3320-4b4a-acaf-f645f2ba6cd7";
     private const string ArmorId = "armor:36a4cd30-c32c-44d0-847a-0c15fb51072a";
+    private const string KnifeId = "weapon:eb16de72-e646-4880-aa5b-21a5a0a2b342";
 
     [TestMethod]
     public void Effective_real_catalog_admits_plain_firearm_and_armor_with_distinct_source_types()
@@ -32,6 +33,168 @@ public sealed class CharacterCreationLoadoutSourceTests
         Assert.AreEqual("gun", (string?)XElement.Parse(weapon.SourceCategoryXml).Attribute("type"));
         Assert.IsTrue(authority.Options.Any(option => !option.IsSelectable
             && option.Blockers.Contains(CharacterCreationLoadoutBlockers.UnsupportedSemantics)));
+    }
+
+    [TestMethod]
+    public void Effective_stock_sr5_blade_has_authoritative_skill_price_and_availability()
+    {
+        XElement stock = StockKnife(out XElement category);
+        using var context = ReadyContext.Create(true);
+        var source = context.Resolver.TryCreateContext(context.Store.Get(context.WorkspaceId).Value!.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCreationLoadoutAuthority(out var authority));
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsValidAuthority(authority));
+        var knife = authority.Options.Single(option => option.OptionId == KnifeId);
+        Assert.AreEqual(Guid.Parse(stock.Element("id")!.Value), knife.SourceId);
+        Assert.AreEqual("Knife", knife.Name);
+        Assert.AreEqual("Blades", knife.Category);
+        Assert.AreEqual("SR5", knife.SourceBook);
+        Assert.AreEqual("422", knife.Page);
+        Assert.IsTrue(knife.IsSelectable, string.Join(',', knife.Blockers));
+        Assert.IsTrue(knife.PricingIsExact);
+        Assert.IsTrue(knife.AvailabilityIsExact);
+        Assert.AreEqual(10m, knife.UnitCost);
+        Assert.AreEqual(0, knife.Availability);
+        Assert.AreEqual(CharacterCreationGearLegality.Legal, knife.Legality);
+        Assert.IsTrue(XNode.DeepEquals(stock, XElement.Parse(knife.SourceNodeXml)));
+        Assert.IsTrue(XNode.DeepEquals(category, XElement.Parse(knife.SourceCategoryXml)));
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsSourceProjectable(CharacterCreationLoadoutKinds.Weapon,
+            knife.SourceNodeXml, knife.SourceCategoryXml));
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsValidOption(knife));
+
+        Assert.IsTrue(source.TryResolveCreationSkillsCatalog(out var skills));
+        Assert.IsNotNull(skills);
+        var blades = skills.ActiveSkills.Single(skill => skill.SourceSkillId == "48763fa5-4b89-48c7-80ff-d0a2761de4c0");
+        Assert.AreEqual("Blades", blades.Name);
+        Assert.AreEqual(CharacterCreationSkillKinds.Active, blades.Kind);
+        Assert.AreEqual("AGI", blades.DefaultAttribute);
+        Assert.AreEqual("Close Combat", blades.SkillGroup);
+        Assert.IsFalse(blades.IsExotic);
+        var specialization = blades.Specializations.Single(option => option.Name == knife.Name
+            && option.SourceAnchorId == $"weapons.xml#{KnifeId}");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(specialization.OptionId));
+    }
+
+    [TestMethod]
+    public void Stock_sr5_blade_materializes_source_faithful_weapon_xml_without_ammunition()
+    {
+        XElement stock = StockKnife(out _);
+        using var context = ReadyContext.Create(true);
+        var source = context.Resolver.TryCreateContext(context.Store.Get(context.WorkspaceId).Value!.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCreationLoadoutAuthority(out var authority));
+        var knife = authority.Options.Single(option => option.OptionId == KnifeId);
+        Assert.IsTrue(knife.IsSelectable, string.Join(',', knife.Blockers));
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectBasket(new([new(KnifeId, 2)], []), authority,
+            out var lines, out decimal cost, out var blockers), string.Join(',', blockers));
+        Assert.AreEqual(20m, cost);
+        var line = lines.Single();
+        Assert.AreEqual(KnifeId, line.OptionId);
+        Assert.AreEqual(2, line.Quantity);
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsValidLine(line));
+        string review = CharacterCreationLoadoutRules.Compute("stock-sr5-blade-source");
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryBuildGraph(lines, review, out var weapons, out var armor));
+        Assert.AreEqual(2, weapons.Length);
+        Assert.AreEqual(0, armor.Length);
+        foreach (XElement saved in weapons)
+        {
+            Assert.AreEqual("weapon", saved.Name.LocalName);
+            Assert.AreEqual(stock.Element("id")!.Value, saved.Element("sourceid")!.Value);
+            Assert.IsTrue(Guid.TryParse(saved.Element("guid")!.Value, out Guid instanceId) && instanceId != Guid.Empty);
+            foreach (string field in new[] { "name", "category", "type", "accuracy", "reach", "damage", "ap",
+                         "conceal", "mode", "rc", "ammo", "cost", "avail", "source", "page", "spec" })
+                Assert.AreEqual(stock.Element(field)!.Value, saved.Element(field)!.Value, field);
+            Assert.AreEqual("({STR}+1)P", saved.Element("damage")!.Value);
+            Assert.AreEqual("melee", saved.Element("weapontype")!.Value);
+            Assert.AreEqual("0", saved.Element("ammo")!.Value);
+            Assert.AreEqual(string.Empty, saved.Element("useskill")!.Value);
+            Assert.AreEqual(string.Empty, saved.Element("useskillspec")!.Value);
+            Assert.AreEqual(string.Empty, saved.Element("weaponslots")!.Value);
+            Assert.IsNull(saved.Element("clips"));
+            Assert.IsNull(saved.Element("ammoremaining"));
+            Assert.IsNull(saved.Element("accessories"));
+            Assert.IsNull(saved.Element("gears"));
+            Assert.IsNull(saved.Element("qty"));
+        }
+        Assert.AreEqual(2, weapons.Select(saved => saved.Element("guid")!.Value).Distinct().Count());
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryBuildGraph(lines, review, out var coldWeapons, out var coldArmor));
+        Assert.AreEqual(string.Concat(weapons.Select(saved => saved.ToString())),
+            string.Concat(coldWeapons.Select(saved => saved.ToString())));
+        Assert.AreEqual(0, coldArmor.Length);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("({STR}+)P")]
+    [DataRow("({STR}+1P")]
+    [DataRow("({AGI}+1)P")]
+    [DataRow("({STR}+Rating)P")]
+    [DataRow("({STR}+1)P trailing")]
+    [DataRow("({STR}+1)P\n")]
+    public void Stock_sr5_blade_rejects_malformed_damage(string damage)
+    {
+        XElement stock = StockKnife(out XElement category);
+        stock.SetElementValue("damage", damage);
+        AssertBladeRejected(stock, category);
+    }
+
+    [TestMethod]
+    [DataRow("type", "Ranged")]
+    [DataRow("weapontype", "gun")]
+    [DataRow("mode", "SA")]
+    [DataRow("ammo", "11(c)")]
+    [DataRow("rc", "1")]
+    [DataRow("range", "Light Pistols")]
+    [DataRow("alternaterange", "Light Pistols")]
+    [DataRow("useskill", "Pistols")]
+    public void Stock_sr5_blade_rejects_ranged_hybrids(string field, string value)
+    {
+        XElement stock = StockKnife(out XElement category);
+        stock.SetElementValue(field, value);
+        AssertBladeRejected(stock, category);
+    }
+
+    [TestMethod]
+    [DataRow("<accessories><accessory><name>Laser Sight</name></accessory></accessories>")]
+    [DataRow("<accessorymounts><mount>Top</mount></accessorymounts>")]
+    [DataRow("<gears><gear><name>Extra</name></gear></gears>")]
+    [DataRow("<bonus><skill>Blades</skill></bonus>")]
+    [DataRow("<wirelessbonus><skill>Blades</skill></wirelessbonus>")]
+    [DataRow("<selecttext />")]
+    public void Stock_sr5_blade_rejects_attachments_and_extras(string extra)
+    {
+        XElement stock = StockKnife(out XElement category);
+        stock.Add(XElement.Parse(extra));
+        AssertBladeRejected(stock, category);
+    }
+
+    [TestMethod]
+    public void Stock_sr5_blade_rejects_wrong_category_and_rehashed_weapon_identity()
+    {
+        XElement stock = StockKnife(out XElement category);
+        var wrongCategory = new XElement(category);
+        wrongCategory.Value = "Clubs";
+        AssertBladeRejected(stock, wrongCategory);
+        wrongCategory = new XElement(category);
+        wrongCategory.SetAttributeValue("type", "gun");
+        AssertBladeRejected(stock, wrongCategory);
+
+        using var context = ReadyContext.Create(true);
+        var source = context.Resolver.TryCreateContext(context.Store.Get(context.WorkspaceId).Value!.Document.Content)!;
+        Assert.IsTrue(source.TryResolveCreationLoadoutAuthority(out var authority));
+        var knife = authority.Options.Single(option => option.OptionId == KnifeId);
+        var gun = authority.Options.Single(option => option.OptionId == WeaponId);
+        Assert.IsTrue(gun.IsSelectable, string.Join(',', gun.Blockers));
+        var impostor = knife with { OptionId = gun.OptionId, SourceId = gun.SourceId };
+        impostor = impostor with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(impostor) };
+        Assert.IsFalse(CharacterCreationLoadoutRules.IsValidOption(impostor));
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectBasket(new([new(KnifeId)], []), authority,
+            out var lines, out _, out var blockers), string.Join(',', blockers));
+        var wrongLine = lines.Single() with { OptionId = gun.OptionId, SourceId = gun.SourceId };
+        wrongLine = wrongLine with { LineDigest = CharacterCreationLoadoutRules.ComputeLineDigest(wrongLine) };
+        Assert.IsFalse(CharacterCreationLoadoutRules.IsValidLine(wrongLine));
+        Assert.IsFalse(CharacterCreationLoadoutSourceProjector.TryBuildGraph([wrongLine],
+            CharacterCreationLoadoutRules.Compute("stock-blade-wrong-identity"), out var weapons, out var armor));
+        Assert.AreEqual(0, weapons.Length);
+        Assert.AreEqual(0, armor.Length);
     }
 
     [TestMethod]
@@ -370,6 +533,37 @@ public sealed class CharacterCreationLoadoutSourceTests
     private static void ValidateCurrentArmorShape(XElement saved, XElement compiled)
         => typeof(CharacterCurrentRuleEnvironmentConsumers).GetMethod("ValidateCurrentLoadoutShape1949",
             BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [saved, compiled, false, false]);
+
+    private static XElement StockKnife(out XElement category)
+    {
+        for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            string path = Path.Combine(directory.FullName, "Chummer", "data", "weapons.xml");
+            if (!File.Exists(path)) continue;
+            XElement root = XDocument.Load(path).Root!;
+            XElement stock = root.Element("weapons")!.Elements("weapon")
+                .Single(row => $"weapon:{row.Element("id")?.Value}" == KnifeId);
+            category = new XElement(root.Element("categories")!.Elements("category")
+                .Single(row => row.Value == stock.Element("category")!.Value));
+            return new XElement(stock);
+        }
+        throw new FileNotFoundException("Canonical Chummer/data/weapons.xml is missing.");
+    }
+
+    private static void AssertBladeRejected(XElement stock, XElement category)
+    {
+        Assert.IsFalse(CharacterCreationLoadoutRules.IsSourceProjectable(CharacterCreationLoadoutKinds.Weapon,
+            stock.ToString(), category.ToString()));
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryCreateOption(CharacterCreationLoadoutKinds.Weapon,
+            stock, category, true, 12, out var option));
+        Assert.IsNotNull(option);
+        Assert.AreEqual(KnifeId, option.OptionId);
+        Assert.IsFalse(option.IsSelectable);
+        CollectionAssert.Contains(option.Blockers.ToArray(), CharacterCreationLoadoutBlockers.UnsupportedSemantics);
+        var forced = option with { IsSelectable = true, Blockers = [] };
+        forced = forced with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(forced) };
+        Assert.IsFalse(CharacterCreationLoadoutRules.IsValidOption(forced));
+    }
 
     private static CharacterCreationLoadoutAuthority Authority(string? sourceStolen = null)
     {

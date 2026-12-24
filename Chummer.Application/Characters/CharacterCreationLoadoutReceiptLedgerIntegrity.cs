@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Xml.Linq;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Workspaces;
 
@@ -105,10 +106,14 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
     internal static bool MatchesLive(CharacterCreationLoadoutDraft? draft, CharacterCreationLoadoutAuthority authority,
         string rawDigest)
         => draft is null || draft.RawCharacterXmlDigest == rawDigest
-            && (draft.Authority.AuthorityDigest == authority.AuthorityDigest
-                || MatchesFormerExclusionCatalog(draft.Authority, authority))
             && CharacterCreationLoadoutRules.TryProjectBasket(draft.Selections, authority, out var lines, out decimal cost, out _)
-            && cost == draft.PurchaseCost && Same(lines, draft.Lines);
+            && cost == draft.PurchaseCost && Same(lines, draft.Lines)
+            // Neither former catalog admitted a Blade. Check the actual projected
+            // basket even if a draft was resealed against newer options.
+            && (draft.Authority.AuthorityDigest == authority.AuthorityDigest
+                || !lines.Any(line => line.Kind == CharacterCreationLoadoutKinds.Weapon && line.Category == "Blades")
+                    && (MatchesFormerExclusionCatalog(draft.Authority, authority)
+                        || MatchesFormerBladesCatalog(draft.Authority, authority)));
 
     // Only the exact former R/F exclusion transform is compatible. All source,
     // profile, availability, runtime and selected-price checks remain in force;
@@ -137,9 +142,42 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
         return false;
     }
 
+    // Admitting ordinary Blades also changes the full catalog digest for saved
+    // gun/armor-only drafts. Reconstruct only the former source exclusion,
+    // preserving source XML, price exactness and every other catalog field.
+    private static bool MatchesFormerBladesCatalog(CharacterCreationSelectedLoadoutAuthority saved,
+        CharacterCreationLoadoutAuthority current)
+    {
+        bool changed = false;
+        var options = current.Options.Select(option =>
+        {
+            if (!IsProjectableBlade(option)) return option;
+            changed = true;
+            var excluded = option with
+            {
+                IsSelectable = false,
+                Blockers = option.Blockers.Append(CharacterCreationLoadoutBlockers.UnsupportedSemantics)
+                    .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray()
+            };
+            return excluded with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(excluded) };
+        }).ToArray();
+        if (!changed) return false;
+        var former = current with { Options = options };
+        return saved.AuthorityDigest == CharacterCreationLoadoutRules.ComputeAuthorityDigest(former)
+            || MatchesFormerExclusionCatalog(saved, former);
+    }
+
+    private static bool IsProjectableBlade(CharacterCreationLoadoutCatalogOption option)
+        => option.Kind == CharacterCreationLoadoutKinds.Weapon && option.Category == "Blades"
+            && CharacterCreationLoadoutRules.IsSourceProjectable(option.Kind, option.SourceNodeXml, option.SourceCategoryXml)
+            // The bounded, DTD-free grammar above must succeed before parsing.
+            // A gun using a custom Blades category was not formerly excluded.
+            && XElement.Parse(option.SourceNodeXml).Element("type")?.Value == "Melee";
+
     // Selected replay has no full catalog to rehash. It binds the immutable saved
     // closure to the same source context; its caller also reprojects every saved
-    // line and checks its exact original price against that closure.
+    // line and checks its exact original price against that closure. The default
+    // price policy also needs this path for pre-Blades gun/armor-only selections.
     internal static bool MatchesSelectedSourceContext(CharacterCreationSelectedLoadoutAuthority saved,
         CharacterCreationSelectedLoadoutAuthority current)
         => saved.RulesetId == current.RulesetId && saved.SettingsProfileId == current.SettingsProfileId
@@ -150,7 +188,8 @@ public static class CharacterCreationLoadoutReceiptLedgerIntegrity
             && saved.MaximumQuantityPerLine == current.MaximumQuantityPerLine
             && Same(saved.SourceAnchorIds, current.SourceAnchorIds)
             && saved.Options.All(option => current.Options.Any(candidate => Same(option, candidate)))
-            && new[] { (true, false), (false, true), (true, true) }.Any(switches =>
+            && !saved.Options.Any(IsProjectableBlade)
+            && new[] { (false, false), (true, false), (false, true), (true, true) }.Any(switches =>
                 new CharacterCreationLoadoutLegalityPolicy(current.SettingsProfileId, current.ProfileDigest,
                     switches.Item1, switches.Item2, string.Empty).ComputeRulesDigest(current.MaximumAvailability) == current.RulesDigest);
 
