@@ -1801,7 +1801,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
     /// </summary>
     public ValidatedReadScope CreateValidatedReadScope() => new(this);
 
-    public sealed class ValidatedReadScope : ICharacterSourceDataResolver,
+    public sealed partial class ValidatedReadScope : ICharacterSourceDataResolver,
         ICharacterSourceDataResolverOperationScopeFactory, ICharacterCreationRuleSourceCapture,
         ICharacterRetainedSettingsExportSource, IDisposable
     {
@@ -1953,6 +1953,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             lock (_sync)
             {
                 _disposed = true;
+                DisposeSourcebookVerification5778();
                 _contexts.Clear();
             }
         }
@@ -5528,38 +5529,41 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 || !TryLoadEffectiveDocument(_catalog, "weapons.xml", out XDocument? weapons)
                 || !TryLoadEffectiveDocument(_catalog, "armor.xml", out XDocument? armor)
                 || weapons?.Root?.Elements("categories").ToArray() is not [var weaponCategories]
-                || armor?.Root?.Elements("categories").ToArray() is not [var armorCategories]) return false;
+                || armor?.Root?.Elements("categories").ToArray() is not [var armorCategories]
+                || (long)weaponRows.Length + armorRows.Length > 65_536) return false;
 
             var legalityPolicy = new CharacterCreationLoadoutLegalityPolicy(_settingsProfileId, _rawProfileInputsDigest,
                 multiplyRestricted, multiplyForbidden, string.Empty);
-            var options = new List<CharacterCreationLoadoutCatalogOption>();
-            var identities = new HashSet<string>(StringComparer.Ordinal);
+            var sources = new List<(string Kind, XElement Source, XElement? Category, bool SourceEnabled)>();
             foreach (var source in new[]
                      {
                          (Kind: CharacterCreationLoadoutKinds.Weapon, Rows: weaponRows, Categories: weaponCategories),
                          (Kind: CharacterCreationLoadoutKinds.Armor, Rows: armorRows, Categories: armorCategories)
                      })
             {
+                var categoriesByName = new Dictionary<string, XElement?>(StringComparer.Ordinal);
+                foreach (XElement category in source.Categories.Elements("category"))
+                {
+                    // Null marks an ambiguous name. Only referenced duplicates reject
+                    // the catalog; unreferenced duplicates remain admissible.
+                    string name = category.Value;
+                    if (!categoriesByName.TryAdd(name, category)) categoriesByName[name] = null;
+                }
                 foreach (XElement row in source.Rows.OrderBy(item => ReadValue(item, "id"), StringComparer.Ordinal))
                 {
                     string categoryName = ReadValue(row, "category");
-                    XElement[] categories = source.Categories.Elements("category")
-                        .Where(category => category.Value == categoryName).Take(2).ToArray();
-                    if (categories.Length > 1) return false;
+                    if (categoriesByName.TryGetValue(categoryName, out XElement? category) && category is null) return false;
                     bool enabled = _enabledSourcebooks.Contains(ReadValue(row, "source"));
-                    if (!CharacterCreationLoadoutSourceProjector.TryCreateOption(source.Kind, row, categories.SingleOrDefault(),
-                            enabled, maximumAvailability, out CharacterCreationLoadoutCatalogOption? option)
-                        || option is null || !identities.Add(option.OptionId)) return false;
                     // Creation spends the source base price. R/F multipliers apply
                     // to career purchase expenses, not to this catalog or native cost.
-                    options.Add(option);
+                    sources.Add((source.Kind, row, category, enabled));
                 }
             }
-            if (_sourceInputs.HasSourceDrift || options.Count == 0) return false;
-            var candidate = new CharacterCreationLoadoutAuthority(
+            if (_sourceInputs.HasSourceDrift || sources.Count == 0) return false;
+            var template = new CharacterCreationLoadoutAuthority(
                 CharacterCreationLoadoutSchemas.AuthorityV1, "sr5", _settingsProfileId, maximumAvailability,
                 CharacterCreationLoadoutRules.MaximumBasketLines, CharacterCreationLoadoutRules.MaximumQuantityPerLine,
-                options.OrderBy(option => option.OptionId, StringComparer.Ordinal).ToArray(),
+                [],
                 ["weapons.xml#weapons", "weapons.xml#categories", "armor.xml#armors", "armor.xml#categories", $"{SettingsAnchor}:availability"],
                 [], true,
                 CharacterCreationLoadoutRules.Compute(new { weaponsDigest, armorDigest, weaponsCustomDigest, armorCustomDigest }),
@@ -5571,8 +5575,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     StableInstanceIds = true, NoChildrenPromptsOrImprovements = true,
                     NoAmmoOrLoadedClipClaims = true, AtomicCompletionOnly = true
                 }), string.Empty);
-            candidate = candidate with { AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(candidate) };
-            if (!CharacterCreationLoadoutRules.IsValidAuthority(candidate) || _sourceInputs.HasSourceDrift) return false;
+            if (!CharacterCreationLoadoutSourceProjector.TryCreateValidatedAuthority(template, sources,
+                    out CharacterCreationLoadoutAuthority candidate)
+                || _sourceInputs.HasSourceDrift) return false;
             var frozen = FreezeLoadoutAuthority7956(candidate);
             if (_sourceInputs.HasSourceDrift) return false;
             lock (_completionProjectionSync) { _creationLoadoutAuthoritySnapshot = frozen; }
@@ -7632,8 +7637,118 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
 
 
         private string? ResolveCreationAdeptSkillSource(string name) =>
-            TryResolveSheetNamedSource("Skill", name, out var source) && source is not null && source.Name == name
+            ResolveCreationAdeptSkillSource(name, null);
+
+        private string? ResolveCreationAdeptSkillSource(string name, MagicProjectionPolicyDigest? policyDigest) =>
+            TryResolveSheetNamedSource("Skill", name, policyDigest, out var source) && source is not null && source.Name == name
                 ? source.SourceXml : null;
+
+        // One synchronous Project call owns this lazy scalar. It never retains a
+        // policy, receipt or source row, and disposal revokes an escaped callback.
+        private sealed class MagicProjectionPolicyDigest : IDisposable
+        {
+            private SourceDataContext? _context;
+            private SynchronousOperationScope? _operation;
+            private readonly int _threadId = Environment.CurrentManagedThreadId;
+            private readonly bool _operationOwnsInputs;
+            private string? _digest;
+
+            public MagicProjectionPolicyDigest(SourceDataContext context)
+            {
+                _context = context;
+                _operation = _activeSynchronousOperation;
+                _operationOwnsInputs = _operation?.Contains(context._sourceInputs) == true;
+            }
+
+            private bool HasOwner(SourceDataContext context) => ReferenceEquals(_context, context)
+                && Environment.CurrentManagedThreadId == _threadId
+                && ReferenceEquals(ActiveSourceInputs.Value, context._sourceInputs)
+                && ReferenceEquals(_activeSynchronousOperation, _operation)
+                && (_operation?.Contains(context._sourceInputs) == true) == _operationOwnsInputs;
+
+            private bool CanReuse(SourceDataContext context) => HasOwner(context)
+                && (_operation is null || _operationOwnsInputs)
+                && !context._sourceInputs.HasImmutableRetainedInputs7956
+                && context._sourceInputs.Accounting is null
+                && !context._readingSourcebooks800 && !context.UsesLegacyQualityKnowledgePolicy6530
+                && !context._sourceInputs.UsesLiteralAmendFilters
+                && context._sourceInputs.StandaloneSettings5691 is null
+                && context._sourceInputs.KarmaQualityPromptSchema is null
+                && ActiveCurrentCatalogTrace.Value is null;
+
+            public string? ResolveAdeptSkillSource(string name)
+            {
+                var context = _context;
+                if (context is null || !HasOwner(context))
+                {
+                    Dispose();
+                    return null;
+                }
+                string? source = context.ResolveCreationAdeptSkillSource(name, this);
+                if (HasOwner(context)) return source;
+                Dispose();
+                return null;
+            }
+
+            public bool TryResolve(SourceDataContext context, out string digest)
+            {
+                digest = string.Empty;
+                if (!HasOwner(context))
+                {
+                    Dispose();
+                    return false;
+                }
+                if (!CanReuse(context))
+                {
+                    _digest = null;
+                    // Retained admission, accounting and temporary/legacy reads
+                    // keep their existing path, including every cold obligation.
+                    return context.TryResolveRetainedSheetPolicyDigest10816(out digest);
+                }
+
+                // Enter can be nested and HasSourceDrift only reads a flag.
+                // Admit actual bytes, identities and membership on both sides.
+                if (!context._sourceInputs.TryAdmitReuse(context._catalog) || !CanReuse(context))
+                {
+                    _digest = null;
+                    return false;
+                }
+                bool completed = _digest is not null;
+                if (_digest is { } cached)
+                    digest = cached;
+                else
+                {
+                    if (!context.TryResolveCreationEffectivePolicy(out var policy) || policy is null)
+                        return false;
+                    digest = policy.PolicyDigest;
+                    // Policy success alone also describes unavailable consumers
+                    // and failed source subreads. Those observations stay cold.
+                    var limits = policy.Settings
+                        .Where(row => row.Domain == CharacterCreationPolicyDomain.SkillLimits).ToArray();
+                    completed = policy.BooksInputsDigest is not null
+                        && policy.Sources.All(source => source.ContentDigest is not null)
+                        && limits.Length == 3 && limits.All(row =>
+                            row.Disposition == CharacterCreationPolicyDisposition.Effective
+                            && row.Consumer == CharacterCreationPolicyConsumer.StandardPrioritySkills
+                            && row.IntegerValue.HasValue);
+                }
+                if (!context._sourceInputs.TryAdmitReuse(context._catalog) || !CanReuse(context))
+                {
+                    _digest = null;
+                    digest = string.Empty;
+                    return false;
+                }
+                if (completed) _digest = digest;
+                return true;
+            }
+
+            public void Dispose()
+            {
+                _digest = null;
+                _operation = null;
+                _context = null;
+            }
+        }
 
         public bool TryResolveCreationMagicResonanceAuthority(
             out CharacterCreationMagicResonanceAuthority authority)
@@ -7746,20 +7861,29 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 blockers)
             {
                 MysticAdeptPowerPointPolicy = powerPointPolicy,
-                ResolveAdeptSkillSource = ResolveCreationAdeptSkillSource,
                 PrePurchaseInputs = _sourceInputs.Accounting?.UsePrePurchaseInputs == true
             };
-            authority = CharacterCreationMagicResonanceAuthorityProjector.Project(
-                metatypes,
-                traditions,
-                streams,
-                powers,
-                spells,
-                forms,
-                qualities,
-                grantedGear,
-                projectionContext);
-            if (authority.IsAuthoritative && !_sourceInputs.HasSourceDrift)
+            using (var policyDigest = new MagicProjectionPolicyDigest(this))
+            {
+                authority = CharacterCreationMagicResonanceAuthorityProjector.Project(
+                    metatypes,
+                    traditions,
+                    streams,
+                    powers,
+                    spells,
+                    forms,
+                    qualities,
+                    grantedGear,
+                    projectionContext with { ResolveAdeptSkillSource = policyDigest.ResolveAdeptSkillSource });
+            }
+            // A named adept skill can detect a changed source during projection,
+            // after global blockers were collected. Discard the whole projection.
+            if (_sourceInputs.HasSourceDrift)
+            {
+                authority = CharacterCreationMagicResonanceAuthority.Unavailable;
+                return false;
+            }
+            if (authority.IsAuthoritative)
             {
                 var frozen = CopyMagicResonanceAuthority(authority);
                 lock (_completionProjectionSync) { _priorityMagicAuthoritySnapshot = frozen; }

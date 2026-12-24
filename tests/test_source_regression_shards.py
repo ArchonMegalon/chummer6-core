@@ -260,22 +260,29 @@ class SourceShardTests(unittest.TestCase):
         for batch in batches:
             self.assertEqual(1, len({row['fqn'] for row in batch}))
 
-    def test_slow_campaign_rows_run_with_their_original_ids_and_exact_names(self):
+    def test_slow_policy_rows_run_with_their_original_ids_and_exact_names(self):
         fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
         method = 'Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List'
-        cases = [case(f'{member}-{missing}', fixture, method, f'{method} ("{member}",{missing})')
-                 for member in ('Binding', 'RetainedIdentity') for missing in ('True', 'False')]
-        batches = shards.partition(cases)
-        self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)
-        self.assertEqual(batches, shards.partition(list(reversed(cases))))
-        for row, in batches:
-            escaped = row['display'].replace('(', r'\(').replace(')', r'\)')
-            self.assertEqual(f"(FullyQualifiedName={row['fqn']}&Name={escaped})", shards.test_filter([row]))
-            self.assertEqual({row['id']}, self.verify(trx([row]), [row]))
-        with self.assertRaises(ValueError):
-            self.verify(trx([cases[0]]), [cases[1]])
-        with self.assertRaisesRegex(ValueError, 'ambiguous DataRow'):
-            shards.partition([cases[0], {**cases[1], 'display': cases[0]['display'].swapcase()}])
+        campaign = [case(f'{member}-{missing}', fixture, method, f'{method} ("{member}",{missing})')
+                    for member in ('Binding', 'RetainedIdentity') for missing in ('True', 'False')]
+        method = 'ReceiptHistory4975_completed_display_mutation_retires_observation_after_restoration'
+        receipt = [case(f'receipt-{i}', fixture, method, f'{method} ("display-{i}")')
+                   for i in range(9)]
+        for cases in (campaign, receipt):
+            with self.subTest(method=cases[0]['fqn']):
+                batches = shards.partition(cases)
+                self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)
+                self.assertEqual(batches, shards.partition(list(reversed(cases))))
+                for row, in batches:
+                    escaped = row['display'].replace('(', r'\(').replace(')', r'\)')
+                    self.assertEqual(f"(FullyQualifiedName={row['fqn']}&Name={escaped})", shards.test_filter([row]))
+                    self.assertEqual({row['id']}, self.verify(trx([row]), [row]))
+                    with self.assertRaises(ValueError):
+                        self.verify(trx([{**row, 'display': row['display'] + ' changed'}]), [row])
+                with self.assertRaises(ValueError):
+                    self.verify(trx([cases[0]]), [cases[1]])
+                with self.assertRaisesRegex(ValueError, 'ambiguous DataRow'):
+                    shards.partition([cases[0], {**cases[1], 'display': cases[0]['display'].swapcase()}])
 
     def test_unsafe_filter_cannot_silently_change_selection(self):
         with self.assertRaisesRegex(ValueError, 'unsupported'):

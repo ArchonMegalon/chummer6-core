@@ -18,7 +18,13 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
     internal CharacterCreationCompleteAssessment FullAuthorityDiagnostic(
         CharacterCreationCompletionReviewInputs currentInputs, CharacterCreationCompletionReviewRequest currentRequest,
         Func<CharacterCreationCompleteAssessment> evaluate)
-        => ReuseDiagnostic(new { Inputs = currentInputs, Request = currentRequest }, evaluate,
+        // Typed graph digests admit the existing replay canonical reuse. Only this
+        // private key's composition changes; every check still captures both graphs.
+        => ReuseDiagnostic(() => CharacterCreationFinalizationDigest.Compute(new
+        {
+            Inputs = CharacterCreationFinalizationDigest.Compute(currentInputs),
+            Request = CharacterCreationFinalizationDigest.Compute(currentRequest)
+        }), evaluate,
             ref assessmentKey, ref assessmentJson);
 
     // Full and selected routes independently reconstruct their policy projection.
@@ -26,9 +32,10 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
     // This retains neither a witness admission nor executed consumer coverage.
     internal CharacterCreationCompleteAssessment AuthorityDiagnostic(object arguments,
         Func<CharacterCreationCompleteAssessment> evaluate)
-        => ReuseDiagnostic(arguments, evaluate, ref authorityDiagnosticKey, ref authorityDiagnosticJson);
+        => ReuseDiagnostic(() => CharacterCreationFinalizationDigest.Compute(arguments), evaluate,
+            ref authorityDiagnosticKey, ref authorityDiagnosticJson);
 
-    private CharacterCreationCompleteAssessment ReuseDiagnostic(object arguments,
+    private CharacterCreationCompleteAssessment ReuseDiagnostic(Func<string> argumentsDigest,
         Func<CharacterCreationCompleteAssessment> evaluate, ref string? retainedKey, ref byte[]? retainedJson)
     {
         if (Environment.CurrentManagedThreadId != assessmentThread) return evaluate();
@@ -37,7 +44,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         // cannot retain a diagnostic after any selection, source or policy edit.
         string Key() => CharacterCreationFinalizationDigest.Compute(new
         {
-            Arguments = CharacterCreationFinalizationDigest.Compute(arguments),
+            Arguments = argumentsDigest(),
             ExecutionInputs = CharacterCreationFinalizationDigest.Compute(Inputs),
             ExecutionRequest = CharacterCreationFinalizationDigest.Compute(request),
             HasNativeFocusSources1339

@@ -98,8 +98,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
         {
             if (!IsCurrentDisplayOwner(owners, expectedOwner, ownerLease))
                 return new(false, null, refused, WorkspaceOperationOutcome.Unavailable);
-            OwnerScope owner = expectedOwner.Owner.IsLocalSingleUser
-                ? expectedOwner.Owner : new(expectedOwner.Owner.NormalizedValue);
+            OwnerScope owner = NormalizeCurrentDisplayStorageOwner(expectedOwner.Owner);
             string directory = GetWorkspaceDirectory(owner);
             List<WorkspaceListItem> rows = [];
             if (TrySecureExistingWorkspaceDirectory(owner, recoverStaleTempFiles: false))
@@ -177,8 +176,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
         {
             if (!IsCurrentDisplayOwner(owners, expectedOwner, ownerLease))
                 return Refuse(RecoveryPhase.DisplayOwner);
-            OwnerScope owner = expectedOwner.Owner.IsLocalSingleUser
-                ? expectedOwner.Owner : new(expectedOwner.Owner.NormalizedValue);
+            OwnerScope owner = NormalizeCurrentDisplayStorageOwner(expectedOwner.Owner);
             if (!ValidRestoreOwner(owner) || TryGetPath(owner, id) is not { } path)
                 return Refuse(RecoveryPhase.DisplayOwnerPath);
             // Preserve Get's existing guarded owner-directory migration ordering.
@@ -290,7 +288,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                 observed = ReadWorkspaceUnderLease(owner, id, path, out ledger,
                     continuationRead: !ordinaryUnboundRead, reuseReadValidation: ordinaryUnboundRead,
                     privateClosureRead: !ordinaryUnboundRead, reuseCurrentCaptureForRead: !ordinaryUnboundRead, currentRead: currentRead,
-                    ordinaryRosterRead: ordinaryRosterRead);
+                    ordinaryRosterRead: ordinaryRosterRead, cancellation: cancellationToken, displayObservation: observation);
             }
             if (!observed.Success || observed.Value is not { LocalHistory: not null } stored)
                 return Refuse(RecoveryPhase.DisplayObservedRead, observed.Outcome);
@@ -497,6 +495,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
     {
         public object ParseSection(string sectionId, CharacterDocument document) => codec.ParseSection(sectionId, envelope);
     }
+
+    // Normalize only storage identity; owner-context stamps and leases remain exact.
+    private static OwnerScope NormalizeCurrentDisplayStorageOwner(OwnerScope owner)
+        => owner.IsLocalSingleUser ? owner : new(owner.NormalizedValue);
 
     private static bool IsCurrentDisplayOwner(IOwnerContextAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease ownerLease)

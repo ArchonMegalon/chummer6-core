@@ -59,11 +59,28 @@ public static class CharacterCreationCompletionDraftTransaction
     // collections are never retained or accepted by reference identity.
     internal static bool MatchesSettingsPolicy(CharacterCreationMysticAdeptPowerPointPolicy? policy)
     {
-        if (policy is null) return false;
+        if (policy is null || !TryGetExpectedSettingsPolicy(policy, out var expected)) return false;
+        return policy.SourceAnchorIds is not null
+            && (policy with { SourceAnchorIds = expected.SourceAnchorIds }) == expected
+            && policy.SourceAnchorIds.SequenceEqual(expected.SourceAnchorIds, StringComparer.Ordinal);
+    }
+
+    // Share only the private reconstruction; preserve IsValidPolicy's two digest
+    // comparisons, freshly serializing both current policies in the same order.
+    internal static bool MatchesCanonicalSettingsPolicy(CharacterCreationMysticAdeptPowerPointPolicy? policy)
+        => policy is not null
+        && TryGetExpectedSettingsPolicy(policy, out var expected)
+        && CharacterCreationMagicResonanceDigest.EqualsFixedTime(policy.PolicyDigest, expected.PolicyDigest)
+        && CharacterCreationMagicResonanceDigest.EqualsFixedTime(
+            CharacterCreationMagicResonanceDigest.Compute(policy), CharacterCreationMagicResonanceDigest.Compute(expected));
+
+    private static bool TryGetExpectedSettingsPolicy(CharacterCreationMysticAdeptPowerPointPolicy policy,
+        out CharacterCreationMysticAdeptPowerPointPolicy expected)
+    {
+        expected = null!;
         var operation = currentValidation;
         var key = (policy.SettingsProfileId, policy.SettingsInputsDigest,
             policy.CanonicalSourceXml, policy.RetainedSettingsFile);
-        CharacterCreationMysticAdeptPowerPointPolicy expected;
         bool hit = operation is not null && operation.SettingsPolicies.TryGetValue(key, out _);
         if (hit)
             expected = operation!.SettingsPolicies[key];
@@ -82,9 +99,7 @@ public static class CharacterCreationCompletionDraftTransaction
             }
         }
         CharacterCreationCompletionCost3340.Log.Checkpoint(hit ? 108153 : 108152);
-        return policy.SourceAnchorIds is not null
-            && (policy with { SourceAnchorIds = expected.SourceAnchorIds }) == expected
-            && policy.SourceAnchorIds.SequenceEqual(expected.SourceAnchorIds, StringComparer.Ordinal);
+        return true;
     }
 
     // Reconstruct only the deterministic observation of exact immutable source

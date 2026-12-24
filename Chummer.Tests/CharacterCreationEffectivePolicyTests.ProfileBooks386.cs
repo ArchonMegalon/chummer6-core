@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
@@ -21,6 +23,250 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
     private static CharacterCreationCompleteObligation Domain386(CharacterCreationCompleteAssessment assessment, D domain)
         => assessment.Obligations.Single(row => row.Kind == K.PolicyDomain && row.Domain == domain);
+
+    private static CharacterCreationMysticAdeptPowerPointPolicy CanonicalSettingsPolicy386()
+    {
+        Assert.IsTrue(CharacterCreationBootstrapProfiles.TryResolveCanonicalSettingsProfileId(
+            CharacterCreationBuildMethods.Priority, out string profileId));
+        byte[] bytes = File.ReadAllBytes(Path.Combine(ReadyContext.FindCoreRoot(), "Chummer", "data",
+            CharacterCreationBootstrapProfiles.SettingsSourceFile(profileId)));
+        using var stream = new MemoryStream(bytes);
+        string xml = XDocument.Load(stream).Root!.Element("settings")!.Elements("setting")
+            .Single(row => row.Element("id")!.Value == profileId).ToString(SaveOptions.DisableFormatting);
+        string digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes));
+        Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(profileId, digest, xml, out var policy));
+        return policy!;
+    }
+
+    private static void AssertCanonicalSettingsPolicy386(CharacterCreationMysticAdeptPowerPointPolicy? policy,
+        bool expected)
+    {
+        Assert.AreEqual(expected, CharacterCreationMysticAdeptPowerPointRules.IsValidPolicy(policy));
+        Assert.AreEqual(expected, CharacterCreationCompletionDraftTransaction.MatchesCanonicalSettingsPolicy(policy));
+    }
+
+    private static Dictionary<(string Profile, string Inputs, string Xml, CharacterRetainedSettingsFile? File),
+        CharacterCreationMysticAdeptPowerPointPolicy> SettingsPolicyCache386(IDisposable operation)
+        => (Dictionary<(string, string, string, CharacterRetainedSettingsFile?), CharacterCreationMysticAdeptPowerPointPolicy>)
+            operation.GetType().GetField("SettingsPolicies", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(operation)!;
+
+    private static int SettingsPolicyCharacters386(IDisposable operation)
+        => (int)operation.GetType().GetField("SettingsPolicyCharacters", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(operation)!;
+
+    [TestMethod]
+    public void Complete386_Canonical_settings_policy_shares_reconstruction_rechecks_changes_and_disposes_scope()
+    {
+        var source = CanonicalSettingsPolicy386();
+        AssertCanonicalSettingsPolicy386(null, false);
+        AssertCanonicalSettingsPolicy386(source, true); // Cold, outside an operation.
+        var xml = XElement.Parse(source.CanonicalSourceXml, LoadOptions.PreserveWhitespace);
+        xml.Element("karmacost")!.SetElementValue("karmamysadpp", source.KarmaPerPowerPoint + 1);
+        string changedXml = xml.ToString(SaveOptions.DisableFormatting);
+        Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(source.SettingsProfileId,
+            source.SettingsInputsDigest, changedXml, out var changed));
+        var operation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+        var cache = SettingsPolicyCache386(operation);
+        CharacterCreationMysticAdeptPowerPointPolicy reconstructed;
+        using (operation)
+        {
+            Assert.AreEqual(0, cache.Count);
+            Assert.AreEqual(0, SettingsPolicyCharacters386(operation));
+            Assert.IsTrue(CharacterCreationCompletionDraftTransaction.MatchesSettingsPolicy(source));
+            reconstructed = cache.Values.Single();
+            Assert.AreNotSame(source, reconstructed);
+            Assert.AreNotSame(source.SourceAnchorIds, reconstructed.SourceAnchorIds);
+            AssertCanonicalSettingsPolicy386(source, true);
+            AssertCanonicalSettingsPolicy386(null, false);
+            Assert.AreSame(reconstructed, cache.Values.Single());
+            Assert.AreEqual(source.CanonicalSourceXml.Length, SettingsPolicyCharacters386(operation));
+
+            // A new source key cannot lend its reconstructed price to stale caller fields.
+            AssertCanonicalSettingsPolicy386(source with { CanonicalSourceXml = changedXml }, false);
+            AssertCanonicalSettingsPolicy386(changed, true);
+            Assert.IsTrue(CharacterCreationCompletionDraftTransaction.MatchesSettingsPolicy(changed));
+            AssertCanonicalSettingsPolicy386(source, true);
+            Assert.AreEqual(2, cache.Count);
+            Assert.AreEqual(source.CanonicalSourceXml.Length + changedXml.Length, SettingsPolicyCharacters386(operation));
+            Assert.AreSame(reconstructed, cache.Values.Single(row => row.CanonicalSourceXml == source.CanonicalSourceXml));
+        }
+        Assert.AreEqual(0, cache.Count);
+        Assert.AreEqual(0, SettingsPolicyCharacters386(operation));
+        Assert.IsNull(typeof(CharacterCreationCompletionDraftTransaction)
+            .GetField("currentValidation", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null));
+        AssertCanonicalSettingsPolicy386(source, true);
+        Assert.AreEqual(0, cache.Count);
+        using var next = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+        Assert.AreEqual(0, SettingsPolicyCache386(next).Count);
+        Assert.AreEqual(0, SettingsPolicyCharacters386(next));
+        AssertCanonicalSettingsPolicy386(source, true);
+        Assert.AreNotSame(reconstructed, SettingsPolicyCache386(next).Values.Single());
+    }
+
+    [TestMethod]
+    public void Complete386_Canonical_settings_policy_rejects_tampering_cold_and_warm_even_when_resealed()
+    {
+        var source = CanonicalSettingsPolicy386();
+        string drift = CharacterCreationMagicResonanceDigest.ComputeUtf8("complete386-different-settings");
+        CharacterCreationMysticAdeptPowerPointPolicy[] tampered =
+        [
+            source with { KarmaPerPowerPoint = source.KarmaPerPowerPoint + 1 },
+            source with { PrioritySpellsAsPowerPoints = !source.PrioritySpellsAsPowerPoints },
+            source with { UsesSeparateMagicAttribute = !source.UsesSeparateMagicAttribute },
+            source with { CanonicalSourceXmlDigest = drift },
+            source with { SourceAnchorIds = [] },
+            source with { SourceAnchorIds = source.SourceAnchorIds.Reverse().ToArray() },
+            source with { SourceAnchorIds = [.. source.SourceAnchorIds, "unverified"] },
+            source with { SourceAnchorIds = null! }
+        ];
+        CharacterCreationMysticAdeptPowerPointPolicy[] invalid =
+        [
+            .. tampered,
+            .. tampered.Select(policy => policy with
+                { PolicyDigest = CharacterCreationMysticAdeptPowerPointRules.ComputePolicyDigest(policy) }),
+            source with { PolicyDigest = drift },
+            source with { PolicyDigest = string.Empty },
+            source with { SettingsInputsDigest = drift },
+            source with { SettingsInputsDigest = "invalid" },
+            source with { SettingsProfileId = source.SettingsProfileId + "-other" },
+            source with { CanonicalSourceXml = "<setting>" },
+            source with { CanonicalSourceXml = source.CanonicalSourceXml + "\n" }
+        ];
+        foreach (var policy in invalid) AssertCanonicalSettingsPolicy386(policy, false);
+        using var operation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+        AssertCanonicalSettingsPolicy386(source, true);
+        foreach (var policy in invalid)
+        {
+            AssertCanonicalSettingsPolicy386(policy, false);
+            AssertCanonicalSettingsPolicy386(source, true);
+        }
+
+        // A genuine new input digest is valid once its entire policy is reconstructed.
+        Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(source.SettingsProfileId,
+            drift, source.CanonicalSourceXml, out var changedInputs));
+        AssertCanonicalSettingsPolicy386(changedInputs, true);
+        var roundTrip = JsonSerializer.Deserialize<CharacterCreationMysticAdeptPowerPointPolicy>(JsonSerializer.Serialize(source));
+        Assert.AreNotSame(source.SourceAnchorIds, roundTrip!.SourceAnchorIds);
+        AssertCanonicalSettingsPolicy386(roundTrip, true);
+    }
+
+    [TestMethod]
+    public void Complete386_Canonical_settings_policy_freshly_serializes_mutable_anchors_after_warm_lookup()
+    {
+        var source = CanonicalSettingsPolicy386();
+        var anchors = source.SourceAnchorIds.ToList();
+        var policy = source with { SourceAnchorIds = anchors };
+        AssertCanonicalSettingsPolicy386(policy, true);
+        using var operation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+        AssertCanonicalSettingsPolicy386(policy, true);
+        var reconstructed = SettingsPolicyCache386(operation).Values.Single();
+        string originalAnchor = anchors[0];
+        anchors[0] = originalAnchor + "-changed";
+        AssertCanonicalSettingsPolicy386(policy, false);
+        var resealed = policy with { PolicyDigest = CharacterCreationMysticAdeptPowerPointRules.ComputePolicyDigest(policy) };
+        AssertCanonicalSettingsPolicy386(resealed, false);
+        anchors[0] = originalAnchor;
+        AssertCanonicalSettingsPolicy386(policy, true);
+        AssertCanonicalSettingsPolicy386(resealed, false);
+        anchors.Reverse();
+        AssertCanonicalSettingsPolicy386(policy, false);
+        anchors.Reverse();
+        anchors.Add(originalAnchor);
+        AssertCanonicalSettingsPolicy386(policy, false);
+        anchors.RemoveAt(anchors.Count - 1);
+        AssertCanonicalSettingsPolicy386(policy, true);
+        Assert.AreSame(reconstructed, SettingsPolicyCache386(operation).Values.Single());
+        CollectionAssert.AreEqual(source.SourceAnchorIds.ToArray(), reconstructed.SourceAnchorIds.ToArray());
+        Assert.AreEqual(source.CanonicalSourceXml.Length, SettingsPolicyCharacters386(operation));
+    }
+
+    [TestMethod]
+    public void Complete386_Canonical_settings_policy_binds_retained_file_identity_and_refuses_xml_mismatch()
+    {
+        var source = CanonicalSettingsPolicy386();
+        // Derive a standalone file from the shipped profile, preserving its rules.
+        var settings = XElement.Parse(source.CanonicalSourceXml, LoadOptions.PreserveWhitespace);
+        settings.Name = "settings";
+        settings.SetElementValue("id", Guid.Empty.ToString("D"));
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-complete386-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string path = Path.Combine(directory, "complete386.xml");
+            settings.Save(path, SaveOptions.DisableFormatting);
+            byte[] bytes = File.ReadAllBytes(path);
+            using var stream = new MemoryStream(bytes);
+            var canonical = XElement.Load(stream, LoadOptions.PreserveWhitespace);
+            canonical.Name = "setting";
+            var file = new CharacterRetainedSettingsFile(CharacterRetainedSettingsFile.LegacyNamespace,
+                Path.GetFileName(path), "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                canonical.Element("id")!.Value, canonical.Element("name")!.Value);
+            Assert.IsTrue(file.IsSelectedBy(file.FileName));
+            Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(file.FileName, file.SourceSha256,
+                canonical.ToString(SaveOptions.DisableFormatting), file, out var retained));
+            AssertCanonicalSettingsPolicy386(retained, true);
+            var wrongName = new XElement(canonical);
+            wrongName.SetElementValue("name", file.AuthorProvidedName + "-other");
+            CharacterRetainedSettingsFile[] invalidFiles =
+            [
+                file with { Namespace = "other/settings" }, file with { FileName = "other.xml" },
+                file with { SourceSha256 = "invalid" }, file with { AuthorProvidedId = source.SettingsProfileId },
+                file with { AuthorProvidedName = file.AuthorProvidedName + "-other" }
+            ];
+            CharacterCreationMysticAdeptPowerPointPolicy[] invalid =
+            [
+                .. invalidFiles.Select(value => retained! with { RetainedSettingsFile = value }),
+                retained! with { RetainedSettingsFile = null },
+                retained! with { CanonicalSourceXml = wrongName.ToString(SaveOptions.DisableFormatting) },
+                retained! with { CanonicalSourceXml = source.CanonicalSourceXml }
+            ];
+            foreach (var policy in invalid) AssertCanonicalSettingsPolicy386(policy, false);
+            using var operation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+            AssertCanonicalSettingsPolicy386(retained, true);
+            var cache = SettingsPolicyCache386(operation);
+            var reconstructed = cache.Values.Single();
+            AssertCanonicalSettingsPolicy386(retained! with { RetainedSettingsFile = file with { } }, true);
+            Assert.AreSame(reconstructed, cache.Values.Single());
+            foreach (var policy in invalid)
+            {
+                AssertCanonicalSettingsPolicy386(policy, false);
+                AssertCanonicalSettingsPolicy386(policy with
+                    { PolicyDigest = CharacterCreationMysticAdeptPowerPointRules.ComputePolicyDigest(policy) }, false);
+            }
+            // A different well-formed file identity changes the policy digest and cache key.
+            var changedFile = file with { SourceSha256 = source.SettingsInputsDigest };
+            Assert.AreNotEqual(file.SourceSha256, changedFile.SourceSha256);
+            AssertCanonicalSettingsPolicy386(retained! with { RetainedSettingsFile = changedFile }, false);
+            Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(file.FileName, file.SourceSha256,
+                retained!.CanonicalSourceXml, changedFile, out var changed));
+            AssertCanonicalSettingsPolicy386(changed, true);
+            AssertCanonicalSettingsPolicy386(retained, true);
+            Assert.AreEqual(2, cache.Count);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [TestMethod]
+    public void Complete386_Canonical_settings_policy_remains_valid_when_operation_cache_is_full()
+    {
+        var source = CanonicalSettingsPolicy386();
+        using var operation = CharacterCreationCompletionDraftTransaction.BeginValidationOperation();
+        int retainedCharacters = 0;
+        for (int i = 0; i < 6; i++)
+        {
+            var xml = XElement.Parse(source.CanonicalSourceXml, LoadOptions.PreserveWhitespace);
+            xml.SetElementValue("name", "Complete386 " + i);
+            string canonicalXml = xml.ToString(SaveOptions.DisableFormatting);
+            Assert.IsTrue(CharacterCreationMysticAdeptPowerPointRules.TryCreatePolicy(source.SettingsProfileId,
+                source.SettingsInputsDigest, canonicalXml, out var policy));
+            AssertCanonicalSettingsPolicy386(policy, true);
+            AssertCanonicalSettingsPolicy386(policy! with { KarmaPerPowerPoint = policy.KarmaPerPowerPoint + 1 }, false);
+            AssertCanonicalSettingsPolicy386(policy, true);
+            if (i < 4) retainedCharacters += canonicalXml.Length;
+            Assert.AreEqual(Math.Min(i + 1, 4), SettingsPolicyCache386(operation).Count);
+            Assert.AreEqual(retainedCharacters, SettingsPolicyCharacters386(operation));
+        }
+    }
 
     [TestMethod]
     [DataRow("core", CharacterCreationBuildMethods.Priority)]

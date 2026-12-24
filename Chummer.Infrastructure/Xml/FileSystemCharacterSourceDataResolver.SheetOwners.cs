@@ -11,13 +11,17 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     private sealed partial class SourceDataContext : ICharacterSheetOwnerSourceContext
     {
         public bool TryResolveSheetOwnerSource(string kind, Guid sourceId, out CharacterSheetOwnerSource? source)
+            => TryResolveSheetOwnerSource(kind, sourceId, null, out source);
+
+        private bool TryResolveSheetOwnerSource(string kind, Guid sourceId,
+            MagicProjectionPolicyDigest? policyDigest, out CharacterSheetOwnerSource? source)
         {
             using IDisposable scope = _sourceInputs.Enter();
             source = null;
             var key = RetainedSheetSourceKey10809(kind, sourceId.ToString("D"), false);
             if (key is not null && TryReadRetainedSheetSource10809(key, out source)) return true;
             bool resolved = TryResolveSheetOwnerRow7573(kind, sourceId, out var row, out var name, out var book)
-                && SheetReceipt(kind, sourceId, name, book, SheetLocation(kind).File, row!, out source);
+                && SheetReceipt(kind, sourceId, name, book, SheetLocation(kind).File, row!, policyDigest, out source);
             if (resolved) RetainSheetSource10809(key, source);
             return resolved;
         }
@@ -130,11 +134,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         }
 
         public bool TryResolveSheetNamedSource(string kind, string identity, out CharacterSheetOwnerSource? source)
+            => TryResolveSheetNamedSource(kind, identity, null, out source);
+
+        private bool TryResolveSheetNamedSource(string kind, string identity,
+            MagicProjectionPolicyDigest? policyDigest, out CharacterSheetOwnerSource? source)
         {
             using IDisposable scope = _sourceInputs.Enter();
             source = null;
             return TryResolveSheetNamedSourceId7573(kind, identity, out var sourceId)
-                && TryResolveSheetOwnerSource(kind, sourceId, out source);
+                && TryResolveSheetOwnerSource(kind, sourceId, policyDigest, out source);
         }
 
         // A retained runner can include the same gear in hundreds of packages.
@@ -338,11 +346,18 @@ public sealed partial class FileSystemCharacterSourceDataResolver
 
         private bool SheetReceipt(string kind, Guid id, string name, string book, string file,
             XElement row, out CharacterSheetOwnerSource? source)
+            => SheetReceipt(kind, id, name, book, file, row, null, out source);
+
+        private bool SheetReceipt(string kind, Guid id, string name, string book, string file,
+            XElement row, MagicProjectionPolicyDigest? policyDigestProvider, out CharacterSheetOwnerSource? source)
         {
             source = null;
+            string policyDigest;
             if (!TryComputeEffectiveInputDigest(_catalog, file, out var digest)
                 || !TryComputeSelectedCustomDataInputsDigestFor(_customDirectories, file, out var custom)
-                || !TryResolveRetainedSheetPolicyDigest10816(out var policyDigest)
+                || !(policyDigestProvider is null
+                    ? TryResolveRetainedSheetPolicyDigest10816(out policyDigest)
+                    : policyDigestProvider.TryResolve(this, out policyDigest))
                 || _sourceInputs.HasSourceDrift) return false;
             source = new(kind, id, name, book, row.ToString(SaveOptions.DisableFormatting),
                 digest, custom, _rawProfileInputsDigest, policyDigest);

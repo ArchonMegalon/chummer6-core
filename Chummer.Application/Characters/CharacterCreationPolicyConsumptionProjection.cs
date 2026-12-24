@@ -111,7 +111,8 @@ internal static class CharacterCreationPolicyConsumptionProjection
 
     internal static CharacterCreationPolicyConsumption? FromSelected(CharacterCreationSelectedCompletionWitness witness,
         CharacterCreationCompletionReviewRequest request, CharacterCreationSelectedCompletionEvaluation result,
-        CharacterCreationCompletionOriginalSelections original, IReadOnlyList<CharacterContactRuleEffect> effects)
+        CharacterCreationCompletionOriginalSelections original, IReadOnlyList<CharacterContactRuleEffect> effects,
+        CharacterCreationSelectedSkillReplay5777? skillReplay = null)
     {
         if (witness.EffectivePolicy?.SettingObservations is null) return null;
         var values = new Dictionary<CharacterCreationSettingConsumer, object?>
@@ -134,7 +135,7 @@ internal static class CharacterCreationPolicyConsumptionProjection
             CharacterCreationSelectedPolicyProjection.SkillGroupExecutions(witness.EffectivePolicy, witness.Skills,
                 request.Selections, result.Skills, result.Qualities,
                 (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
-                CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema)));
+                CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema), skillReplay));
     }
 
     // The result fields here are the same common fields checked by MatchesFullReview.

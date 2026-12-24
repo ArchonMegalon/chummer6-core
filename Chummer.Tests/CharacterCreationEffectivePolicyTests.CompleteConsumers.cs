@@ -15,6 +15,279 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public void Complete6237_Full_authority_reuses_equivalent_arguments_and_reevaluates_shifted_requests(bool replay)
+    {
+        using var context = Complete6237_Context();
+        var prepared = PrepareSourcebooks800(context);
+        var inputs = prepared.Inputs;
+        var request = Complete6237_Request(inputs) with { PolicyRequirement = CharacterCreationPolicyRequirement.SkillLimits };
+        var shifted = request with { PolicyRequirement = CharacterCreationPolicyRequirement.None };
+        foreach (var successful in new[] { request, shifted })
+        {
+            var reviewed = CharacterCreationCompletionReviewService.Review(inputs, successful, ruleSources: prepared.Execution);
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, reviewed.Outcome, string.Join(",", reviewed.Blockers));
+            Assert.IsFalse(reviewed.Value!.CompleteAssessment!.SatisfiesComplete);
+        }
+        var execution = prepared.Execution.Resolve(inputs, request, default);
+        Assert.IsNotNull(execution);
+        using var canonicalReuse = Complete6237_BeginReplayCanonicalReuse(replay);
+        int evaluations = 0;
+        CharacterCreationCompleteAssessment Evaluate(CharacterCreationCompletionReviewInputs currentInputs,
+            CharacterCreationCompletionReviewRequest currentRequest)
+        {
+            evaluations++;
+            return CharacterCreationCompleteAssessmentService.FromFullAuthority(currentInputs, currentRequest);
+        }
+        var first = execution.FullAuthorityDiagnostic(inputs, request, () => Evaluate(inputs, request));
+        var equivalentInputs = inputs with { Skills = inputs.Skills with { Allocations = inputs.Skills.Allocations.ToArray() } };
+        var equivalentRequest = request with { Selections = request.Selections with
+            { AttributeAllocations = request.Selections.AttributeAllocations.ToArray() } };
+        var second = execution.FullAuthorityDiagnostic(equivalentInputs, equivalentRequest,
+            () => Evaluate(equivalentInputs, equivalentRequest));
+        Assert.AreEqual(1, evaluations, "Equal current graphs may reuse one execution across distinct calls and objects.");
+        Assert.AreNotSame(first, second);
+        Assert.AreEqual(JsonSerializer.Serialize(first), JsonSerializer.Serialize(second));
+        Assert.AreEqual(request.InputsSnapshotDigest, shifted.InputsSnapshotDigest);
+        Assert.AreEqual(request.EffectivePolicyDigest, shifted.EffectivePolicyDigest);
+        Assert.AreEqual(request.RuleSourceCaptureDigest, shifted.RuleSourceCaptureDigest);
+        var changed = execution.FullAuthorityDiagnostic(inputs, shifted, () => Evaluate(inputs, shifted));
+        Assert.AreEqual(2, evaluations, "Unchanged snapshot/policy/source pins cannot identify a different request.");
+        Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(shifted), changed.RequestDigest);
+        Assert.AreNotEqual(first.RequestDigest, changed.RequestDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, shifted)),
+            JsonSerializer.Serialize(changed));
+        execution.FullAuthorityDiagnostic(inputs, shifted, () => Evaluate(inputs, shifted));
+        Assert.AreEqual(2, evaluations);
+        var shiftedSelections = shifted with { Selections = shifted.Selections with
+            { KarmaToReserve = shifted.Selections.KarmaToReserve + 1 } };
+        var selected = execution.FullAuthorityDiagnostic(inputs, shiftedSelections, () => Evaluate(inputs, shiftedSelections));
+        Assert.AreEqual(3, evaluations, "A selection change must also invalidate unchanged snapshot/policy/source pins.");
+        Assert.AreNotEqual(changed.SelectionsDigest, selected.SelectionsDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, shiftedSelections)),
+            JsonSerializer.Serialize(selected));
+        execution.FullAuthorityDiagnostic(inputs, shiftedSelections, () => Evaluate(inputs, shiftedSelections));
+        Assert.AreEqual(3, evaluations);
+        execution.FullAuthorityDiagnostic(inputs, request, () => Evaluate(inputs, request));
+        Assert.AreEqual(4, evaluations, "Returning to earlier arguments must not borrow the latest snapshot.");
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void Complete6237_Full_authority_reads_supplied_nested_selection_and_source_graphs(bool replay, bool source)
+    {
+        using var context = Complete6237_Context();
+        var prepared = PrepareSourcebooks800(context);
+        var spells = prepared.Inputs.Magic.Selections.Spells.ToList();
+        var sources = prepared.Inputs.EffectivePolicy!.Sources.ToList();
+        var inputs = prepared.Inputs with
+        {
+            Magic = prepared.Inputs.Magic with { Selections = prepared.Inputs.Magic.Selections with { Spells = spells } },
+            EffectivePolicy = prepared.Inputs.EffectivePolicy with { Sources = sources }
+        };
+        var request = Complete6237_Request(inputs);
+        var execution = prepared.Execution.Resolve(inputs, request, default);
+        Assert.IsNotNull(execution);
+        using var canonicalReuse = Complete6237_BeginReplayCanonicalReuse(replay);
+        int evaluations = 0;
+        CharacterCreationCompleteAssessment Evaluate()
+        {
+            evaluations++;
+            return CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request);
+        }
+        string before = CharacterCreationFinalizationDigest.Compute(inputs);
+        string requestBefore = JsonSerializer.Serialize(request);
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(1, evaluations);
+        // Mutate the lists actually supplied, retaining every advertised digest.
+        if (source)
+        {
+            Assert.IsTrue(sources.Count > 1);
+            sources.RemoveAt(0);
+        }
+        else
+        {
+            Assert.IsTrue(spells.Count > 0);
+            spells.RemoveAt(0);
+        }
+        Assert.AreNotEqual(before, CharacterCreationFinalizationDigest.Compute(inputs));
+        Assert.AreEqual(prepared.Inputs.SnapshotDigest, inputs.SnapshotDigest);
+        Assert.AreEqual(prepared.Inputs.Magic.SnapshotDigest, inputs.Magic.SnapshotDigest);
+        Assert.AreEqual(prepared.Inputs.EffectivePolicy.PolicyDigest, inputs.EffectivePolicy.PolicyDigest);
+        Assert.AreEqual(prepared.Inputs.RuleSourceCaptureDigest, inputs.RuleSourceCaptureDigest);
+        Assert.AreEqual(requestBefore, JsonSerializer.Serialize(request), "Only the supplied input graph changed.");
+        var changed = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(2, evaluations);
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request)),
+            JsonSerializer.Serialize(changed));
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(2, evaluations, "The newly evaluated, stable graph may be reused.");
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void Complete6237_Full_authority_tracks_execution_graphs_even_when_supplied_arguments_are_unchanged(
+        bool replay, bool mutateRequest)
+    {
+        using var context = Complete6237_Context();
+        var prepared = PrepareSourcebooks800(context);
+        var inputs = prepared.Inputs;
+        var request = Complete6237_Request(inputs);
+        var retainedRequest = Complete6237_Request(inputs);
+        var retainedSpells = retainedRequest.Selections.MagicSelections.Spells.ToList();
+        Assert.IsTrue(retainedSpells.Count > 0);
+        retainedRequest = retainedRequest with { Selections = retainedRequest.Selections with
+            { MagicSelections = retainedRequest.Selections.MagicSelections with { Spells = retainedSpells } } };
+        var execution = prepared.Execution.Resolve(inputs, retainedRequest, default);
+        Assert.IsNotNull(execution);
+        var sources = execution.Inputs.EffectivePolicy!.Sources as IList<CharacterCreationPolicySource>;
+        Assert.IsNotNull(sources);
+        Assert.IsTrue(sources.Count > 1);
+        Assert.AreNotSame<object>(inputs.EffectivePolicy!.Sources, sources);
+        using var canonicalReuse = Complete6237_BeginReplayCanonicalReuse(replay);
+        string supplied = JsonSerializer.Serialize(new { inputs, request });
+        string snapshot = execution.Inputs.SnapshotDigest;
+        string policy = execution.Inputs.EffectivePolicy.PolicyDigest;
+        int evaluations = 0;
+        CharacterCreationCompleteAssessment Evaluate()
+        {
+            evaluations++;
+            return CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request);
+        }
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(1, evaluations);
+        if (mutateRequest) retainedSpells.RemoveAt(0);
+        else (sources[0], sources[1]) = (sources[1], sources[0]);
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(2, evaluations, "The retained execution graph is an independent diagnostic dependency.");
+        Assert.AreEqual(snapshot, execution.Inputs.SnapshotDigest);
+        Assert.AreEqual(policy, execution.Inputs.EffectivePolicy.PolicyDigest);
+        Assert.AreEqual(supplied, JsonSerializer.Serialize(new { inputs, request }));
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(2, evaluations);
+    }
+
+    [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(false, true)]
+    [DataRow(true, false)]
+    [DataRow(true, true)]
+    public void Complete6237_Full_authority_does_not_retain_graph_mutated_before_or_after_evaluation(
+        bool afterEvaluation, bool mutateExecution)
+    {
+        using var context = Complete6237_Context();
+        var prepared = PrepareSourcebooks800(context);
+        var spells = prepared.Inputs.Magic.Selections.Spells.ToList();
+        Assert.IsTrue(spells.Count > 0);
+        var inputs = prepared.Inputs with
+            { Magic = prepared.Inputs.Magic with { Selections = prepared.Inputs.Magic.Selections with { Spells = spells } } };
+        var request = Complete6237_Request(inputs);
+        var execution = prepared.Execution.Resolve(inputs, request, default);
+        Assert.IsNotNull(execution);
+        var sources = execution.Inputs.EffectivePolicy!.Sources as IList<CharacterCreationPolicySource>;
+        Assert.IsNotNull(sources);
+        Assert.IsTrue(sources.Count > 1);
+        using var canonicalReuse = Complete6237_BeginReplayCanonicalReuse(true);
+        string requestBefore = JsonSerializer.Serialize(request);
+        int evaluations = 0;
+        void Mutate()
+        {
+            if (mutateExecution) (sources[0], sources[1]) = (sources[1], sources[0]);
+            else spells.RemoveAt(0);
+        }
+        CharacterCreationCompleteAssessment Evaluate()
+        {
+            evaluations++;
+            if (evaluations == 1 && !afterEvaluation) Mutate();
+            var result = CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request);
+            if (evaluations == 1 && afterEvaluation) Mutate();
+            return result;
+        }
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(1, evaluations);
+        var stable = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(2, evaluations, "Mutation across evaluation must prevent publication under either graph.");
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request)),
+            JsonSerializer.Serialize(stable));
+        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(2, evaluations);
+        Assert.AreEqual(prepared.Inputs.SnapshotDigest, inputs.SnapshotDigest);
+        Assert.AreEqual(prepared.Inputs.SnapshotDigest, execution.Inputs.SnapshotDigest);
+        Assert.AreEqual(requestBefore, JsonSerializer.Serialize(request));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Complete6237_Full_authority_returned_graphs_cannot_poison_retained_snapshot(bool replay)
+    {
+        using var context = Complete6237_Context();
+        var prepared = PrepareSourcebooks800(context);
+        var inputs = prepared.Inputs;
+        var request = Complete6237_Request(inputs);
+        var execution = prepared.Execution.Resolve(inputs, request, default);
+        Assert.IsNotNull(execution);
+        using var canonicalReuse = Complete6237_BeginReplayCanonicalReuse(replay);
+        int evaluations = 0;
+        CharacterCreationCompleteAssessment Evaluate()
+        {
+            evaluations++;
+            return CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request);
+        }
+        var first = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        string expected = JsonSerializer.Serialize(first);
+        var firstRows = first.Obligations as IList<CharacterCreationCompleteObligation>;
+        Assert.IsNotNull(firstRows);
+        Assert.IsTrue(firstRows.Count > 1);
+        firstRows[0] = firstRows[1];
+        var second = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(second));
+        Assert.AreNotSame(first.Obligations, second.Obligations);
+        var secondRows = second.Obligations as IList<CharacterCreationCompleteObligation>;
+        Assert.IsNotNull(secondRows);
+        secondRows[0] = secondRows[1];
+        var third = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(third));
+        Assert.AreNotSame(second.Obligations, third.Obligations);
+        Assert.AreEqual(1, evaluations, "Both the first return and deserialized cache hits must be detached.");
+        Assert.AreEqual(CharacterCreationCompletePhase.Authority, third.Phase);
+        Assert.IsFalse(third.SatisfiesComplete);
+    }
+
+    private static ReadyContext Complete6237_Context()
+        => ReadyContext.Create(includeGearReview: true, includeSkillPurchase: true,
+            qualityName: "Ambidextrous", talentValue: "Magician", prepareSource: _ => { });
+
+    private static CharacterCreationCompletionReviewRequest Complete6237_Request(CharacterCreationCompletionReviewInputs inputs)
+    {
+        var request = SourcebookRequest800(inputs);
+        // Keep proposed selections independent of the observed selections so an
+        // input mutation cannot invalidate reuse merely through a request alias.
+        return request with { Selections = request.Selections with
+            { MagicSelections = request.Selections.MagicSelections with { Spells = request.Selections.MagicSelections.Spells.ToArray() } } };
+    }
+
+    private static IDisposable? Complete6237_BeginReplayCanonicalReuse(bool enabled)
+    {
+        if (!enabled) return null;
+        // Contracts exposes this internal operation only to Application. Invoke
+        // the operation itself; no private cache fields or authority are copied.
+        var begin = typeof(CharacterCreationFinalizationDigest).GetMethod("BeginReplayCanonicalReuse",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.IsNotNull(begin);
+        return (IDisposable)begin.Invoke(null, null)!;
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void Consumers520_Mystic_exchange_uses_actual_magic_execution_and_cold_replay(bool exchange)
     {
         using var context = MagicContext384("Mystic Adept", exchange: exchange);

@@ -394,9 +394,16 @@ internal static class CharacterCreationSelectedCompletionEvaluator
             if (preservation.Count != 0) return new(CharacterCreationFoundationOutcomes.Blocked, null, preservation);
             bool captureSkillExecution = witness.EffectivePolicy?.SettingObservations?.Schema
                 == CharacterCreationSettingsObservation.SchemaV2;
-            var skillsResult = CharacterCreationSkillsService.PreviewCompletionPurchases(witness.Skills,
+            bool projectFundedGroups = CharacterCreationSkillsService.ProjectFundedSkillGroups(
+                request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema);
+            CharacterCreationSelectedSkillReplay5777? skillReplay = captureSkillExecution
+                && choices.SkillKarmaPurchases is not null
+                && witness.Schema != CharacterCreationSelectedCompletionWitness.SchemaV6
+                ? CharacterCreationSelectedSkillReplay5777.Evaluate(witness.Skills, choices, cancellationToken, projectFundedGroups)
+                : null;
+            var skillsResult = skillReplay?.Result ?? CharacterCreationSkillsService.PreviewCompletionPurchases(witness.Skills,
                 choices.AttributeAllocations, choices.SkillAllocations, choices.GroupAllocations, choices.SkillKarmaPurchases, cancellationToken, captureSkillExecution,
-                projectFundedGroups: CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema));
+                projectFundedGroups: projectFundedGroups);
             if (skillsResult.Value is not { } skills)
             {
                 if (witness.Schema != CharacterCreationSelectedCompletionWitness.SchemaV6)
@@ -430,11 +437,16 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                 return Refuse<CharacterCreationSelectedCompletionEvaluation>(Invalid);
             if (witness.Schema == CharacterCreationSelectedCompletionWitness.SchemaV6)
             {
-                skillsResult = CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(witness.Skills, choices,
+                if (captureSkillExecution && choices.SkillKarmaPurchases is not null)
+                    skillReplay = CharacterCreationSelectedSkillReplay5777.Evaluate(witness.Skills, choices,
+                        cancellationToken, projectFundedGroups, qualities.Selections,
+                        (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
+                        allowDiceOnlyGrants: completeAuthority?.Schema == CharacterCreationCompleteAssessment.SchemaV4);
+                skillsResult = skillReplay?.Result ?? CharacterCreationSkillsService.PreviewCompletionKnowledgePurchases(witness.Skills, choices,
                     qualities.Selections, (witness.Magic.Talent.GrantedQualitySources ?? []).Select(row => row.CanonicalSourceXml),
                     cancellationToken, captureSkillExecution,
                     allowDiceOnlyGrants: completeAuthority?.Schema == CharacterCreationCompleteAssessment.SchemaV4,
-                    projectFundedGroups: CharacterCreationSkillsService.ProjectFundedSkillGroups(request.CompleteAssessmentSchema, request.RuleSourceExecutionSchema));
+                    projectFundedGroups: projectFundedGroups);
                 if (skillsResult.Value is null || skillsResult.Blockers.Count != 0)
                     return new(CharacterCreationFoundationOutcomes.Blocked, null, skillsResult.Blockers);
                 skills = skillsResult.Value;
@@ -550,7 +562,7 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                     return Refuse<CharacterCreationSelectedCompletionEvaluation>(blocker1221);
                 result = adjusted1221;
             }
-            var consumption = CharacterCreationPolicyConsumptionProjection.FromSelected(witness, request, result, baseline, effects);
+            var consumption = CharacterCreationPolicyConsumptionProjection.FromSelected(witness, request, result, baseline, effects, skillReplay);
             if (!Same(consumption, witness.EffectivePolicy?.SelectedConsumption))
                 return Refuse<CharacterCreationSelectedCompletionEvaluation>(CharacterCreationEffectivePolicyContext.Invalid);
             if (completeAuthority is not null)
