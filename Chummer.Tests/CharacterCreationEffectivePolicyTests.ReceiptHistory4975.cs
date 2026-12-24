@@ -1,12 +1,18 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
+using Chummer.Rulesets.Hosting;
+using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReadyContext = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
 
@@ -14,6 +20,398 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    public void ReceiptHistory4975_retained_display_normalizes_account_storage_but_keeps_exact_owner_generation()
+    {
+        var paddedOwner = new OwnerScope(" AlIcE ");
+        var storageOwner = new OwnerScope("alice");
+        Assert.AreEqual(storageOwner.Value, paddedOwner.NormalizedValue);
+        Assert.AreNotEqual(storageOwner, paddedOwner);
+        using var context = ReadyContext.Create(includeGearReview: true, includeNonEmptyPurchases: true,
+            qualityName: "Ambidextrous", amendSettings: _ => { }, sourcebooksOwner800: storageOwner);
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        owners.Set(storageOwner);
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        var prepared = PrepareDraft550(context, store, owners, sourcebookSelection: true);
+        var receipt = Success425(DraftService550(context, store, owners).ApplyDraftWithCampaign(
+            owners.Capture(), prepared.Command, CharacterCreationCampaignExecutionContext.Capture(
+                prepared.Authority, CharacterCreationCampaignPhase.Apply)));
+        var stored = store.Get(storageOwner, context.WorkspaceId);
+        Assert.IsTrue(stored.Success, stored.Error);
+        Assert.IsFalse(store.Get(context.WorkspaceId).Success, "The retained workspace belongs only to the account store.");
+        Assert.AreEqual(receipt, stored.Value!.Document.AuxiliaryState.CharacterCreationCompletionDrafts!.Single().Receipt);
+        string expectedDocument = JsonSerializer.Serialize(stored.Value.Document);
+        string recordPath = Directory.EnumerateFiles(context.Directory, context.WorkspaceId.Value + ".json",
+            SearchOption.AllDirectories).Single();
+        byte[] committed = File.ReadAllBytes(recordPath);
+        Assert.IsNotNull(JsonNode.Parse(committed)!["RetainedRuleSources"]);
+
+        // Go through the real display caller: it normalizes storage identity while
+        // the observation and each live lease retain the exact padded account stamp.
+        owners.Set(paddedOwner);
+        var stamp = owners.Capture();
+        Assert.AreEqual(paddedOwner, stamp.Owner);
+        using var observation = BeginDisplayReceiptHistory4975(context, store, owners);
+        var overview = DisplayLease4975(owners, lease => observation.GetOverview(lease));
+        Assert.IsTrue(overview.Success, overview.Error);
+        Assert.AreEqual(context.WorkspaceId, overview.Value!.Workspace.Id);
+        Assert.AreEqual(expectedDocument, JsonSerializer.Serialize(overview.Value.Workspace.Document));
+        var workspace = DisplayLease4975(owners, lease => observation.GetWorkspace(lease));
+        Assert.IsTrue(workspace.Success, workspace.Error);
+        Assert.AreEqual(expectedDocument, JsonSerializer.Serialize(workspace.Value!.Document));
+        Assert.AreEqual(stamp, owners.Capture());
+
+        owners.Set(paddedOwner);
+        Assert.AreEqual(stamp.Owner, owners.Capture().Owner);
+        Assert.AreEqual(stamp.TransitionRevision + 1, owners.Capture().TransitionRevision);
+        var rejected = DisplayLease4975(owners, lease => observation.GetWorkspace(lease));
+        Assert.IsFalse(rejected.Success, "A generation-only change must retire the original observation.");
+        Assert.IsNull(rejected.Value);
+        Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, rejected.Outcome);
+
+        owners.Set(storageOwner);
+        using var normalized = BeginDisplayReceiptHistory4975(context, store, owners);
+        var sameStore = DisplayLease4975(owners, lease => normalized.GetWorkspace(lease));
+        Assert.IsTrue(sameStore.Success, sameStore.Error);
+        Assert.AreEqual(context.WorkspaceId, sameStore.Value!.Id);
+        Assert.AreEqual(expectedDocument, JsonSerializer.Serialize(sameStore.Value.Document));
+        Assert.IsFalse(DisplayLease4975(owners, lease => observation.GetWorkspace(lease)).Success);
+        Assert.AreEqual(0, owners.ActiveLeases);
+        CollectionAssert.AreEqual(committed, File.ReadAllBytes(recordPath));
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReceiptHistory4975_completed_display_replays_once_across_leases_and_detaches_returned_graphs(bool orderedHistory)
+    {
+        using var context = DisplayReceiptHistoryContext4975(orderedHistory);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, orderedHistory);
+        var committed = PersistedBytes925(context);
+        var reader = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        int replays = 0, validations = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++);
+        using var observation = BeginDisplayReceiptHistory4975(context, reader, prepared.Owners);
+
+        var overview = DisplayLease4975(prepared.Owners, lease => observation.GetOverview(lease));
+        Assert.IsTrue(overview.Success, overview.Error);
+        var first = overview.Value!.Workspace;
+        Assert.AreEqual("sr5", first.Document.RulesetId);
+        Assert.AreEqual(prepared.Review.Projection.CharacterXml, first.Document.Content);
+        Assert.AreEqual(prepared.Original.ContentRevision + 1, first.ContentRevision);
+        Assert.AreEqual(first.ContentRevision, first.SavedRevision);
+        string expectedDocument = JsonSerializer.Serialize(first.Document);
+        Assert.AreEqual(1, replays, "The first display read must replay the actual selected archive.");
+        Assert.AreEqual(1, validations);
+        first.Document.AuxiliaryState.CharacterCreationFinalizationArchive!.State.ExtensionData =
+            new Dictionary<string, JsonElement> { ["display4975"] = JsonSerializer.SerializeToElement("changed") };
+
+        var workspace = DisplayLease4975(prepared.Owners, lease => observation.GetWorkspace(lease));
+        Assert.IsTrue(workspace.Success, workspace.Error);
+        Assert.AreEqual(1, replays, "A second owner lease may reuse only the detached archive calculation.");
+        Assert.AreEqual(2, validations, "Both display reads must execute full auxiliary validation.");
+        var second = workspace.Value!;
+        Assert.AreEqual(expectedDocument, JsonSerializer.Serialize(second.Document));
+        Assert.AreEqual(first.Id, second.Id);
+        Assert.AreEqual(first.ContentRevision, second.ContentRevision);
+        Assert.AreEqual(first.SavedRevision, second.SavedRevision);
+        Assert.AreEqual(first.LastUpdatedUtc, second.LastUpdatedUtc);
+        Assert.AreNotSame(first.Document, second.Document);
+        Assert.AreNotSame(first.Document.AuxiliaryState.CharacterCreationFinalizationArchive,
+            second.Document.AuxiliaryState.CharacterCreationFinalizationArchive);
+        Assert.AreNotSame(first.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt,
+            second.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt);
+
+        // A second observation on the same store/parser/owner must start cold.
+        using var independent = BeginDisplayReceiptHistory4975(context, reader, prepared.Owners);
+        var isolated = DisplayLease4975(prepared.Owners, lease => independent.GetOverview(lease));
+        Assert.IsTrue(isolated.Success, isolated.Error);
+        Assert.AreEqual(expectedDocument, JsonSerializer.Serialize(isolated.Value!.Workspace.Document));
+        Assert.AreEqual(2, replays);
+        Assert.AreEqual(3, validations);
+        var again = DisplayLease4975(prepared.Owners, lease => observation.GetWorkspace(lease));
+        Assert.IsTrue(again.Success, again.Error);
+        Assert.AreEqual(expectedDocument, JsonSerializer.Serialize(again.Value!.Document));
+        Assert.AreEqual(2, replays, "Another observation must not replace this observation's calculation.");
+        Assert.AreEqual(4, validations);
+
+        var ordinary = reader.Get(context.WorkspaceId);
+        Assert.IsTrue(ordinary.Success, ordinary.Error);
+        Assert.AreEqual(3, replays, "Ordinary reads cannot borrow a display calculation.");
+        Assert.AreEqual(5, validations);
+        Assert.IsTrue(CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(
+            ordinary.Value!, out _, out _));
+        Assert.AreEqual(3, replays);
+        writes.AssertSingleSaveAttempt(prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    [TestMethod]
+    [DataRow("owner")]
+    [DataRow("owner-epoch")]
+    [DataRow("record")]
+    [DataRow("slot")]
+    [DataRow("timestamp")]
+    [DataRow("source")]
+    [DataRow("campaign")]
+    [DataRow("receipt")]
+    [DataRow("archive")]
+    public void ReceiptHistory4975_completed_display_mutation_retires_observation_after_restoration(string change)
+    {
+        using var context = ReviewedApplyContext4637();
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes);
+        var committed = PersistedBytes925(context);
+        var owners = prepared.Owners;
+        var originalOwner = owners.Current;
+        string recordPath = Record418(context), sourcePath = DisplaySource4975(context, prepared);
+        string slotPath = recordPath + ".slot";
+        string replacementPath = Path.Combine(context.Directory, "display4975-source-replacement.bin");
+        string originalSourcePath = Path.Combine(context.Directory, "display4975-source-original.bin");
+        byte[] record = File.ReadAllBytes(recordPath), source = File.ReadAllBytes(sourcePath);
+        byte[]? slot = File.Exists(slotPath) ? File.ReadAllBytes(slotPath) : null;
+        DateTime recordTime = File.GetLastWriteTimeUtc(recordPath), sourceTime = File.GetLastWriteTimeUtc(sourcePath);
+        DateTime slotTime = slot is null ? default : File.GetLastWriteTimeUtc(slotPath);
+        int replays = 0, validations = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++);
+        using var observation = BeginDisplayReceiptHistory4975(context, store, owners);
+        var first = DisplayLease4975(owners, lease => observation.GetOverview(lease));
+        Assert.IsTrue(first.Success, first.Error);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(1, validations);
+
+        try
+        {
+            if (change is "owner" or "owner-epoch")
+            {
+                owners.Set(new OwnerScope("display4975-other-owner"));
+                if (change == "owner-epoch") owners.Set(originalOwner);
+            }
+            else if (change == "timestamp")
+            {
+                File.SetLastWriteTimeUtc(recordPath, recordTime.AddMinutes(1));
+                Assert.AreEqual(recordTime.AddMinutes(1), File.GetLastWriteTimeUtc(recordPath));
+            }
+            else if (change == "slot")
+                File.WriteAllText(slotPath, Guid.NewGuid().ToString("N"));
+            else if (change == "source")
+            {
+                byte[] replacement = source.ToArray();
+                replacement[^1] ^= 1;
+                // Replace the file at the same path, length and timestamp.
+                File.Copy(sourcePath, replacementPath);
+                File.WriteAllBytes(replacementPath, replacement);
+                File.Move(sourcePath, originalSourcePath);
+                File.Move(replacementPath, sourcePath);
+                File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+                Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
+                Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
+            }
+            else
+            {
+                var changed = JsonNode.Parse(record)!;
+                if (change == "record") changed["Display4975"] = "changed";
+                else if (change == "campaign")
+                    changed["RetainedRuleSources"]!["CommittedCampaign"]!["State"] = (int)CharacterCreationCampaignState.Denied;
+                else if (change == "receipt")
+                    changed["AuxiliaryState"]!["CharacterCreationFinalizationReceipts"]![0]!["Receipt"]!["CharacterCreated"] = false;
+                else
+                {
+                    Assert.AreEqual("archive", change);
+                    changed["AuxiliaryState"]!["CharacterCreationFinalizationArchive"]!["State"]!["display4975"] = "changed";
+                }
+                File.WriteAllText(recordPath, changed.ToJsonString());
+                File.SetLastWriteTimeUtc(recordPath, recordTime);
+            }
+            var rejected = DisplayLease4975(owners, lease => observation.GetWorkspace(lease));
+            Assert.IsFalse(rejected.Success, $"Changed {change} must not inherit a previous completed display.");
+            Assert.IsNull(rejected.Value, "An unvalidated document and receipt must remain hidden.");
+            Assert.AreEqual(1, replays, "A refused binding or recovery must not replay completion.");
+        }
+        finally
+        {
+            if (owners.Current != originalOwner) owners.Set(originalOwner);
+            File.WriteAllBytes(recordPath, record);
+            File.SetLastWriteTimeUtc(recordPath, recordTime);
+            // Restore the original file itself after replacement, including its access metadata.
+            if (File.Exists(originalSourcePath))
+                File.Move(originalSourcePath, sourcePath, overwrite: true);
+            else File.WriteAllBytes(sourcePath, source);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+            if (File.Exists(replacementPath)) File.Delete(replacementPath);
+            if (slot is null) File.Delete(slotPath);
+            else
+            {
+                File.WriteAllBytes(slotPath, slot);
+                File.SetLastWriteTimeUtc(slotPath, slotTime);
+            }
+        }
+        int validationsAfterRefusal = validations;
+        var stillRejected = DisplayLease4975(owners, lease => observation.GetOverview(lease));
+        Assert.IsFalse(stillRejected.Success, "Restored bytes and owner must not revive a refused observation.");
+        Assert.IsNull(stillRejected.Value);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(validationsAfterRefusal, validations);
+        using var fresh = BeginDisplayReceiptHistory4975(context, store, owners);
+        var restored = DisplayLease4975(owners, lease => fresh.GetWorkspace(lease));
+        Assert.IsTrue(restored.Success, restored.Error);
+        Assert.AreEqual(JsonSerializer.Serialize(first.Value!.Workspace.Document), JsonSerializer.Serialize(restored.Value!.Document));
+        Assert.AreEqual(2, replays, "A new observation must validate restored completion through selected replay.");
+        Assert.AreEqual(validationsAfterRefusal + 1, validations);
+        writes.AssertSingleSaveAttempt(prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    [TestMethod]
+    [DataRow("cancel-before-read")]
+    [DataRow("cancel-after-validation")]
+    [DataRow("dispose")]
+    public void ReceiptHistory4975_completed_display_cancellation_or_disposal_cannot_revive_calculation(string end)
+    {
+        using var context = ReviewedApplyContext4637();
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes);
+        var committed = PersistedBytes925(context);
+        int replays = 0, validations = 0;
+        using var cancellation = new CancellationTokenSource();
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++, _ =>
+        {
+            if (end == "cancel-after-validation" && validations == 2) cancellation.Cancel();
+        });
+        using var observation = BeginDisplayReceiptHistory4975(context, store, prepared.Owners);
+        var first = DisplayLease4975(prepared.Owners, lease => observation.GetOverview(lease));
+        Assert.IsTrue(first.Success, first.Error);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(1, validations);
+        if (end == "dispose") observation.Dispose();
+        else
+        {
+            if (end == "cancel-before-read") cancellation.Cancel();
+            Assert.ThrowsExactly<OperationCanceledException>(() =>
+            {
+                _ = DisplayLease4975(prepared.Owners, lease => observation.GetWorkspace(lease, cancellation.Token));
+            });
+        }
+        int expectedValidations = end == "cancel-after-validation" ? 2 : 1;
+        Assert.AreEqual(expectedValidations, validations);
+        var rejected = DisplayLease4975(prepared.Owners, lease => observation.GetWorkspace(lease));
+        Assert.IsFalse(rejected.Success);
+        Assert.IsNull(rejected.Value);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(expectedValidations, validations);
+        using var fresh = BeginDisplayReceiptHistory4975(context, store, prepared.Owners);
+        var restored = DisplayLease4975(prepared.Owners, lease => fresh.GetOverview(lease));
+        Assert.IsTrue(restored.Success, restored.Error);
+        Assert.AreEqual(2, replays);
+        Assert.AreEqual(expectedValidations + 1, validations);
+        writes.AssertSingleSaveAttempt(prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    private static ReadyContext DisplayReceiptHistoryContext4975(bool orderedHistory)
+        // Use the same source setting as ReputationContext414's genuine ordered V4
+        // variant, before bootstrap/review. Keep the Complete review/apply builder.
+        => orderedHistory
+            ? ReadyContext.Create(includeGearReview: true, wrapResolver: V4Sources905,
+                amendSettings: settings => settings.SetElementValue("compensateskillgroupkarmadifference", "True"))
+            : ReviewedApplyContext4637();
+
+    private static ReviewedApplyPrepared4637 CompleteDisplayReceiptHistory4975(ReadyContext context,
+        FileWorkspaceStore store, ArchiveWrites4807 writes, bool orderedHistory = false)
+    {
+        // V4 source execution does not imply archive V4: only ordered skill
+        // compensation produces V4 authority. The ordinary builder emits V3.
+        // Setup uses public review/apply operations, without inspecting calculation internals.
+        Assert.AreEqual(typeof(XmlCharacterFileQueries), context.Queries.GetType());
+        AssertArchiveQueryGate4846(context.Queries, expectedStateless: true);
+        var prepared = PrepareReviewedApply4637(context, store, writes.Workspace);
+        if (orderedHistory)
+        {
+            Assert.IsNotNull(prepared.Review.Projection.SkillGroupOrderAuthority);
+            Assert.IsTrue(prepared.Review.Projection.SkillGroupOrderAuthority.ActiveSkillSourceOrder.Count > 0);
+        }
+        else Assert.IsNull(prepared.Review.Projection.SkillGroupOrderAuthority);
+        var receipt = Success425(prepared.Service.ApplyReviewedWithCampaign(prepared.Owners.Capture(),
+            prepared.Review, prepared.Command,
+            CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply)));
+        Assert.IsTrue(receipt.CharacterCreated);
+        Assert.AreEqual(prepared.Original.ContentRevision + 1, receipt.ContentRevision);
+        using var persisted = JsonDocument.Parse(File.ReadAllBytes(Record418(context)));
+        Assert.AreEqual(5, persisted.RootElement.GetProperty("RecordSchemaVersion").GetInt32(),
+            "Display calculation reuse requires the retained record format without legacy migration.");
+        var auxiliary = persisted.RootElement.GetProperty("AuxiliaryState");
+        var receipts = auxiliary.GetProperty("CharacterCreationFinalizationReceipts");
+        Assert.AreEqual(1, receipts.GetArrayLength());
+        Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(
+            receipts[0].GetProperty("Receipt").Deserialize<CharacterCreationFinalizationReceipt>()));
+        var authority = auxiliary.GetProperty("CharacterCreationFinalizationArchive").GetProperty("CompletionAuthority")
+            .Deserialize<CharacterCreationCompletionAuthority>();
+        Assert.IsNotNull(authority);
+        Assert.AreEqual(orderedHistory ? CharacterCreationCompletionAuthority.SchemaV4
+            : CharacterCreationCompletionAuthority.SchemaV3, authority.Schema);
+        Assert.IsNull(authority.Inputs);
+        Assert.IsNull(authority.BootstrapSourceSnapshot);
+        Assert.IsNotNull(authority.SelectedReplay);
+        Assert.AreEqual(CharacterCreationCompletionReplayArchive.SchemaV1, authority.SelectedReplay.Schema);
+        Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryDecode(authority.SelectedReplay, out _, out var witness));
+        if (orderedHistory)
+        {
+            Assert.IsNotNull(witness.Skills.KarmaCompensationSourceOrder);
+            CollectionAssert.AreEqual(prepared.Review.Projection.SkillGroupOrderAuthority!.ActiveSkillSourceOrder.ToArray(),
+                witness.Skills.KarmaCompensationSourceOrder.ToArray());
+        }
+        else Assert.IsNull(witness.Skills.KarmaCompensationSourceOrder);
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, authority.Proposal.RuleSourceExecutionSchema);
+        Assert.AreEqual(JsonSerializer.Serialize(prepared.Command.Proposal), JsonSerializer.Serialize(authority.Proposal));
+        Assert.IsNotNull(authority.Proposal.CampaignAuthority);
+        Assert.AreEqual(prepared.Owners.Current.Value, authority.Proposal.CampaignAuthority.RetainedIdentity.OwnerId);
+        Assert.IsFalse(auxiliary.EnumerateObject().Any(property =>
+            (property.Name.EndsWith("Draft", StringComparison.Ordinal) || property.Name == "CharacterCreationCompletionDrafts")
+            && property.Value.ValueKind != JsonValueKind.Null), "Completed display eligibility excludes active drafts.");
+        var retained = persisted.RootElement.GetProperty("RetainedRuleSources");
+        Assert.AreEqual(prepared.Owners.Current.NormalizedValue, retained.GetProperty("OwnerId").GetString());
+        Assert.AreEqual(context.WorkspaceId.Value, retained.GetProperty("WorkspaceId").GetString());
+        Assert.AreEqual(prepared.Original.LocalHistory!.IncarnationId, retained.GetProperty("IncarnationId").GetString());
+        var campaign = retained.GetProperty("CommittedCampaign").Deserialize<CharacterCreationCommittedCampaign>();
+        Assert.IsNotNull(campaign);
+        Assert.AreEqual(CharacterCreationCommittedCampaign.SchemaV1, campaign.Schema);
+        Assert.AreEqual(CharacterCreationCampaignState.AdmittedUnchangedPolicy, campaign.State);
+        Assert.AreEqual(authority.Proposal.CampaignAuthority, campaign.Binding);
+        Assert.AreEqual(receipt.ReceiptDigest, campaign.ReceiptDigest);
+        Assert.IsTrue(File.Exists(DisplaySource4975(context, prepared)));
+        Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+        writes.AssertSingleSaveAttempt(prepared);
+        return prepared;
+    }
+
+    private static string DisplaySource4975(ReadyContext context, ReviewedApplyPrepared4637 prepared)
+        => Path.Combine(context.Directory, "workspaces", ".retained-rule-sources", context.WorkspaceId.Value,
+            prepared.Original.LocalHistory!.IncarnationId, prepared.Command.Proposal.RuleSourceCaptureDigest![7..] + ".bin");
+
+    private static IWorkspaceCurrentDisplayObservation BeginDisplayReceiptHistory4975(ReadyContext context,
+        FileWorkspaceStore store, CharacterCreationAttributesServiceTests.AllocationOwners owners)
+    {
+        var files = new CharacterFileService();
+        var codecs = new RulesetWorkspaceCodecResolver([new Sr5WorkspaceCodec(new XmlCharacterFileQueries(files),
+            new XmlCharacterSectionQueries(new CharacterSectionService()), new XmlCharacterMetadataCommands(files))]);
+        var observation = store.BeginCurrentDisplayObservation(owners, owners.Capture(), context.WorkspaceId, codecs);
+        Assert.IsNotNull(observation);
+        return observation;
+    }
+
+    private static T DisplayLease4975<T>(CharacterCreationAttributesServiceTests.AllocationOwners owners,
+        Func<IOwnerContextLease, T> read)
+    {
+        Assert.AreEqual(0, owners.ActiveLeases, "Every display call must acquire a new owner lease.");
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        try { using (lease) return read(lease!); }
+        finally { Assert.AreEqual(0, owners.ActiveLeases, "No display observation may retain an owner lease."); }
+    }
+
     [TestMethod]
     public void ReceiptHistory4975_completed_stateless_SR5_cold_reads_each_validate_archive_once()
     {

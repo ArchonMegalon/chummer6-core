@@ -13,6 +13,85 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    [DataRow("auxiliary-validation")]
+    [DataRow("workspace-open")]
+    public void CompletionReadback5035_completed_display_cached_replay_still_checks_sources_after_validation(string stopOperation)
+    {
+        using var context = ReviewedApplyContext4637();
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes);
+        var committed = PersistedBytes925(context);
+        string sourcePath = DisplaySource4975(context, prepared);
+        byte[] source = File.ReadAllBytes(sourcePath), changed = source.ToArray();
+        changed[^1] ^= 1;
+        DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
+        int replays = 0, validations = 0, tamperWrites = 0;
+        Activity? validatedOpen = null;
+        void Tamper()
+        {
+            Assert.AreEqual(0, tamperWrites);
+            Assert.AreEqual(1, replays, "The second read must use its observation's detached calculation.");
+            Assert.AreEqual(2, validations, "Both owner leases must perform auxiliary validation before tampering.");
+            File.WriteAllBytes(sourcePath, changed);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+            tamperWrites++;
+        }
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++, activity =>
+        {
+            if (validations != 2 || tamperWrites != 0) return;
+            if (stopOperation == "auxiliary-validation") Tamper();
+            else
+            {
+                for (Activity? parent = activity.Parent; parent is not null; parent = parent.Parent)
+                {
+                    if (parent.OperationName != "workspace-open") continue;
+                    validatedOpen = parent;
+                    break;
+                }
+            }
+        }, activity =>
+        {
+            if (stopOperation == "workspace-open" && tamperWrites == 0 && ReferenceEquals(activity, validatedOpen)) Tamper();
+        });
+        using var observation = BeginDisplayReceiptHistory4975(context, store, prepared.Owners);
+        var first = DisplayLease4975(prepared.Owners, lease => observation.GetOverview(lease));
+        Assert.IsTrue(first.Success, first.Error);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(1, validations);
+        try
+        {
+            var rejected = DisplayLease4975(prepared.Owners, lease => observation.GetWorkspace(lease));
+            Assert.AreEqual(1, tamperWrites, $"The second read's {stopOperation} stop must change the retained bytes.");
+            Assert.IsFalse(rejected.Success, "A reused calculation must not authorize sources changed after validation.");
+            Assert.IsNull(rejected.Value, "The completed document and receipt must remain hidden.");
+            Assert.AreEqual(1, replays);
+            Assert.AreEqual(2, validations);
+            Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
+            Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
+            CollectionAssert.AreEqual(changed, File.ReadAllBytes(sourcePath));
+        }
+        finally
+        {
+            File.WriteAllBytes(sourcePath, source);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+        }
+        var stillRejected = DisplayLease4975(prepared.Owners, lease => observation.GetWorkspace(lease));
+        Assert.IsFalse(stillRejected.Success, "Restored sources must not revive the refused observation.");
+        Assert.IsNull(stillRejected.Value);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(2, validations);
+        using var fresh = BeginDisplayReceiptHistory4975(context, store, prepared.Owners);
+        var restored = DisplayLease4975(prepared.Owners, lease => fresh.GetWorkspace(lease));
+        Assert.IsTrue(restored.Success, restored.Error);
+        Assert.AreEqual(JsonSerializer.Serialize(first.Value!.Workspace.Document), JsonSerializer.Serialize(restored.Value!.Document));
+        Assert.AreEqual(2, replays);
+        Assert.AreEqual(3, validations);
+        writes.AssertSingleSaveAttempt(prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    [TestMethod]
     public void CompletionReadback5035_verified_save_acknowledges_without_historical_replay_then_cold_read_replays_once()
     {
         using var context = ReviewedApplyContext4637();

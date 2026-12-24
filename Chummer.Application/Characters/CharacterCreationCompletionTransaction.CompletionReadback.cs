@@ -8,6 +8,166 @@ namespace Chummer.Application.Characters;
 
 public static partial class CharacterCreationCompletionTransaction
 {
+    // Owned only by one current-display observation. This is a calculation slot,
+    // independent of the writer's one-shot readback and of current-environment
+    // evaluation. No validated history, recovery or execution survives a read.
+    internal sealed class CompletionArchiveDisplayObservation : IDisposable
+    {
+        private sealed record Inputs(string AuthorityJson, string ReceiptJson, byte[] Sources, string? CampaignJson);
+        private sealed record Data(Inputs Inputs, string ProjectionJson);
+        private Data? data;
+        private bool retired;
+        private readonly ICharacterFileQueries queries;
+        private readonly OwnerScope owner;
+        private readonly CharacterWorkspaceId id;
+
+        internal CompletionArchiveDisplayObservation(ICharacterFileQueries queries, OwnerScope owner, CharacterWorkspaceId id)
+            => (this.queries, this.owner, this.id) = (queries, owner, id);
+
+        public void Dispose() { retired = true; data = null; }
+
+        private InvalidDataException Refuse()
+        {
+            Dispose();
+            return new("Completion display calculation changed.");
+        }
+
+        internal Recovery Bind(ICharacterCreationRuleSourceRecovery recovery,
+            CharacterCreationCompletionAuthority authority, CharacterCreationFinalizationReceipt receipt,
+            CancellationToken cancellationToken)
+        {
+            if (retired || queries is not ICompletionArchiveQueries { IsStatelessParser: true }
+                || receipt.WorkspaceId != id
+                || authority.Schema is not (CharacterCreationCompletionAuthority.SchemaV3
+                    or CharacterCreationCompletionAuthority.SchemaV4)
+                || authority.SelectedReplay is null || authority.Proposal.RuleSourceExecutionSchema is null)
+                throw Refuse();
+            return new(this, recovery, JsonSerializer.Serialize(authority), JsonSerializer.Serialize(receipt), cancellationToken);
+        }
+
+        private static bool SameInputs(Inputs left, Inputs right)
+            => left.AuthorityJson == right.AuthorityJson && left.ReceiptJson == right.ReceiptJson
+                && left.CampaignJson == right.CampaignJson && left.Sources.AsSpan().SequenceEqual(right.Sources);
+
+        internal sealed class Recovery : ICharacterCreationRuleSourceRecovery, IDisposable
+        {
+            private CompletionArchiveDisplayObservation? observation;
+            private ICharacterCreationRuleSourceRecovery? recovery;
+            private Inputs? pending;
+            private readonly string authorityJson;
+            private readonly string receiptJson;
+            private readonly CancellationToken readCancellation;
+
+            internal Recovery(CompletionArchiveDisplayObservation observation, ICharacterCreationRuleSourceRecovery recovery,
+                string authorityJson, string receiptJson, CancellationToken readCancellation)
+                => (this.observation, this.recovery, this.authorityJson, this.receiptJson, this.readCancellation)
+                    = (observation, recovery, authorityJson, receiptJson, readCancellation);
+
+            // End this call's borrowing, without disposing its store-owned recovery.
+            public void Dispose() { pending = null; recovery = null; observation = null; }
+
+            private CompletionArchiveDisplayObservation RequireActive(CancellationToken cancellationToken = default)
+            {
+                var value = observation ?? throw new InvalidDataException("Completion display read ended.");
+                try
+                {
+                    readCancellation.ThrowIfCancellationRequested();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (value.retired || recovery is null) throw value.Refuse();
+                    return value;
+                }
+                catch { value.Dispose(); pending = null; throw; }
+            }
+
+            public bool ValidateRetainedRuleSources()
+            {
+                var value = RequireActive();
+                bool valid = recovery!.ValidateRetainedRuleSources();
+                if (!valid) value.Dispose();
+                return valid;
+            }
+
+            public bool TryRecoverRuleSources(string digest, out CharacterCreationRuleSourceExecutionContext? execution)
+            {
+                var value = RequireActive();
+                bool valid = recovery!.TryRecoverRuleSources(digest, out execution);
+                if (!valid) value.Dispose();
+                return valid;
+            }
+
+            public bool TryRecoverCampaignAuthority(CharacterCreationCampaignBinding binding, string receiptDigest,
+                out CharacterCreationCampaignExecutionContext? execution)
+            {
+                var value = RequireActive();
+                bool valid = recovery!.TryRecoverCampaignAuthority(binding, receiptDigest, out execution);
+                if (!valid) value.Dispose();
+                return valid;
+            }
+
+            private Inputs Observe(CharacterCreationCompletionAuthority authority, CharacterCreationFinalizationReceipt receipt,
+                CharacterCreationCampaignExecutionContext? campaign, CharacterCreationRuleSourceExecutionContext? sources,
+                CancellationToken cancellationToken)
+            {
+                var value = RequireActive(cancellationToken);
+                if (sources is null || receipt.WorkspaceId != value.id
+                    || JsonSerializer.Serialize(authority) != authorityJson || JsonSerializer.Serialize(receipt) != receiptJson)
+                    throw value.Refuse();
+                byte[] inputs = (byte[])sources.ExportPrivateInputs().Clone();
+                if (!sources.MatchesArchiveInputBytes(value.queries, value.owner.Value, inputs)) throw value.Refuse();
+                string? campaignJson = null;
+                if (authority.Proposal.CampaignAuthority is { } binding)
+                {
+                    if (campaign is not { IsCommittedReplay: true }) throw value.Refuse();
+                    var committed = campaign.Revalidate(binding, cancellationToken);
+                    if (committed.Failure != CharacterCreationCampaignFailure.None) throw value.Refuse();
+                    campaignJson = JsonSerializer.Serialize(committed);
+                }
+                else if (campaign is not null) throw value.Refuse();
+                RequireActive(cancellationToken);
+                return new(authorityJson, receiptJson, inputs, campaignJson);
+            }
+
+            internal bool TryReadArchiveProjection(CharacterCreationCompletionAuthority authority,
+                CharacterCreationFinalizationReceipt receipt, CharacterCreationCampaignExecutionContext? campaign,
+                CharacterCreationRuleSourceExecutionContext? sources, CancellationToken cancellationToken,
+                out CharacterCreationCompletionFinalizationProjection? projection)
+            {
+                projection = null;
+                var value = RequireActive(cancellationToken);
+                var actual = Observe(authority, receipt, campaign, sources, cancellationToken);
+                if (value.data is not { } stored)
+                {
+                    pending = actual;
+                    return false;
+                }
+                if (!SameInputs(stored.Inputs, actual)) throw value.Refuse();
+                var resolved = JsonSerializer.Deserialize<CharacterCreationCompletionFinalizationProjection>(stored.ProjectionJson);
+                if (resolved is null || resolved.ProjectionDigest !=
+                    CharacterCreationCompletionFinalizationRules.ComputeProjectionDigest(resolved)) throw value.Refuse();
+                RequireActive(cancellationToken);
+                projection = resolved;
+                return true;
+            }
+
+            internal void RememberArchiveProjection(CharacterCreationCompletionAuthority authority,
+                CharacterCreationFinalizationReceipt receipt, CharacterCreationCampaignExecutionContext? campaign,
+                CharacterCreationRuleSourceExecutionContext? sources, CharacterCreationCompletionFinalizationProjection projection,
+                CancellationToken cancellationToken)
+            {
+                var value = RequireActive(cancellationToken);
+                var actual = Observe(authority, receipt, campaign, sources, cancellationToken);
+                if (pending is null || !SameInputs(pending, actual) || value.data is not null) throw value.Refuse();
+                string json = JsonSerializer.Serialize(projection);
+                var detached = JsonSerializer.Deserialize<CharacterCreationCompletionFinalizationProjection>(json);
+                if (detached is null || detached.ProjectionDigest !=
+                    CharacterCreationCompletionFinalizationRules.ComputeProjectionDigest(detached)) throw value.Refuse();
+                RequireActive(cancellationToken);
+                value.data = new(actual, json);
+                pending = null;
+            }
+        }
+    }
+
     internal static CompletionReadbackObservation? ObserveCompletionWrite(IWorkspaceStore store,
         CharacterCreationCampaignExecutionContext? campaign, ICharacterCreationRuleSourceRecovery? recovery,
         WorkspaceDocument document)

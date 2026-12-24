@@ -463,7 +463,8 @@ public static partial class CharacterCreationCompletionTransaction
                 // Only the exact document and the already authenticated in-flight
                 // command can use an independently replayed archive projection.
                 // One byte-matched durable acknowledgement may use the writer's
-                // detached observation below. Cold/other histories still replay.
+                // detached observation below. A current-display calculation slot
+                // also needs this read's fresh recovery before substituting a projection.
                 var continuation = campaign?.VerifiedApply
                     ?? (recovery as VerifiedWriteRecovery)?.Continuation;
                 // An injected parser can change its answers while keeping the
@@ -480,6 +481,12 @@ public static partial class CharacterCreationCompletionTransaction
                 {
                     projection = observedProjection!;
                 }
+                else if (recovery is CompletionArchiveDisplayObservation.Recovery display
+                    && display.TryReadArchiveProjection(authority, receipt, campaign, restored,
+                        cancellationToken, out var displayProjection))
+                {
+                    projection = displayProjection!;
+                }
                 else
                 {
                     var selected = ProjectSelected(original, bootstrap, witness, authority.Proposal,
@@ -487,6 +494,8 @@ public static partial class CharacterCreationCompletionTransaction
                         campaign: campaign, currentReview8563: currentReview8568);
                     if (selected.Outcome != CharacterCreationFoundationOutcomes.Success || selected.Value is null) return false;
                     projection = selected.Value;
+                    (recovery as CompletionArchiveDisplayObservation.Recovery)?.RememberArchiveProjection(
+                        authority, receipt, campaign, restored, projection, cancellationToken);
                 }
             }
             cancellationToken.ThrowIfCancellationRequested();

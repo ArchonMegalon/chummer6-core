@@ -1466,7 +1466,8 @@ public sealed partial class FileWorkspaceStore :
         SessionPlayReadScope? sessionPlayRead = null,
         NativePlayReadback1414? nativePlayRead = null,
         bool checkpointRead = false,
-        CompletionReadbackHandoff? completionReadback = null)
+        CompletionReadbackHandoff? completionReadback = null,
+        CurrentDisplayObservation6178? displayObservation = null)
     {
         using var openTiming = StartupActivities8910.StartActivity("workspace-open");
         using var completionRead = completionReadback?.Open(this, owner, id, path);
@@ -1594,8 +1595,10 @@ public sealed partial class FileWorkspaceStore :
         var recovery = recovered;
         bool campaignTagged = document.AuxiliaryState.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null;
         using var completionRecovery = requiresLegacyMigration ? null : completionRead?.Bind(record, recovery);
+        using var displayRecovery = displayObservation?.BindCompletionArchive(owner, record, document, recovery,
+            requiresLegacyMigration, cancellation);
         ICharacterCreationRuleSourceRecovery? authorityRecovery =
-            (ICharacterCreationRuleSourceRecovery?)completionRecovery ?? recovery;
+            (ICharacterCreationRuleSourceRecovery?)completionRecovery ?? (ICharacterCreationRuleSourceRecovery?)displayRecovery ?? recovery;
         using var augmentationTiming = StartupActivities8910.StartActivity("record-augmentation-ledger");
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         if (!TryReadAugmentationLedger(document.Content, contentRevision, out _, id.Value))

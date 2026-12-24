@@ -3,6 +3,7 @@ using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Infrastructure.Xml;
 
 namespace Chummer.Infrastructure.Workspaces;
@@ -47,6 +48,7 @@ public sealed partial class FileWorkspaceStore
         private string? continuation;
         private DateTimeOffset timestamp;
         private PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? evaluation;
+        private CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation? completionArchive;
         private const int MaximumReadsPerEvaluation = 128;
 
         internal PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? BindRecord(
@@ -70,6 +72,48 @@ public sealed partial class FileWorkspaceStore
                 evaluation = new(expectedOwner.Owner.NormalizedValue, snapshot, environment, queries, record);
             evaluation?.ValidateRecord(expectedOwner.Owner.NormalizedValue, id, record);
             return evaluation;
+        }
+
+        internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? BindCompletionArchive(
+            OwnerScope owner, PersistedWorkspaceRecord record, WorkspaceDocument document,
+            RetainedRuleSourceWorkspace? recovery, bool requiresLegacyMigration, CancellationToken cancellationToken)
+        {
+            // BindRecord ran under this observation's gate and the live leases.
+            // This call's independently read record must still be that same record.
+            if (retired || owner != NormalizeCurrentDisplayStorageOwner(expectedOwner.Owner) || recordDigest is null
+                || recordDigest != CharacterCreationFinalizationDigest.Compute(record,
+                    WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord))
+            {
+                Retire();
+                throw WorkspacePrivateRuleSourceClosure.Rejected();
+            }
+            if (requiresLegacyMigration || record.RecordSchemaVersion != RetainedWorkspaceRecordSchemaVersion
+                || record.RetainedRuleSources is null || recovery is null || document.State.RulesetId != "sr5"
+                || store._retainedCharacterQueries is not { } queries
+                || queries is not ICompletionArchiveQueries { IsStatelessParser: true }
+                || document.AuxiliaryState is not
+                {
+                    CharacterCreationFoundationDraft: null, CharacterCreationPrerequisiteDraft: null,
+                    CharacterCreationAttributesDraft: null, CharacterCreationSkillsDraft: null,
+                    CharacterCreationMagicResonanceDraft: null, CharacterCreationQualitiesDraft: null,
+                    CharacterCreationResourcesDraft: null, CharacterCreationGearDraft: null,
+                    CharacterCreationContactsDraft: null, CharacterCreationLifestylesDraft: null,
+                    CharacterCreationLoadoutDraft: null, CharacterCreationAugmentationDraft: null,
+                    CharacterCreationCompletionDrafts: null or { Count: 0 }
+                }
+                || document.AuxiliaryState.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+                || receipts[0]?.Receipt is not { } receipt
+                || document.AuxiliaryState.CharacterCreationFinalizationArchive is not
+                    { State: not null, CompletionAuthority: { } authority }
+                || authority.Schema is not (CharacterCreationCompletionAuthority.SchemaV3
+                    or CharacterCreationCompletionAuthority.SchemaV4)
+                || authority.SelectedReplay is null || authority.Proposal.RuleSourceExecutionSchema is null)
+            {
+                completionArchive?.Dispose();
+                return null;
+            }
+            completionArchive ??= new(queries, owner, id);
+            return completionArchive.Bind(recovery, authority, receipt, cancellationToken);
         }
 
         public CommandResult<WorkspaceDocumentSnapshot> GetWorkspace(
@@ -119,7 +163,7 @@ public sealed partial class FileWorkspaceStore
                 }
                 try
                 {
-                    // Bound the immutable evaluation's lifetime, not the number of live
+                    // Bound the immutable calculations' lifetime, not the number of live
                     // display requests. Renew BEFORE any failed read, preserving the original
                     // owner, id, digest, continuation and timestamp. The next store read
                     // reacquires both leases and admits live sources; BindRecord still rejects
@@ -128,6 +172,8 @@ public sealed partial class FileWorkspaceStore
                     {
                         evaluation?.Dispose();
                         evaluation = null;
+                        completionArchive?.Dispose();
+                        completionArchive = null;
                         reads = 0;
                     }
                     ++reads;
@@ -179,6 +225,8 @@ public sealed partial class FileWorkspaceStore
             retired = true;
             evaluation?.Dispose();
             evaluation = null;
+            completionArchive?.Dispose();
+            completionArchive = null;
         }
 
         public void Dispose()
