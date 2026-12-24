@@ -61,6 +61,8 @@ ROW_ISOLATED_METHODS = frozenset({
     "Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
     "Attributes774_stale_authority_does_not_write",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ReceiptHistory4975_completed_display_mutation_retires_observation_after_restoration",
 })
 NS = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
 RETAINED_FIXTURE_VARIABLE = "CHUMMER_RETAINED_SOURCES_FIXTURE"
