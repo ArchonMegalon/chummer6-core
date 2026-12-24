@@ -3273,6 +3273,174 @@ public sealed class FileSystemCharacterSourceDataResolverTests
         Assert.AreEqual(1, resolver.LastSourceInputSnapshotDiagnostics!.LoadoutProjectionCount);
     }
 
+    [TestMethod]
+    [DataRow("weapons.xml", "weapons", CharacterCreationLoadoutKinds.Weapon)]
+    [DataRow("armor.xml", "armors", CharacterCreationLoadoutKinds.Armor)]
+    public void Loadout6031_final_option_validation_failure_refuses_entire_catalog_without_freezing(
+        string fileName, string container, string kind)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLoadout6031Fixture(root);
+            string path = Path.Combine(root, "data", fileName);
+            XDocument document = XDocument.Load(path);
+            XElement row = new(document.Root!.Element(container)!.Elements(kind).First());
+            XElement category = document.Root.Element("categories")!.Elements("category").Single();
+            Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryCreateOption(
+                kind, row, category, true, 12, out _));
+            row.Element("id")!.Value = "ffffffff-ffff-ffff-ffff-ffffffff6031";
+            // Preserve the ID/name/category preflight and fixed pricing. This child
+            // fails final source-node validation even for an unsupported option.
+            row.Add(new XElement(XName.Get("notes", "urn:loadout-6031"), "unsupported"));
+            Assert.IsFalse(CharacterCreationLoadoutSourceProjector.TryCreateOption(
+                kind, row, category, true, 12, out var invalid));
+            Assert.IsNull(invalid);
+            document.Root.Element(container)!.Add(row);
+            document.Save(path);
+
+            var resolver = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(root, root, null), null, false);
+            using var reads = resolver.CreateValidatedReadScope();
+            var context = reads.TryCreateContext(CharacterXml())!;
+            Assert.IsNotNull(context);
+            AssertLoadout6031CatalogRefused(context, resolver);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
+    [DataRow("weapons.xml", true)]
+    [DataRow("armor.xml", true)]
+    [DataRow("weapons.xml", false)]
+    [DataRow("armor.xml", false)]
+    public void Loadout6031_duplicate_category_refuses_catalog_only_when_referenced(string fileName, bool referenced)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLoadout6031Fixture(root);
+            string path = Path.Combine(root, "data", fileName);
+            XDocument document = XDocument.Load(path);
+            XElement categories = document.Root!.Element("categories")!;
+            XElement duplicate = new(categories.Element("category")!);
+            if (!referenced)
+            {
+                duplicate.Value = "Unused category";
+                categories.Add(new XElement(duplicate));
+            }
+            categories.Add(duplicate);
+            document.Save(path);
+
+            var resolver = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(root, root, null), null, false);
+            using var reads = resolver.CreateValidatedReadScope();
+            var context = reads.TryCreateContext(CharacterXml())!;
+            Assert.IsNotNull(context);
+            if (referenced) AssertLoadout6031CatalogRefused(context, resolver);
+            else
+            {
+                var authority = ReadRetainedLoadout(context);
+                Assert.IsTrue(CharacterCreationLoadoutRules.IsValidAuthority(authority));
+                Assert.HasCount(3, authority.Options);
+                Assert.AreEqual(1, resolver.LastSourceInputSnapshotDiagnostics!.LoadoutProjectionCount);
+            }
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
+    public void Loadout6031_valid_catalog_preserves_public_option_bytes_and_detaches_returns()
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLoadout6031Fixture(root);
+            var expectedOptions = new List<CharacterCreationLoadoutCatalogOption>();
+            foreach (var source in new[]
+                     {
+                         (File: "weapons.xml", Container: "weapons", Kind: CharacterCreationLoadoutKinds.Weapon),
+                         (File: "armor.xml", Container: "armors", Kind: CharacterCreationLoadoutKinds.Armor)
+                     })
+            {
+                // The resolver reads through XmlReader without stripping indentation.
+                // Keep those text nodes in the source XML and its digest.
+                XElement catalog = XDocument.Load(Path.Combine(root, "data", source.File), LoadOptions.PreserveWhitespace).Root!;
+                XElement category = catalog.Element("categories")!.Elements("category").Single();
+                foreach (XElement row in catalog.Element(source.Container)!.Elements(source.Kind))
+                {
+                    Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryCreateOption(
+                        source.Kind, row, category, true, 12, out var option));
+                    Assert.IsNotNull(option);
+                    expectedOptions.Add(option);
+                }
+            }
+            var resolver = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(root, root, null), null, false);
+            using var reads = resolver.CreateValidatedReadScope();
+            var context = reads.TryCreateContext(CharacterXml())!;
+            var first = ReadRetainedLoadout(context);
+            Assert.IsTrue(CharacterCreationLoadoutRules.IsValidAuthority(first));
+            Assert.HasCount(3, first.Options);
+            Assert.HasCount(2, first.Options.Where(option => option.IsSelectable).ToArray());
+            CollectionAssert.AreEqual(
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(expectedOptions.OrderBy(option => option.OptionId, StringComparer.Ordinal).ToArray()),
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(first.Options));
+            byte[] expected = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(first);
+            PoisonRetainedLoadout(first);
+            var second = ReadRetainedLoadout(context);
+            CollectionAssert.AreEqual(expected, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(second));
+            PoisonRetainedLoadout(second);
+            CollectionAssert.AreEqual(expected, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(ReadRetainedLoadout(context)));
+            Assert.AreEqual(1, resolver.LastSourceInputSnapshotDiagnostics!.LoadoutProjectionCount);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    private static void AssertLoadout6031CatalogRefused(ICharacterSourceDataContext context,
+        FileSystemCharacterSourceDataResolver resolver)
+    {
+        var snapshot = context.GetType().GetField("_creationLoadoutAuthoritySnapshot",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        for (int attempt = 1; attempt <= 2; attempt++)
+        {
+            Assert.IsFalse(context.TryResolveCreationLoadoutAuthority(out var authority));
+            Assert.AreSame(CharacterCreationLoadoutAuthority.Unavailable, authority);
+            Assert.IsNull(snapshot.GetValue(context), "A refused catalog must never retain a frozen partial authority.");
+            Assert.AreEqual(attempt, resolver.LastSourceInputSnapshotDiagnostics!.LoadoutProjectionCount);
+            Assert.IsFalse(resolver.LastSourceInputSnapshotDiagnostics.SourceDriftDetected);
+        }
+    }
+
+    private static void WriteLoadout6031Fixture(string root)
+    {
+        WriteBaseContent(root, string.Empty,
+            "<buildmethod>Priority</buildmethod><buildpoints>25</buildpoints><availability>12</availability>"
+            + "<multiplyrestrictedcost>False</multiplyrestrictedcost><multiplyforbiddencost>False</multiplyforbiddencost>");
+        WritePriorityFixture(root);
+        WriteSkillsAuthorityFixture(root);
+        XElement weapon = XElement.Parse("""
+            <weapon><id>60000000-0000-0000-0000-000000000001</id><name>Fixture Pistol</name>
+            <category>Heavy Pistols</category><type>Ranged</type><conceal>0</conceal><accuracy>5</accuracy>
+            <reach>0</reach><damage>8P</damage><ap>-1</ap><mode>SA</mode><rc>0</rc><ammo>10(c)</ammo>
+            <avail>6R</avail><cost>500</cost><source>SR5</source><page>1</page></weapon>
+            """);
+        XElement blocked = new(weapon);
+        blocked.Element("id")!.Value = "60000000-0000-0000-0000-000000000002";
+        blocked.Element("name")!.Value = "Fixture Variable Pistol";
+        blocked.Element("cost")!.Value = "Rating * 100";
+        blocked.Element("avail")!.Value = "14F";
+        new XDocument(new XElement("chummer",
+            new XElement("categories", new XElement("category", new XAttribute("type", "gun"), "Heavy Pistols")),
+            new XElement("weapons", weapon, blocked))).Save(Path.Combine(root, "data", "weapons.xml"));
+        File.WriteAllText(Path.Combine(root, "data", "armor.xml"), """
+            <chummer><categories><category>Armor</category></categories><armors><armor>
+            <id>70000000-0000-0000-0000-000000000001</id><name>Fixture Armor</name><category>Armor</category>
+            <armor>9</armor><armorcapacity>0</armorcapacity><avail>0</avail><cost>1000</cost>
+            <source>SR5</source><page>2</page></armor></armors></chummer>
+            """);
+    }
+
     private static CharacterCreationLoadoutAuthority ReadRetainedLoadout(ICharacterSourceDataContext context)
     {
         Assert.IsTrue(context.TryResolveCreationLoadoutAuthority(out var authority));

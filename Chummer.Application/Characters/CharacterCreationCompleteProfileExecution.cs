@@ -89,7 +89,7 @@ internal sealed class CharacterCreationCompleteProfileExecution
     internal static bool SupportsDomain(CharacterCreationEffectivePolicyContext policy,
         CharacterCreationMysticAdeptPowerPointPolicy? source, D domain)
         // The profile-only predicate needs the complete binding, but no tree.
-        // IsValidPolicy parses the canonical source on every binding check.
+        // Every binding check still validates the current policy against its source.
         => domain == D.Profile
             ? HasResolvedDomain(policy, domain) && HasBoundProfile(policy, source)
             : SupportsDomain(policy, source, domain, out _);
@@ -117,7 +117,7 @@ internal sealed class CharacterCreationCompleteProfileExecution
     {
         if (source is null || source.SettingsProfileId != policy.SettingsProfileId
             || !HasResolvedDomain(policy, D.Profile)
-            || !CharacterCreationMysticAdeptPowerPointRules.IsValidPolicy(source)
+            || !CharacterCreationCompletionDraftTransaction.MatchesCanonicalSettingsPolicy(source)
             || CharacterCreationBootstrapProfiles.BindSettingsInputsDigest(source.SettingsInputsDigest,
                 source.SettingsProfileId) != policy.ProfileInputsDigest) return false;
         var profiles = policy.Sources.Where(row => row.Kind == CharacterCreationPolicySourceKind.Rules

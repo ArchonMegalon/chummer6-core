@@ -17,6 +17,44 @@ public static partial class CharacterCreationLoadoutSourceProjector
         bool sourceEnabled, int maximumAvailability, out CharacterCreationLoadoutCatalogOption? option)
     {
         option = null;
+        if (!TryProjectOption(kind, source, category, sourceEnabled, maximumAvailability, out var candidate)
+            || !CharacterCreationLoadoutRules.IsValidOption(candidate)) return false;
+        option = candidate;
+        return true;
+    }
+
+    internal static bool TryCreateValidatedAuthority(CharacterCreationLoadoutAuthority template,
+        IReadOnlyList<(string Kind, XElement Source, XElement? Category, bool SourceEnabled)> sources,
+        out CharacterCreationLoadoutAuthority authority)
+    {
+        authority = CharacterCreationLoadoutAuthority.Unavailable;
+        if (template is null || template.Options is not { Count: 0 }
+            || sources is not { Count: > 0 and <= 65_536 }) return false;
+
+        var options = new List<CharacterCreationLoadoutCatalogOption>(sources.Count);
+        var identities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var source in sources)
+        {
+            if (!TryProjectOption(source.Kind, source.Source, source.Category, source.SourceEnabled,
+                    template.MaximumAvailability, out var option)
+                || option is null || option.SourceNodeXml.Length > CharacterCreationLoadoutRules.MaximumSourceNodeLength
+                || !identities.Add(option.OptionId)) return false;
+            options.Add(option);
+        }
+
+        var candidate = template with { Options = options.OrderBy(option => option.OptionId, StringComparer.Ordinal).ToArray() };
+        candidate = candidate with { AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(candidate) };
+        // Projected rows never escape this method before the original full authority
+        // validator (including ValidOptions) admits every row. No unchecked row API.
+        if (!CharacterCreationLoadoutRules.IsValidAuthority(candidate)) return false;
+        authority = candidate;
+        return true;
+    }
+
+    private static bool TryProjectOption(string kind, XElement source, XElement? category,
+        bool sourceEnabled, int maximumAvailability, out CharacterCreationLoadoutCatalogOption? option)
+    {
+        option = null;
         if (source is null || source.Name != kind || maximumAvailability < 0
             || kind is not (CharacterCreationLoadoutKinds.Weapon or CharacterCreationLoadoutKinds.Armor)
             || !Guid.TryParse(Value(source, "id"), out Guid id) || id == Guid.Empty
@@ -39,7 +77,6 @@ public static partial class CharacterCreationLoadoutSourceProjector
             xml, CharacterCreationLoadoutRules.ComputeSourceNodeDigest(xml), categoryXml,
             CharacterCreationLoadoutRules.ComputeSourceCategoryDigest(categoryXml), string.Empty);
         candidate = candidate with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(candidate) };
-        if (!CharacterCreationLoadoutRules.IsValidOption(candidate)) return false;
         option = candidate;
         return true;
     }

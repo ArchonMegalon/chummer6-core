@@ -5529,38 +5529,41 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 || !TryLoadEffectiveDocument(_catalog, "weapons.xml", out XDocument? weapons)
                 || !TryLoadEffectiveDocument(_catalog, "armor.xml", out XDocument? armor)
                 || weapons?.Root?.Elements("categories").ToArray() is not [var weaponCategories]
-                || armor?.Root?.Elements("categories").ToArray() is not [var armorCategories]) return false;
+                || armor?.Root?.Elements("categories").ToArray() is not [var armorCategories]
+                || (long)weaponRows.Length + armorRows.Length > 65_536) return false;
 
             var legalityPolicy = new CharacterCreationLoadoutLegalityPolicy(_settingsProfileId, _rawProfileInputsDigest,
                 multiplyRestricted, multiplyForbidden, string.Empty);
-            var options = new List<CharacterCreationLoadoutCatalogOption>();
-            var identities = new HashSet<string>(StringComparer.Ordinal);
+            var sources = new List<(string Kind, XElement Source, XElement? Category, bool SourceEnabled)>();
             foreach (var source in new[]
                      {
                          (Kind: CharacterCreationLoadoutKinds.Weapon, Rows: weaponRows, Categories: weaponCategories),
                          (Kind: CharacterCreationLoadoutKinds.Armor, Rows: armorRows, Categories: armorCategories)
                      })
             {
+                var categoriesByName = new Dictionary<string, XElement?>(StringComparer.Ordinal);
+                foreach (XElement category in source.Categories.Elements("category"))
+                {
+                    // Null marks an ambiguous name. Only referenced duplicates reject
+                    // the catalog; unreferenced duplicates remain admissible.
+                    string name = category.Value;
+                    if (!categoriesByName.TryAdd(name, category)) categoriesByName[name] = null;
+                }
                 foreach (XElement row in source.Rows.OrderBy(item => ReadValue(item, "id"), StringComparer.Ordinal))
                 {
                     string categoryName = ReadValue(row, "category");
-                    XElement[] categories = source.Categories.Elements("category")
-                        .Where(category => category.Value == categoryName).Take(2).ToArray();
-                    if (categories.Length > 1) return false;
+                    if (categoriesByName.TryGetValue(categoryName, out XElement? category) && category is null) return false;
                     bool enabled = _enabledSourcebooks.Contains(ReadValue(row, "source"));
-                    if (!CharacterCreationLoadoutSourceProjector.TryCreateOption(source.Kind, row, categories.SingleOrDefault(),
-                            enabled, maximumAvailability, out CharacterCreationLoadoutCatalogOption? option)
-                        || option is null || !identities.Add(option.OptionId)) return false;
                     // Creation spends the source base price. R/F multipliers apply
                     // to career purchase expenses, not to this catalog or native cost.
-                    options.Add(option);
+                    sources.Add((source.Kind, row, category, enabled));
                 }
             }
-            if (_sourceInputs.HasSourceDrift || options.Count == 0) return false;
-            var candidate = new CharacterCreationLoadoutAuthority(
+            if (_sourceInputs.HasSourceDrift || sources.Count == 0) return false;
+            var template = new CharacterCreationLoadoutAuthority(
                 CharacterCreationLoadoutSchemas.AuthorityV1, "sr5", _settingsProfileId, maximumAvailability,
                 CharacterCreationLoadoutRules.MaximumBasketLines, CharacterCreationLoadoutRules.MaximumQuantityPerLine,
-                options.OrderBy(option => option.OptionId, StringComparer.Ordinal).ToArray(),
+                [],
                 ["weapons.xml#weapons", "weapons.xml#categories", "armor.xml#armors", "armor.xml#categories", $"{SettingsAnchor}:availability"],
                 [], true,
                 CharacterCreationLoadoutRules.Compute(new { weaponsDigest, armorDigest, weaponsCustomDigest, armorCustomDigest }),
@@ -5572,8 +5575,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     StableInstanceIds = true, NoChildrenPromptsOrImprovements = true,
                     NoAmmoOrLoadedClipClaims = true, AtomicCompletionOnly = true
                 }), string.Empty);
-            candidate = candidate with { AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(candidate) };
-            if (!CharacterCreationLoadoutRules.IsValidAuthority(candidate) || _sourceInputs.HasSourceDrift) return false;
+            if (!CharacterCreationLoadoutSourceProjector.TryCreateValidatedAuthority(template, sources,
+                    out CharacterCreationLoadoutAuthority candidate)
+                || _sourceInputs.HasSourceDrift) return false;
             var frozen = FreezeLoadoutAuthority7956(candidate);
             if (_sourceInputs.HasSourceDrift) return false;
             lock (_completionProjectionSync) { _creationLoadoutAuthoritySnapshot = frozen; }
