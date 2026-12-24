@@ -390,6 +390,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [DataRow("malformed-catalogue")]
     [DataRow("unavailable-catalogue")]
     [DataRow("unknown-disabled-source")]
+    [DataRow("duplicate-source")]
+    [DataRow("nested-duplicate-source")]
     public void Sourcebooks800_real_producer_rejects_bad_catalogue_selection_and_unknown_disabled_rows(string change)
     {
         using var context = Ready800.Create(includeGearReview: true, prepareSource: _ => { });
@@ -399,11 +401,23 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var document = XDocument.Load(bookPath);
         var books = document.Root!.Element("books")!;
         if (change == "unavailable-catalogue") File.Delete(bookPath);
-        else if (change == "unknown-disabled-source")
+        else if (change is "unknown-disabled-source" or "duplicate-source" or "nested-duplicate-source")
         {
             string path = Path.Combine(root, "data", "skills.xml");
             var source = XDocument.Load(path);
-            source.Root!.Element("skills")!.Elements("skill").First().SetElementValue("source", "UNKNOWN800");
+            var row = source.Root!.Element("skills")!.Elements("skill").First();
+            if (change == "unknown-disabled-source") row.SetElementValue("source", "UNKNOWN800");
+            else
+            {
+                if (change == "nested-duplicate-source")
+                {
+                    var child = new XElement("entry");
+                    row.Add(child);
+                    row = child;
+                }
+                row.SetElementValue("source", "SR5");
+                row.Add(new XComment("between"), new XElement("page", 1), new XElement("source", "SR5"));
+            }
             source.Save(path);
         }
         else if (change.EndsWith("selection", StringComparison.Ordinal))

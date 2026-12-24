@@ -207,6 +207,73 @@ public sealed class CharacterVehicleWorkshopSourceResolverTests
     }
 
     [TestMethod]
+    [DataRow(0)]
+    [DataRow(9)]
+    public void Factory_gear_references_use_ordinal_names_and_projection_local_sources(int extraRows)
+    {
+        const string firstId = "22222222-2222-4222-8222-222222222221";
+        const string secondId = "22222222-2222-4222-8222-222222222222";
+        XElement vehicle = XElement.Parse($"""
+            <vehicle><id>11111111-1111-4111-8111-111111111111</id><name>Factory Vehicle</name>
+            <page>1</page><source>SR5</source><accel>1</accel><armor>1</armor><avail>0</avail><body>4</body>
+            <category>Cars</category><cost>1000</cost><handling>1</handling><pilot>1</pilot><sensor>1</sensor>
+            <speed>1</speed><seats>1</seats><gears><gear><name>Factory Gear</name></gear>
+            <gear><name>factory gear</name></gear><gear><id>{secondId}</id></gear></gears></vehicle>
+            """);
+        XElement first = XElement.Parse($"""
+            <gear><id>{firstId}</id><name>Factory Gear</name><category>General</category><rating>0</rating>
+            <source>SR5</source><page>1</page><avail>0</avail><capacity>[0]</capacity><armorcapacity>[0]</armorcapacity><cost>1</cost></gear>
+            """);
+        XElement second = new(first);
+        second.Element("id")!.Value = secondId;
+        string digest = new('a', 64);
+
+        IReadOnlyList<CharacterVehicleWorkshopFactoryGearEntry> Project(params XElement[] sources)
+        {
+            // Run the same assertions with the small scan and the indexed catalog.
+            var rows = sources.ToList();
+            for (int i = 0; i < extraRows; i++)
+            {
+                XElement other = new(first);
+                other.Element("id")!.Value = $"33333333-3333-4333-8333-33333333333{i}";
+                other.Element("name")!.Value = $"Other {i}";
+                rows.Add(other);
+            }
+
+            Assert.IsTrue(CharacterVehicleWorkshopCatalogProjector.TryProject(
+                "profile", digest, digest, digest, digest, digest, false,
+                false, 1m, false, 1m, [vehicle], rows, [], [], _ => true,
+                out CharacterVehicleWorkshopCatalog catalog));
+            var gears = catalog.Chassis.Single().FactoryGears;
+            Assert.HasCount(3, gears);
+            return gears;
+        }
+
+        var unique = Project(first);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Exact, unique[0].ProjectionStatus);
+        Assert.AreEqual(Guid.Parse(firstId), unique[0].SourceId.Value);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Unsupported, unique[1].ProjectionStatus);
+        Assert.AreEqual(Guid.Empty, unique[1].SourceId.Value);
+
+        var duplicate = Project(first, second);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Unsupported, duplicate[0].ProjectionStatus);
+        Assert.AreEqual(Guid.Empty, duplicate[0].SourceId.Value);
+        StringAssert.Contains(duplicate[0].UnsupportedReason, "does not resolve to one");
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Exact, duplicate[2].ProjectionStatus);
+        Assert.AreEqual(Guid.Parse(secondId), duplicate[2].SourceId.Value);
+
+        XElement renamed = new(second);
+        renamed.Element("name")!.Value = "factory gear";
+        var independent = Project(renamed);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Unsupported, independent[0].ProjectionStatus);
+        Assert.AreEqual(Guid.Empty, independent[0].SourceId.Value);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Exact, independent[1].ProjectionStatus);
+        Assert.AreEqual(Guid.Parse(secondId), independent[1].SourceId.Value);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Exact, independent[2].ProjectionStatus);
+        Assert.AreEqual("factory gear", independent[2].Name);
+    }
+
+    [TestMethod]
     public void Projected_exact_stock_chassis_can_be_prepared_and_quoted_without_caller_catalog_invention()
     {
         string characterXml = FullHouseCharacterXml(created: true, nuyen: 100_000_000m);

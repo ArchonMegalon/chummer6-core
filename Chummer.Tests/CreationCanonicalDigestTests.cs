@@ -959,6 +959,106 @@ public sealed class CreationCanonicalDigestTests
     }
 
     [TestMethod]
+    public void Gear_direct_digests_preserve_nested_sources_and_focus_legacy_bytes()
+    {
+        const string unusual = "Zoë 東京 😀 e\u0301 é <>&\"\\/\0\b\f\r\n\t\u2028\u2029\uD800x\uDC00";
+        var source = new CharacterCreationGearIncludedSource(
+            Guid.Parse("abcdef01-2345-6789-abcd-ef0123456789"), unusual, unusual);
+        var focus = new CharacterCreationFocusSource(source.SourceId, unusual, unusual,
+            int.MinValue, int.MaxValue, "Rating * 1.00 " + unusual, "-0 " + unusual,
+            unusual, unusual, false);
+        IReadOnlyList<CharacterCreationGearIncludedSource>?[] includedVariants =
+        [
+            null,
+            Array.Empty<CharacterCreationGearIncludedSource>(),
+            new[] { source, new CharacterCreationGearIncludedSource(Guid.Empty, "", "") }
+        ];
+        CharacterCreationFocusSource?[] focusVariants =
+        [
+            null,
+            focus,
+            focus with
+            {
+                SourceId = Guid.Empty, Name = "", Category = "", MinimumRating = 0, MaximumRating = 0,
+                CostExpression = "0.00", AvailabilityExpression = "1E+20", SourceBook = "", Page = "",
+                SelectTradition = true, RequiredQuality1253 = ""
+            },
+            focus with { MinimumRating = 1, MaximumRating = 6, RequiredQuality1253 = unusual }
+        ];
+        foreach (var included in includedVariants)
+        foreach (var focusSource in focusVariants)
+        {
+            var option = GearDigestOption("<gear />") with { IncludedSources = included, FocusSource = focusSource };
+            Assert.AreEqual("sha256:" + LegacyDigest(option with { OptionDigest = string.Empty }),
+                CharacterCreationGearRules.ComputeOptionDigest(option));
+            var authority = GearDigestAuthority([option, GearDigestOption("<plain />")]);
+            Assert.AreEqual("sha256:" + LegacyDigest(authority with { AuthorityDigest = string.Empty }),
+                CharacterCreationGearRules.ComputeAuthorityDigest(authority));
+        }
+    }
+
+    [TestMethod]
+    public void Gear_direct_digests_observe_nested_source_mutation_and_focus_replacement()
+    {
+        var included = new List<CharacterCreationGearIncludedSource>
+        {
+            new(Guid.Empty, "<first />", "first-digest"),
+            new(Guid.Parse("abcdef01-2345-6789-abcd-ef0123456789"), "<second />", "second-digest")
+        };
+        var focus = new CharacterCreationFocusSource(Guid.Empty, "Focus", "Foci", 1, 6,
+            "Rating * 1000", "Rating", "SR5", "1", false);
+        var options = new[] { GearDigestOption("<gear />") with { IncludedSources = included, FocusSource = focus } };
+        var authority = GearDigestAuthority(options);
+        string? previousOption = null;
+        string? previousAuthority = null;
+        void AssertFreshDigests()
+        {
+            string optionDigest = CharacterCreationGearRules.ComputeOptionDigest(options[0]);
+            string authorityDigest = CharacterCreationGearRules.ComputeAuthorityDigest(authority);
+            Assert.AreEqual("sha256:" + LegacyDigest(options[0] with { OptionDigest = string.Empty }), optionDigest);
+            Assert.AreEqual("sha256:" + LegacyDigest(authority with { AuthorityDigest = string.Empty }), authorityDigest);
+            Assert.AreNotEqual(previousOption, optionDigest);
+            Assert.AreNotEqual(previousAuthority, authorityDigest);
+            previousOption = optionDigest;
+            previousAuthority = authorityDigest;
+        }
+
+        AssertFreshDigests();
+        included[0] = included[0] with { SourceNodeXml = "<changed>é😀&amp;\r\n</changed>" };
+        AssertFreshDigests();
+        included[0] = included[0] with { SourceNodeDigest = "changed-digest" };
+        AssertFreshDigests();
+        included[0] = included[0] with { SourceId = included[1].SourceId };
+        AssertFreshDigests();
+        included.Reverse();
+        AssertFreshDigests();
+        included.Add(new(Guid.Empty, "<third />", "third-digest"));
+        AssertFreshDigests();
+        included.Clear();
+        AssertFreshDigests();
+        options[0] = options[0] with { IncludedSources = null };
+        AssertFreshDigests();
+        options[0] = options[0] with
+        {
+            IncludedSources = new[] { new CharacterCreationGearIncludedSource(Guid.Empty, "", "") }
+        };
+        AssertFreshDigests();
+        options[0] = options[0] with { FocusSource = focus with { RequiredQuality1253 = "" } };
+        AssertFreshDigests();
+        options[0] = options[0] with { FocusSource = focus with { RequiredQuality1253 = "é😀<>&\"\\\r\n" } };
+        AssertFreshDigests();
+        options[0] = options[0] with
+        {
+            FocusSource = focus with { MinimumRating = 0, MaximumRating = int.MaxValue, SelectTradition = true }
+        };
+        AssertFreshDigests();
+        options[0] = options[0] with { FocusSource = null };
+        AssertFreshDigests();
+        options[0] = options[0] with { FocusSource = focus };
+        AssertFreshDigests();
+    }
+
+    [TestMethod]
     public void Auxiliary_digest_reuses_output_buffer_for_large_single_values()
     {
         var state = State(1);

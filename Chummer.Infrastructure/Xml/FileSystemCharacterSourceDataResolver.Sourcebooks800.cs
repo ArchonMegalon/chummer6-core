@@ -532,6 +532,19 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         }
     }
 
+    private sealed partial class SourceInputSnapshot
+    {
+        public bool TryObserveRetainedMembers800(ContentOverlayCatalog catalog)
+        {
+            lock (_sync)
+            {
+                if (_retained is null) return false;
+                ObserveCaptureMembers(catalog);
+                return !HasSourceDrift;
+            }
+        }
+    }
+
     private sealed partial class SourceDataContext
     {
         // SourceInputSnapshot.Enter scopes inputs with AsyncLocal; it does not
@@ -653,9 +666,16 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         private (string Book, P.SourceRule Rule, bool Eligible) SourceGate800(string file, XElement row, bool skillRow = false)
         {
             ReadCatalogue800();
-            var sources = row.Elements("source").Take(2).ToArray();
-            if (sources.Length > 1 || sources.Any(node => node.HasElements || node.HasAttributes)) throw SourcebooksRejected800();
-            string book = sources.Length == 0 ? string.Empty : sources[0].Value.Trim();
+            // Find the first direct source once. Check all remaining siblings for
+            // duplicates without allocating an array per catalogue row.
+            var source = row.Element("source");
+            if (source is not null)
+            {
+                if (source.HasElements || source.HasAttributes) throw SourcebooksRejected800();
+                for (var sibling = source.NextNode; sibling is not null; sibling = sibling.NextNode)
+                    if (sibling is XElement element && element.Name == source.Name) throw SourcebooksRejected800();
+            }
+            string book = source is null ? string.Empty : source.Value.Trim();
             bool ignore = false;
             // Only the existing skill-row parser owns this exception; other XML nodes
             // cannot gain it merely by carrying the same element name.
@@ -673,8 +693,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (!_sourceInputs.Sourcebooks800 || _readingSourcebooks800 || target is null
                 || file == SettingsFile || file == "books.xml") return true;
             if (!SourceGate800(file, target, skillRow).Eligible) { target = null; return true; }
-            foreach (var node in target.Descendants().Where(node => node.Element("source") is not null).ToArray())
-                if (!SourceGate800(file, node).Eligible) node.Remove();
+            // Visit even the descendants of disabled nodes before removing them.
+            // Most rows need no removals and therefore no list or array.
+            List<XElement>? disabled = null;
+            foreach (var node in target.Descendants())
+                if (node.Element("source") is not null && !SourceGate800(file, node).Eligible)
+                    (disabled ??= new()).Add(node);
+            if (disabled is not null)
+                foreach (var node in disabled) node.Remove();
             return true;
         }
 
@@ -746,14 +772,16 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                             string xml = rows[index].ToString(SaveOptions.DisableFormatting);
                             effectiveRows.Add(xml);
                             int nodeIndex = 0;
-                            foreach (var row in rows[index].DescendantsAndSelf().Where(row => row == rows[index] || row.Element("source") is not null))
+                            var rootRow = rows[index];
+                            foreach (var row in rootRow.DescendantsAndSelf())
                             {
-                                var gate = SourceGate800(file, row, row == rows[index] && shape.Entry == "skill"
+                                if (row != rootRow && row.Element("source") is null) continue;
+                                var gate = SourceGate800(file, row, row == rootRow && shape.Entry == "skill"
                                     && shape.Container is "skills" or "knowledgeskills");
                                 // The root was serialized above; SourceGate800 only reads it.
                                 // Descendants keep their own serialization and every gate/hash still runs.
                                 string nodeDigest = inventoryHash.Node(
-                                    row == rows[index] ? xml : row.ToString(SaveOptions.DisableFormatting));
+                                    row == rootRow ? xml : row.ToString(SaveOptions.DisableFormatting));
                                 string identity = inventoryHash.Identity(scope, shape.Container, shape.Entry, index, nodeIndex++, nodeDigest);
                                 choices.Add(new(identity, nodeDigest, gate.Book, gate.Rule));
                                 if (gate.Eligible) eligible.Add(identity);
@@ -894,9 +922,16 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         {
             retained = null;
             using var entered = _sourceInputs.Enter();
-            // The legacy method is unchanged. This version adds catalogue and effective
-            // filter dependencies, then exports the enlarged observation in a NEW envelope.
-            if (!TryCaptureInputs(characterXml, out _) || !TryResolveCreationEffectivePolicy(out var policy) || policy is null)
+            // Replay already owns validated, detached input bytes. Observe the same
+            // membership under the snapshot lock without serializing an intermediate
+            // capture. The enlarged export below still validates every retained file.
+            if (_sourceInputs.HasImmutableRetainedInputs7956)
+            {
+                if (!TryObserveCaptureInputs(out var initial) || initial is null
+                    || !_sourceInputs.TryObserveRetainedMembers800(_catalog)) return false;
+            }
+            else if (!TryCaptureInputs(characterXml, out _)) return false;
+            if (!TryResolveCreationEffectivePolicy(out var policy) || policy is null)
                 return false;
             var authority = SourcebookAuthority800();
             string probe = CharacterCreationFinalizationDigest.Compute("sourcebooks800-capture");

@@ -208,33 +208,67 @@ public sealed partial class CharacterCreationQualitiesService
         inputs = DetachCompletion(inputs);
         attributeAllocations = attributeAllocations.ToArray();
         selectedOptionIds = selectedOptionIds.ToArray();
-        if (!IsValidCompletionInputs(inputs))
-            return Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
-                CharacterCreationQualitiesBlockers.AuthorityUnavailable);
-        var session = CharacterCreationAttributesService.CreateDraftSession(inputs.Attributes);
-        if (session is null)
-            return Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
-                CharacterCreationAttributesBlockers.AuthorityUnavailable);
-        cancellationToken.ThrowIfCancellationRequested();
-        var attributesResult = session.PreviewCompletion(attributeAllocations);
-        if (attributesResult.Value is not { } attributes
-            || attributes.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate))
-            return new(CharacterCreationFoundationOutcomes.Blocked, null, attributesResult.Blockers);
-        decimal attributeKarmaUsed = attributes.CreationKarmaBudget.Used;
-        if (attributeKarmaUsed < 0 || attributeKarmaUsed > int.MaxValue
-            || attributeKarmaUsed != decimal.Truncate(attributeKarmaUsed))
-            return Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
-                CharacterCreationAttributesBlockers.AuthorityUnavailable);
-        cancellationToken.ThrowIfCancellationRequested();
-        var qualities = CharacterCreationQualitiesRules.EvaluateCompletion(
-            new(inputs.Binding, inputs.Authority, selectedOptionIds), (int)attributeKarmaUsed);
+        CharacterCreationAttributesPreview? attributes = null;
+        CharacterCreationFoundationResult<CharacterCreationAttributeQualitiesPreview>? attributeFailure = null;
+        CharacterCreationQualitiesCompletionEvaluation? qualities;
+        if (inputs.SavedQualitiesState is null)
+        {
+            if (!HasValidCompletionSnapshot(inputs) || inputs.SelectedOptionIds.Count != 0)
+                return Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                    CharacterCreationQualitiesBlockers.AuthorityUnavailable);
+            qualities = CharacterCreationQualitiesRules.EvaluateCompletionFromEmpty(
+                new(inputs.Binding, inputs.Authority, selectedOptionIds), PreviewAttributes, cancellationToken);
+        }
+        else
+        {
+            // Historical and extended authorities retain their separate admission paths.
+            if (!IsValidCompletionInputs(inputs))
+                return Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                    CharacterCreationQualitiesBlockers.AuthorityUnavailable);
+            int? karma = PreviewAttributes();
+            qualities = karma is null ? null : CharacterCreationQualitiesRules.EvaluateCompletion(
+                new(inputs.Binding, inputs.Authority, selectedOptionIds), karma.Value);
+        }
+        if (qualities is null)
+            return attributeFailure ?? Blocked<CharacterCreationAttributeQualitiesPreview>(
+                CharacterCreationFoundationOutcomes.Blocked, CharacterCreationQualitiesBlockers.AuthorityUnavailable);
         var result = new CharacterCreationAttributeQualitiesPreview(CharacterCreationQualitiesCompletionSchemas.PreviewV1,
-            inputs.Binding, inputs.Attributes.SnapshotDigest, inputs.SnapshotDigest, attributes, qualities,
+            inputs.Binding, inputs.Attributes.SnapshotDigest, inputs.SnapshotDigest, attributes!, qualities,
             qualities.Blockers, string.Empty);
         result = result with { ProposalDigest = CharacterCreationQualitiesRules.ComputeCompletionPreviewDigest(result) };
         cancellationToken.ThrowIfCancellationRequested();
         return new(qualities.Blockers.Count == 0 ? CharacterCreationFoundationOutcomes.Success
             : CharacterCreationFoundationOutcomes.Blocked, DetachCompletion(result), qualities.Blockers.ToArray());
+
+        int? PreviewAttributes()
+        {
+            var session = CharacterCreationAttributesService.CreateDraftSession(inputs.Attributes);
+            if (session is null)
+            {
+                attributeFailure = Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                    CharacterCreationAttributesBlockers.AuthorityUnavailable);
+                return null;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            var attributesResult = session.PreviewCompletion(attributeAllocations);
+            if (attributesResult.Value is not { } preview
+                || preview.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate))
+            {
+                attributeFailure = new(CharacterCreationFoundationOutcomes.Blocked, null, attributesResult.Blockers);
+                return null;
+            }
+            decimal attributeKarmaUsed = preview.CreationKarmaBudget.Used;
+            if (attributeKarmaUsed < 0 || attributeKarmaUsed > int.MaxValue
+                || attributeKarmaUsed != decimal.Truncate(attributeKarmaUsed))
+            {
+                attributeFailure = Blocked<CharacterCreationAttributeQualitiesPreview>(CharacterCreationFoundationOutcomes.Blocked,
+                    CharacterCreationAttributesBlockers.AuthorityUnavailable);
+                return null;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            attributes = preview;
+            return (int)attributeKarmaUsed;
+        }
     }
 
     private static CharacterCreationQualitiesAuthority KnowledgeCompletionAuthority(CharacterCreationQualitiesAuthority original)
@@ -252,7 +286,7 @@ public sealed partial class CharacterCreationQualitiesService
         return authority with { AuthorityDigest = CharacterCreationQualitiesRules.ComputeAuthorityDigest(authority) };
     }
 
-    private static bool IsValidCompletionInputs(CharacterCreationQualitiesCompletionInputs inputs)
+    private static bool HasValidCompletionSnapshot(CharacterCreationQualitiesCompletionInputs inputs)
     {
         if (inputs.Schema != CharacterCreationQualitiesCompletionSchemas.InputsV1
             || inputs.Binding is null || inputs.Attributes?.Binding is null || inputs.Authority is null
@@ -266,6 +300,12 @@ public sealed partial class CharacterCreationQualitiesService
                 CharacterCreationQualitiesRules.ComputeCompletionInputsDigest(inputs))
             || !MatchesCompletionAttributes(inputs.Binding, inputs.PrerequisiteDraft, inputs.Attributes))
             return false;
+        return true;
+    }
+
+    private static bool IsValidCompletionInputs(CharacterCreationQualitiesCompletionInputs inputs)
+    {
+        if (!HasValidCompletionSnapshot(inputs)) return false;
         if (inputs.SavedQualitiesState is not { } saved)
             return inputs.SelectedOptionIds.Count == 0
                 && CharacterCreationQualitiesRules.EvaluateCompletion(new(inputs.Binding, inputs.Authority,

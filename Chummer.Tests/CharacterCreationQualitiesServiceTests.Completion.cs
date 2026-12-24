@@ -14,6 +14,103 @@ public sealed class CharacterCreationQualitiesServiceTests
     [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority)]
     [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Quality_completion_from_empty_preserves_full_proposal_bytes_and_inputs(string method)
+    {
+        using var context = ReadyContext.CreateUnprepared(method);
+        PrepareCompletionPrerequisite(context, "Elf");
+        var inputs = RequireCompletionInputs(CompletionQualities(context).LoadCompletionInputs(new(context.WorkspaceId)));
+        Assert.IsNull(inputs.SavedQualitiesState);
+        var before = context.Store.Get(context.WorkspaceId).Value!;
+        string original = JsonSerializer.Serialize(inputs);
+        string paid = inputs.Authority.Options.First(option => option.Name == "Ambidextrous" && option.IsSelectable).OptionId;
+        foreach (CharacterCreationAttributeAllocation[] allocations in new CharacterCreationAttributeAllocation[][]
+            { [], [new("BOD", 0, 1)] })
+        foreach (string[] selected in new string[][] { [], [paid], [paid, paid], ["missing"] })
+        {
+            var attributes = CharacterCreationAttributesService.CreateDraftSession(inputs.Attributes)!
+                .PreviewCompletion(allocations).Value!;
+            var qualities = CharacterCreationQualitiesRules.EvaluateCompletion(new(inputs.Binding, inputs.Authority, selected),
+                (int)attributes.CreationKarmaBudget.Used);
+            var expected = new CharacterCreationAttributeQualitiesPreview(CharacterCreationQualitiesCompletionSchemas.PreviewV1,
+                inputs.Binding, inputs.Attributes.SnapshotDigest, inputs.SnapshotDigest, attributes, qualities,
+                qualities.Blockers, string.Empty);
+            expected = expected with { ProposalDigest = CharacterCreationQualitiesRules.ComputeCompletionPreviewDigest(expected) };
+            var actual = CharacterCreationQualitiesService.PreviewWithProposedAttributes(inputs, allocations, selected);
+            Assert.AreEqual(qualities.Blockers.Count == 0 ? CharacterCreationFoundationOutcomes.Success
+                : CharacterCreationFoundationOutcomes.Blocked, actual.Outcome);
+            Assert.AreEqual(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(actual.Value));
+            CollectionAssert.AreEqual(qualities.Blockers.ToArray(), actual.Blockers.ToArray());
+        }
+        Assert.AreEqual(original, JsonSerializer.Serialize(inputs));
+        AssertQualityWorkspaceUnchanged(before, context.Store.Get(context.WorkspaceId).Value!);
+    }
+
+    [TestMethod]
+    public void Quality_completion_from_empty_revalidates_unused_rows_and_snapshot_on_next_call_before_attributes()
+    {
+        using var context = ReadyContext.CreateUnprepared(CharacterCreationBuildMethods.Priority);
+        PrepareCompletionPrerequisite(context);
+        var inputs = RequireCompletionInputs(CompletionQualities(context).LoadCompletionInputs(new(context.WorkspaceId)));
+        var options = inputs.Authority.Options.ToArray();
+        inputs = inputs with { Authority = inputs.Authority with { Options = options } };
+        string paid = options.First(option => option.Name == "Ambidextrous" && option.IsSelectable).OptionId;
+        int unused = Array.FindIndex(options, option => option.OptionId != paid);
+        Assert.IsTrue(unused >= 0);
+        var before = context.Store.Get(context.WorkspaceId).Value!;
+        var first = CharacterCreationQualitiesService.PreviewWithProposedAttributes(inputs, [], [paid]);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, first.Outcome);
+        string captured = JsonSerializer.Serialize(first);
+        var changed = options[unused] with { SourceAnchorIds = ["changed-unused-source"] };
+        options[unused] = changed with { OptionDigest = CharacterCreationQualitiesRules.ComputeOptionDigest(changed) };
+        // Even a valid changed option and refreshed input snapshot cannot reuse the
+        // earlier full-authority admission, regardless of which option is requested.
+        var tampered = inputs with { SnapshotDigest = CharacterCreationQualitiesRules.ComputeCompletionInputsDigest(inputs) };
+        var rejected = CharacterCreationQualitiesService.PreviewWithProposedAttributes(tampered,
+            [new("BOD", 100, 0)], ["missing"]);
+        Assert.IsNull(rejected.Value);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, rejected.Outcome);
+        CollectionAssert.AreEqual(new[] { CharacterCreationQualitiesBlockers.AuthorityUnavailable }, rejected.Blockers.ToArray());
+
+        var authority = inputs.Authority with { AuthorityDigest = CharacterCreationQualitiesRules.ComputeAuthorityDigest(inputs.Authority) };
+        var refreshed = inputs with { Authority = authority, Binding = inputs.Binding with { AuthorityDigest = authority.AuthorityDigest } };
+        rejected = CharacterCreationQualitiesService.PreviewWithProposedAttributes(refreshed, [], [paid]);
+        Assert.IsNull(rejected.Value, "The input snapshot must also bind the changed unused row.");
+        CollectionAssert.AreEqual(new[] { CharacterCreationQualitiesBlockers.AuthorityUnavailable }, rejected.Blockers.ToArray());
+        refreshed = refreshed with { SnapshotDigest = CharacterCreationQualitiesRules.ComputeCompletionInputsDigest(refreshed) };
+        var next = CharacterCreationQualitiesService.PreviewWithProposedAttributes(refreshed, [], [paid]);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, next.Outcome, string.Join(",", next.Blockers));
+        Assert.AreEqual(authority.AuthorityDigest, next.Value!.Qualities.AuthorityDigest);
+        Assert.AreNotEqual(first.Value!.ProposalDigest, next.Value.ProposalDigest);
+        Assert.AreEqual(captured, JsonSerializer.Serialize(first));
+        AssertQualityWorkspaceUnchanged(before, context.Store.Get(context.WorkspaceId).Value!);
+    }
+
+    [TestMethod]
+    public void Quality_completion_from_empty_preserves_attribute_refusal_before_invalid_quality_proposals()
+    {
+        using var context = ReadyContext.CreateUnprepared(CharacterCreationBuildMethods.Priority);
+        PrepareCompletionPrerequisite(context);
+        var inputs = RequireCompletionInputs(CompletionQualities(context).LoadCompletionInputs(new(context.WorkspaceId)));
+        Assert.IsNull(inputs.SavedQualitiesState);
+        var before = context.Store.Get(context.WorkspaceId).Value!;
+        CharacterCreationAttributeAllocation[] allocations = [new("BOD", 100, 0)];
+        var expected = CharacterCreationAttributesService.CreateDraftSession(inputs.Attributes)!.PreviewCompletion(allocations);
+        Assert.IsTrue(expected.Blockers.Any(blocker => blocker != CharacterCreationAttributesBlockers.DraftDuplicate));
+        foreach (string[] selected in new string[][] { [], ["missing"], ["missing", "missing"] })
+        {
+            var actual = CharacterCreationQualitiesService.PreviewWithProposedAttributes(inputs, allocations, selected);
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, actual.Outcome);
+            Assert.IsNull(actual.Value);
+            CollectionAssert.AreEqual(expected.Blockers.ToArray(), actual.Blockers.ToArray());
+        }
+        var next = CharacterCreationQualitiesService.PreviewWithProposedAttributes(inputs, [], []);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, next.Outcome);
+        AssertQualityWorkspaceUnchanged(before, context.Store.Get(context.WorkspaceId).Value!);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
     public void Quality_completion_before_attributes_is_read_only_and_does_not_authorize_an_ordinary_save(string method)
     {
         using var context = ReadyContext.CreateUnprepared(method);
