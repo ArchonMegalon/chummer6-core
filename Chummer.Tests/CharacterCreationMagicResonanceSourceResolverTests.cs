@@ -5,6 +5,7 @@ using Chummer.Contracts.Characters;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System.Reflection;
 using System.Xml.Linq;
 
 namespace Chummer.Tests;
@@ -13,6 +14,349 @@ namespace Chummer.Tests;
 public sealed class CharacterCreationMagicResonanceSourceResolverTests
 {
     private const string StandardPrioritySettingsId = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
+
+    [TestMethod]
+    [DataRow("Perception", "page", "134", true)]
+    [DataRow("Assensing", "source", "SG", false)]
+    public void Magic6239_named_adept_skills_rebind_custom_bytes_and_refuse_stale_operations(
+        string skillName, string field, string value, bool supported)
+    {
+        WithMagic6239Sources(root =>
+        {
+            XElement[] skills = XDocument.Load(Path.Combine(root, "data", "skills.xml"))
+                .Root!.Element("skills")!.Elements("skill")
+                .Where(row => row.Element("name")!.Value is "Perception" or "Assensing").ToArray();
+            Assert.AreEqual(2, skills.Length);
+            string directory = Path.Combine(root, "customdata", "Magic6239");
+            Directory.CreateDirectory(directory);
+            // Selected legacy skill amendments are intentionally blocked. Keep that
+            // selection empty and supply both complete rows through a global pack.
+            string amendsRoot = Path.Combine(root, "Amends");
+            string packRoot = Path.Combine(amendsRoot, "Magic6239");
+            Directory.CreateDirectory(Path.Combine(packRoot, "data"));
+            File.WriteAllText(Path.Combine(packRoot, "manifest.json"),
+                "{\"id\":\"Magic6239\",\"priority\":100,\"enabled\":true,\"mode\":\"merge-catalog\"}");
+            string path = Path.Combine(packRoot, "data", "skills.magic6239.xml");
+            new XDocument(new XElement("chummer", new XElement("skills", skills.Select(row => new XElement(row)))))
+                .Save(path);
+            string settingsPath = Path.Combine(root, "data", "settings.xml");
+            var settings = XDocument.Load(settingsPath);
+            var profile = settings.Descendants("setting").Single(row => row.Element("id")?.Value == StandardPrioritySettingsId);
+            profile.Elements("customdatadirectorynames").Remove();
+            profile.Add(new XElement("customdatadirectorynames", new XElement("customdatadirectoryname",
+                new XElement("directoryname", "Magic6239"), new XElement("enabled", "True"), new XElement("order", 0))));
+            settings.Save(settingsPath);
+
+            var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(root, root, amendsRoot));
+            string character = $"<character><settings>{StandardPrioritySettingsId}</settings>"
+                + "<customdatadirectorynames><directoryname>Magic6239</directoryname></customdatadirectorynames></character>";
+            ICharacterSourceDataContext originalContext;
+            CharacterCreationEffectivePolicyContext beforePolicy;
+            CharacterCreationMagicResonanceAuthority before;
+            using (var reads = resolver.CreateValidatedReadScope())
+            using (var operation = reads.CreateOperationScope())
+            {
+                originalContext = operation.TryCreateContext(character)!;
+                Assert.IsNotNull(originalContext);
+                beforePolicy = AssertMagic6239EligiblePolicy(originalContext);
+                Assert.IsTrue(originalContext.TryResolveCreationMagicResonanceAuthority(out before));
+                AssertMagic6239NamedSkills(before, skills);
+            }
+
+            byte[] originalBytes = File.ReadAllBytes(path);
+            DateTime modifiedAt = File.GetLastWriteTimeUtc(path);
+            var changed = XDocument.Load(path);
+            changed.Root!.Element("skills")!.Elements("skill")
+                .Single(row => row.Element("name")!.Value == skillName).SetElementValue(field, value);
+            changed.Save(path);
+            File.SetLastWriteTimeUtc(path, modifiedAt);
+            Assert.IsFalse(originalContext.TryResolveCreationMagicResonanceAuthority(out var stale) && stale.IsAuthoritative,
+                "A cached magic query must refuse changed named-skill source bytes.");
+
+            using (var reads = resolver.CreateValidatedReadScope())
+            using (var operation = reads.CreateOperationScope())
+            {
+                var context = operation.TryCreateContext(character)!;
+                Assert.IsNotNull(context);
+                Assert.AreNotSame(originalContext, context);
+                var afterPolicy = AssertMagic6239EligiblePolicy(context);
+                Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var after));
+                Assert.IsTrue(after.IsAuthoritative, string.Join(",", after.Blockers));
+                Assert.AreEqual(before.CustomDataInputsDigest, after.CustomDataInputsDigest,
+                    "The selected-custom digest covers metatypes, not the global skill fragment.");
+                Assert.AreNotEqual(beforePolicy.Sources.Single(source => source.SourceId == "skills").ContentDigest,
+                    afterPolicy.Sources.Single(source => source.SourceId == "skills").ContentDigest,
+                    "The effective skills source must bind the changed global fragment bytes.");
+                Assert.AreNotEqual(before.AuthorityDigest, after.AuthorityDigest);
+                if (supported)
+                    AssertMagic6239NamedSkills(after, changed.Root.Element("skills")!.Elements("skill").ToArray());
+                else
+                {
+                    var power = after.AdeptPowers.Single(row => row.Name == "Enhanced Perception");
+                    Assert.IsFalse(power.IsEnabled, "An excluded skill source cannot authorize a named adept effect.");
+                    CollectionAssert.Contains(power.Blockers.ToArray(), CharacterCreationMagicResonanceBlockers.OptionSemanticsUnsupported);
+                    Assert.AreEqual(0, power.AdeptSkillSourceXml?.Count ?? 0, "A failed second binding cannot retain partial skill evidence.");
+                    Assert.IsFalse(CharacterCreationMagicResonanceFinalizationRules.TryProjectOption(power, 1, out _));
+                }
+            }
+
+            File.WriteAllBytes(path, originalBytes);
+            File.SetLastWriteTimeUtc(path, modifiedAt);
+            Assert.IsFalse(originalContext.TryResolveCreationMagicResonanceAuthority(out var revived) && revived.IsAuthoritative,
+                "Restoring A must not revive the source context that observed B.");
+            using (var reads = resolver.CreateValidatedReadScope())
+            using (var operation = reads.CreateOperationScope())
+            {
+                var context = operation.TryCreateContext(character)!;
+                Assert.IsNotNull(context);
+                Assert.AreNotSame(originalContext, context);
+                var restoredPolicy = AssertMagic6239EligiblePolicy(context);
+                Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var restored));
+                AssertMagic6239NamedSkills(restored, skills);
+                Assert.AreEqual(before.CustomDataInputsDigest, restored.CustomDataInputsDigest);
+                Assert.AreEqual(beforePolicy.Sources.Single(source => source.SourceId == "skills").ContentDigest,
+                    restoredPolicy.Sources.Single(source => source.SourceId == "skills").ContentDigest);
+                Assert.AreEqual(before.AuthorityDigest, restored.AuthorityDigest);
+            }
+        });
+    }
+
+    [TestMethod]
+    public void Magic6239_stock_named_adept_skills_reject_read_ABA_after_a_successful_operation()
+    {
+        WithMagic6239Sources(root =>
+        {
+            string path = Path.Combine(root, "data", "skills.xml");
+            byte[] originalBytes = File.ReadAllBytes(path);
+            DateTime modifiedAt = File.GetLastWriteTimeUtc(path);
+            var skills = XDocument.Load(path);
+            XElement[] expected = skills.Root!.Element("skills")!.Elements("skill")
+                .Where(row => row.Element("name")!.Value is "Perception" or "Assensing")
+                .Select(row => new XElement(row)).ToArray();
+            skills.Root.Element("skills")!.Elements("skill")
+                .Single(row => row.Element("name")!.Value == "Perception").SetElementValue("page", "134");
+            using var buffer = new MemoryStream();
+            skills.Save(buffer);
+            byte[] intermediateBytes = buffer.ToArray();
+            CollectionAssert.AreNotEqual(originalBytes, intermediateBytes);
+            // A separately created replacement makes the restored file identity differ
+            // without relying on timestamp resolution or sleeps between the writes.
+            string restoredPath = Path.Combine(root, "restored-skills.xml");
+            File.WriteAllBytes(restoredPath, originalBytes);
+            string triggerPath = Path.Combine(root, "data", "powers.xml");
+            bool armed = false, changed = false;
+            int skillReads = 0;
+            var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(root, root, null), file =>
+            {
+                if (file == path) skillReads++;
+                if (file != triggerPath || !armed || changed) return;
+                changed = true;
+                File.WriteAllBytes(path, intermediateBytes);
+                File.Move(restoredPath, path, overwrite: true);
+                File.SetLastWriteTimeUtc(path, modifiedAt);
+            });
+            string character = $"<character><settings>{StandardPrioritySettingsId}</settings></character>";
+            CharacterCreationMagicResonanceAuthority before;
+            using (var reads = resolver.CreateValidatedReadScope())
+            using (var operation = reads.CreateOperationScope())
+            {
+                var context = operation.TryCreateContext(character)!;
+                Assert.IsNotNull(context);
+                AssertMagic6239EligiblePolicy(context);
+                Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out before));
+                AssertMagic6239NamedSkills(before, expected);
+            }
+            int firstReads = skillReads;
+            Assert.IsTrue(firstReads > 0);
+
+            using (var reads = resolver.CreateValidatedReadScope())
+            using (var operation = reads.CreateOperationScope())
+            {
+                var context = operation.TryCreateContext(character)!;
+                Assert.IsNotNull(context);
+                Assert.IsFalse(changed, "The ABA must occur after a usable context has been created.");
+                // Context creation already observes skills.xml. Mutate it during a
+                // later magic-source read so projection admission must detect the ABA.
+                armed = true;
+                Assert.IsFalse(context.TryResolveCreationMagicResonanceAuthority(out var stale) && stale.IsAuthoritative,
+                    "An ABA during projection must not return authoritative magic, including cached catalog rows.");
+                Assert.IsTrue(changed, "The public magic projection must trigger the stock-skill ABA.");
+                armed = false;
+                Assert.IsFalse(context.TryResolveCreationMagicResonanceAuthority(out var revived) && revived.IsAuthoritative,
+                    "Restored stock bytes must not revive the context that observed an ABA.");
+                Assert.ThrowsExactly<IOException>(() => operation.Dispose(),
+                    "The operation's exit fence must also reject the observed ABA.");
+            }
+            Assert.IsTrue(changed, "The later operation must reobserve stock skill bytes rather than reuse an earlier projection.");
+            Assert.IsTrue(skillReads > firstReads);
+            CollectionAssert.AreEqual(originalBytes, File.ReadAllBytes(path));
+            Assert.AreEqual(modifiedAt, File.GetLastWriteTimeUtc(path));
+
+            armed = false;
+            int driftedReads = skillReads;
+            using (var reads = resolver.CreateValidatedReadScope())
+            using (var operation = reads.CreateOperationScope())
+            {
+                var context = operation.TryCreateContext(character)!;
+                Assert.IsNotNull(context);
+                Assert.IsTrue(context.TryResolveCreationMagicResonanceAuthority(out var restored));
+                AssertMagic6239NamedSkills(restored, expected);
+                Assert.AreEqual(before.AuthorityDigest, restored.AuthorityDigest);
+            }
+            Assert.IsTrue(skillReads > driftedReads, "A fresh operation must own its restored skill observations.");
+        });
+    }
+
+    [TestMethod]
+    public void Magic6239_eligible_policy_digest_is_reused_by_two_projected_skills_and_cannot_revive_after_drift()
+    {
+        WithMagic6239Sources(root =>
+        {
+            string path = Path.Combine(root, "data", "skills.xml");
+            byte[] originalBytes = File.ReadAllBytes(path);
+            DateTime modifiedAt = File.GetLastWriteTimeUtc(path);
+            var skills = XDocument.Load(path);
+            XElement[] expected = skills.Root!.Element("skills")!.Elements("skill")
+                .Where(row => row.Element("name")!.Value is "Perception" or "Assensing").ToArray();
+            XElement power = XDocument.Load(Path.Combine(root, "data", "powers.xml"))
+                .Root!.Element("powers")!.Elements("power").Single(row => row.Element("name")!.Value == "Enhanced Perception");
+            var resolver = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(root, root, null));
+            using var reads = resolver.CreateValidatedReadScope();
+            using var operation = reads.CreateOperationScope();
+            var context = operation.TryCreateContext($"<character><settings>{StandardPrioritySettingsId}</settings></character>")!;
+            Assert.IsNotNull(context);
+            var policy = AssertMagic6239EligiblePolicy(context);
+
+            // Observe this private instance only; leave production callbacks and
+            // ambient state untouched. Enter the same synchronous source scope as Project.
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var inputsField = context.GetType().GetField("_sourceInputs", instance)!;
+            Assert.IsNotNull(inputsField);
+            object inputs = inputsField.GetValue(context)!;
+            var enter = inputs.GetType().GetMethod("Enter", Type.EmptyTypes)!;
+            Assert.IsNotNull(enter);
+            using (var sourceScope = (IDisposable)enter.Invoke(inputs, null)!)
+            {
+                var digestType = context.GetType().GetNestedType("MagicProjectionPolicyDigest", BindingFlags.NonPublic)!;
+                Assert.IsNotNull(digestType);
+                using var projection = (IDisposable)Activator.CreateInstance(digestType, new object[] { context })!;
+                var digestField = digestType.GetField("_digest", instance)!;
+                var resolveMethod = digestType.GetMethod("ResolveAdeptSkillSource", instance)!;
+                var admitMethod = digestType.GetMethod("TryResolve", instance)!;
+                Assert.IsNotNull(digestField);
+                Assert.IsNotNull(resolveMethod);
+                Assert.IsNotNull(admitMethod);
+                var resolve = resolveMethod.CreateDelegate<Func<string, string?>>(projection);
+                Assert.IsNull(digestField.GetValue(projection), "The projection starts without a reusable digest.");
+                string? firstDigest = null;
+                var boundNames = new List<string>();
+                string? Bind(string name)
+                {
+                    string? source = resolve(name);
+                    Assert.IsNotNull(source, name);
+                    var digest = (string?)digestField.GetValue(projection);
+                    Assert.IsNotNull(digest, "A successful binding must populate the eligible digest, not only use the cold path.");
+                    Assert.AreEqual(policy.PolicyDigest, digest);
+                    if (firstDigest is null) firstDigest = digest;
+                    else Assert.AreSame(firstDigest, digest, "The next bound skill must reuse the same digest instance.");
+                    boundNames.Add(name);
+                    return source;
+                }
+
+                var blockers = new List<string>();
+                var projected = CharacterCreationMagicResonanceAuthorityProjector.ProjectCatalog(
+                    [power], CharacterCreationMagicResonanceKinds.AdeptPower,
+                    policy.Sources.Single(source => source.SourceId == "powers").ContentDigest!,
+                    policy.EnabledSourcebooks, blockers, Bind).Single();
+                Assert.AreEqual(0, blockers.Count);
+                CollectionAssert.AreEquivalent(new[] { "Perception", "Assensing" }, boundNames.ToArray(),
+                    "One Enhanced Perception projection must perform both named-skill bindings.");
+                AssertMagic6239NamedPower(projected, expected);
+
+                void AssertRefused()
+                {
+                    object?[] arguments = [context, null];
+                    Assert.IsFalse((bool)admitMethod.Invoke(projection, arguments)!);
+                    Assert.AreEqual(string.Empty, arguments[1]);
+                    Assert.IsNull(digestField.GetValue(projection), "Failed admission must clear the populated digest.");
+                    Assert.IsNull(resolve("Perception"));
+                    Assert.IsNull(resolve("Assensing"));
+                }
+
+                skills.Root.Element("skills")!.Elements("skill")
+                    .Single(row => row.Element("name")!.Value == "Perception").SetElementValue("page", "134");
+                skills.Save(path);
+                File.SetLastWriteTimeUtc(path, modifiedAt);
+                CollectionAssert.AreNotEqual(originalBytes, File.ReadAllBytes(path));
+                AssertRefused();
+
+                File.WriteAllBytes(path, originalBytes);
+                File.SetLastWriteTimeUtc(path, modifiedAt);
+                AssertRefused();
+                Assert.IsFalse(context.TryResolveCreationMagicResonanceAuthority(out var revived) && revived.IsAuthoritative);
+            }
+            Assert.ThrowsExactly<IOException>(() => operation.Dispose(),
+                "Restoring source bytes cannot readmit the drifted operation at its exit fence.");
+        });
+    }
+
+    private static CharacterCreationEffectivePolicyContext AssertMagic6239EligiblePolicy(ICharacterSourceDataContext context)
+    {
+        Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var policy));
+        Assert.IsNotNull(policy);
+        Assert.IsNotNull(policy.BooksInputsDigest);
+        CollectionAssert.AreEquivalent(CharacterCreationEffectivePolicyContext.RulesScopes.ToArray(),
+            policy.Sources.Where(source => source.Kind == CharacterCreationPolicySourceKind.Rules)
+                .Select(source => source.SourceId).ToArray());
+        Assert.IsTrue(policy.Sources.All(source => source.ContentDigest is not null),
+            "All rules and selected custom sources must be present for reusable policy evidence.");
+        var limits = policy.Settings.Where(row => row.Domain == CharacterCreationPolicyDomain.SkillLimits).ToArray();
+        Assert.AreEqual(3, limits.Length);
+        Assert.IsTrue(limits.All(row => row.Disposition == CharacterCreationPolicyDisposition.Effective
+            && row.Consumer == CharacterCreationPolicyConsumer.StandardPrioritySkills && row.IntegerValue.HasValue));
+        return policy;
+    }
+
+    private static void AssertMagic6239NamedSkills(CharacterCreationMagicResonanceAuthority authority, XElement[] expected)
+    {
+        Assert.IsTrue(authority.IsAuthoritative, string.Join(",", authority.Blockers));
+        Assert.IsTrue(authority.Talents.Any(talent => talent.Kind == CharacterCreationMagicResonanceKinds.Adept && talent.IsEnabled));
+        AssertMagic6239NamedPower(authority.AdeptPowers.Single(row => row.Name == "Enhanced Perception"), expected);
+    }
+
+    private static void AssertMagic6239NamedPower(CharacterCreationMagicResonanceCatalogOption power, XElement[] expected)
+    {
+        Assert.IsTrue(power.IsEnabled, string.Join(",", power.Blockers));
+        Assert.AreEqual("SR5", power.SourceBook);
+        Assert.IsNotNull(power.AdeptSkillSourceXml);
+        Assert.AreEqual(2, power.AdeptSkillSourceXml.Count);
+        XElement[] bound = power.AdeptSkillSourceXml.Select(xml => XElement.Parse(xml)).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "Perception", "Assensing" }, bound.Select(row => row.Element("name")!.Value).ToArray());
+        Assert.AreEqual(2, bound.Select(row => row.Element("id")!.Value).Distinct(StringComparer.Ordinal).Count());
+        foreach (var source in expected)
+            Assert.AreEqual(source.ToString(SaveOptions.DisableFormatting),
+                bound.Single(row => row.Element("id")!.Value == source.Element("id")!.Value).ToString(SaveOptions.DisableFormatting));
+        Assert.IsTrue(CharacterCreationAdeptPowerSourceRules.TryCompileUndiscountedEffects(
+            XElement.Parse(power.CanonicalSourceXml), 1, out var effects, power.AdeptSkillSourceXml));
+        CollectionAssert.AreEquivalent(new[] { "Perception", "Assensing" },
+            effects.Where(effect => effect.Type == "Skill").Select(effect => effect.Target).ToArray());
+        Assert.IsTrue(CharacterCreationMagicResonanceFinalizationRules.TryProjectOption(power, 1, out _));
+    }
+
+    private static void WithMagic6239Sources(Action<string> check)
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"chummer-magic6239-source-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "data"));
+        try
+        {
+            foreach (string file in new[] { "settings.xml", "settings-all-sources.xml", "books.xml", "lifemodules.xml" }
+                .Concat(CharacterCreationEffectivePolicyContext.RulesScopes.Where(scope => scope != "profile")
+                    .Select(scope => scope + ".xml")))
+                File.Copy(Path.Combine(FindCoreRoot(), "Chummer", "data", file), Path.Combine(root, "data", file));
+            check(root);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
 
     [TestMethod]
     public void Magic_cached_prerequisite_reuses_only_its_immediate_entry_validation()
