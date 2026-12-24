@@ -15,6 +15,7 @@ namespace Chummer.Application.Characters;
 public static partial class CharacterCareerInitiationProjection
 {
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+    internal static readonly Guid StructuredSpellcastingId = new("5159ae63-7251-4c33-a6f9-77f6a06fa349");
 
     public static bool TryQuote(OwnerContextStamp owner, WorkspaceStoredDocument saved,
         CharacterCareerInitiationSelection selection, string runtime, CharacterCareerInitiationSources sources,
@@ -338,6 +339,22 @@ public static partial class CharacterCareerInitiationProjection
             XElement bonus = new(Container(source, "bonus"));
             if (bonus.Elements().Count() > 128 || bonus.DescendantsAndSelf().Any(x => x.HasAttributes
                 || x.Name.Namespace != XNamespace.None || x.Nodes().OfType<XProcessingInstruction>().Any())) return false;
+            // The ordinary casting consumer understands one unqualified fixed drain
+            // modifier. Specific spells, other techniques and composite bonuses need
+            // independent validation before they can be bought or reconstructed.
+            if (bonus.Element("drainvalue") is not null)
+            {
+                if (source.Name != "metamagic" || Scalar(source, "id") != StructuredSpellcastingId.ToString("D")
+                    || Scalar(source, "source") != "FA" || Scalar(source, "page") != "44"
+                    || Scalar(source, "name") != "Structured Spellcasting"
+                    || Boolean(source, "adept") || !Boolean(source, "magician")
+                    || Scalar(source, "limit", "1") != "1" || bonus.Elements().Count() != 1
+                    || bonus.Nodes().Any(x => x is not XElement && (x is not XText t || !string.IsNullOrWhiteSpace(t.Value)))
+                    || Scalar(bonus, "drainvalue") != "-1") return false;
+                effects = [CharacterCreationAwakenedLegacyProjector.Improvement(
+                    "DrainValue", "", instance.ToString("D"), "Metamagic", value: Integer(bonus, "drainvalue"))];
+                return true;
+            }
             // Legacy AddImprovementCollection.quickeningmetamagic grants only this
             // capability flag. Buying the technique never quickens a spell or pays
             // its separate Karma expense. Unknown/composite bonus shapes stay closed.
