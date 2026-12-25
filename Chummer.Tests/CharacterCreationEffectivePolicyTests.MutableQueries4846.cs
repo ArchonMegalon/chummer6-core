@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Chummer.Application.Characters;
@@ -145,6 +146,86 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Assert.AreEqual(JsonSerializer.Serialize(prepared.Original), JsonSerializer.Serialize(read.Value));
             AssertPersistedBytes925(context, before);
         }
+    }
+
+    [TestMethod]
+    public void MutableQueries4846_parser_drift_after_selected_capture_refuses_projection_before_archive_issue()
+    {
+        using var context = ReviewedApplyContext4637();
+        var files = new MutableCharacterFileService4846();
+        var queries = new XmlCharacterFileQueries(files);
+        AssertArchiveQueryGate4846(queries, expectedStateless: false);
+        var writes = new CampaignWriteFault512(() => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, queries, writes);
+        var prepared = PrepareMutableQueries4846(context, store, writes, queries);
+        var stamp = prepared.Owners.Capture();
+        var proposal = prepared.Review.Proposal;
+        var cash = prepared.Command.StartingCash;
+        var before = PersistedBytes925(context);
+        Assert.IsFalse(queries.ParseSummary(new CharacterDocument(prepared.Original.Document.Content)).Created);
+        Assert.IsTrue(prepared.Original.Document.AuxiliaryState.CharacterCreationCompletionDrafts is null or { Count: 0 },
+            "This boundary fixture must not replay an earlier selected draft.");
+
+        int thread = Environment.CurrentManagedThreadId;
+        bool reviewed = false, changed = false;
+        int readsAtChange = -1, archives = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name
+                == CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => ActivitySamplingResult.AllData,
+            ActivityStarted = activity =>
+            {
+                if (Environment.CurrentManagedThreadId == thread && activity.OperationName == "ReplayArchive")
+                    archives++;
+            },
+            ActivityStopped = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread) return;
+                if (activity.OperationName == "Review"
+                    && Equals(CharacterCreationFoundationOutcomes.Success, activity.GetTagItem("completion.outcome")))
+                    reviewed = true;
+                if (!reviewed || changed || activity.OperationName != "SelectedReplay") return;
+                // CaptureReviewed's real selected evaluation has finished. Change
+                // only the existing parser before admission projects that capture.
+                files.ReportCreated = true;
+                readsAtChange = files.ChangedSummaryReads;
+                changed = true;
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        try
+        {
+            var rejected = prepared.Service.PrepareCompletionReviewWithCampaign(stamp, context.WorkspaceId,
+                proposal, cash, CharacterCreationCampaignExecutionContext.Capture(prepared.Authority,
+                    CharacterCreationCampaignPhase.Review));
+            Assert.IsTrue(changed, "The mutation must follow the actual selected capture replay.");
+            Assert.IsTrue(files.ChangedSummaryReads > readsAtChange,
+                "Projection must reobserve the same provider after selected capture.");
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, rejected.Outcome);
+            Assert.IsNull(rejected.Value, "A changed provider cannot issue a publishable calculation.");
+            Assert.IsTrue(rejected.Blockers.Count > 0);
+            Assert.AreEqual(0, archives,
+                "Refusal must precede archive encoding, not rely on the later independent archive proof.");
+            Assert.AreEqual(0, writes.Flushed);
+            Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+            AssertPersistedBytes925(context, before);
+        }
+        finally { files.ReportCreated = false; }
+
+        AssertReviewedApplyUnchanged4637(context, store, prepared, writes, before);
+        var calculation = Success425(prepared.Service.PrepareCompletionReviewWithCampaign(stamp,
+            context.WorkspaceId, proposal, cash, CharacterCreationCampaignExecutionContext.Capture(prepared.Authority,
+                CharacterCreationCampaignPhase.Review)));
+        Assert.IsTrue(archives > 0, "The restored calculation must exercise the real archive issuer counter.");
+        var review = Success425(prepared.Service.CompleteCompletionReviewWithCampaign(stamp,
+            context.WorkspaceId, proposal, cash, calculation,
+            CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Review)));
+        Assert.AreEqual(prepared.Review.Projection.ProjectionDigest, review.Projection.ProjectionDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(proposal), JsonSerializer.Serialize(review.Proposal));
+        AssertReviewedApplyUnchanged4637(context, store, prepared, writes, before);
     }
 
     private static ReviewedApplyPrepared4637 PrepareMutableQueries4846(ReadyContext context, FileWorkspaceStore store,
