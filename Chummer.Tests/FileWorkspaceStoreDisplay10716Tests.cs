@@ -76,10 +76,13 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
     public void LocalRoster10754_retained_labels_are_not_open_authority()
     {
         using var f = new SavedRunner(false, createImport: DisplayImport10716, nativeDisplayEnvelope: true);
+        byte[] privateBefore = f.Export().ExportPrivateBytes();
         string path = Directory.EnumerateFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
         byte[] before = File.ReadAllBytes(path);
+        DateTime timestampBefore = File.GetLastWriteTimeUtc(path);
         string source = Directory.EnumerateFiles(f.State, "*.bin", SearchOption.AllDirectories).First();
         byte[] sourceBefore = File.ReadAllBytes(source);
+        DateTime sourceTimestampBefore = File.GetLastWriteTimeUtc(source);
         foreach (string mutation in new[] { "none", "source", "record", "owner", "epoch", "cancel", "symlink" })
         {
             var stamp = f.Owners.Capture();
@@ -111,6 +114,14 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                 File.Move(path, path + ".original");
                 File.CreateSymbolicLink(path, path + ".original");
             }
+            if (mutation == "source")
+            {
+                byte[] bytes = sourceBefore.ToArray(); bytes[^1] ^= 1; File.WriteAllBytes(source, bytes);
+            }
+            byte[] recordObserved = File.ReadAllBytes(path);
+            byte[] sourceObserved = File.ReadAllBytes(source);
+            DateTime recordTimestampObserved = File.GetLastWriteTimeUtc(path);
+            DateTime sourceTimestampObserved = File.GetLastWriteTimeUtc(source);
             try
             {
                 Assert.IsTrue(f.Owners.TryAcquire(f.Owners.Capture(), out var lease));
@@ -122,9 +133,14 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                     bool canceled = false;
                     try { rows = store.ListLocalRosterMetadata(f.Owners, stamp, lease!, cancellationToken: cancellation.Token); }
                     catch (OperationCanceledException) { canceled = true; }
+                    if (mutation != "record") CollectionAssert.AreEqual(recordObserved, File.ReadAllBytes(path));
+                    CollectionAssert.AreEqual(sourceObserved, File.ReadAllBytes(source));
+                    Assert.AreEqual(recordTimestampObserved, File.GetLastWriteTimeUtc(path));
+                    Assert.AreEqual(sourceTimestampObserved, File.GetLastWriteTimeUtc(source));
                     Console.WriteLine($"ROSTER10754 retained mode={mutation} elapsedMs={watch.Elapsed.TotalMilliseconds:F3} opens={counts.Count("workspace-open")} sources={counts.Count("record-rule-sources")}");
                     Assert.AreEqual(0, counts.Count("workspace-open"));
                     Assert.AreEqual(0, counts.Count("record-rule-sources"));
+                    Assert.AreEqual(0, counts.Count("admission-evaluate"));
                     if (mutation == "cancel") { Assert.IsTrue(canceled); continue; }
                     Assert.IsFalse(canceled);
                     Assert.IsNotNull(rows);
@@ -142,15 +158,15 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                     Assert.AreEqual(0L, rows.Value[0].SavedRevision);
                     Assert.IsFalse(rows.Value[0].Summary.Created);
                     CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
-                    if (mutation == "source")
-                    {
-                        byte[] bytes = sourceBefore.ToArray(); bytes[^1] ^= 1; File.WriteAllBytes(source, bytes);
-                    }
                     watch.Restart();
                     var opened = store.GetCurrentDisplayOverview(f.Owners, stamp, lease!, f.Id, DisplayCodecs10716());
                     Console.WriteLine($"ROSTER10754 strict mode={mutation} elapsedMs={watch.Elapsed.TotalMilliseconds:F3} accepted={opened.Success}");
                     Assert.AreEqual(mutation == "none", opened.Success);
                     if (mutation != "none") Assert.IsNull(opened.Value);
+                    CollectionAssert.AreEqual(recordObserved, File.ReadAllBytes(path));
+                    CollectionAssert.AreEqual(sourceObserved, File.ReadAllBytes(source));
+                    Assert.AreEqual(recordTimestampObserved, File.GetLastWriteTimeUtc(path));
+                    Assert.AreEqual(sourceTimestampObserved, File.GetLastWriteTimeUtc(source));
                 }
             }
             finally
@@ -158,8 +174,12 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                 if (mutation == "symlink") { File.Delete(path); File.Move(path + ".original", path); }
                 File.WriteAllBytes(path, before);
                 File.WriteAllBytes(source, sourceBefore);
+                // Private export includes the record's last-write time as Workspace.LastUpdatedUtc.
+                File.SetLastWriteTimeUtc(path, timestampBefore);
+                File.SetLastWriteTimeUtc(source, sourceTimestampBefore);
             }
         }
+        CollectionAssert.AreEqual(privateBefore, f.Export().ExportPrivateBytes());
     }
 
     [TestMethod]
@@ -181,6 +201,71 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                 Assert.AreEqual("Legacy saved label", rows.Value!.Single().Summary.Name);
                 Assert.AreEqual(0L, rows.Value.Single().ContentRevision);
                 CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+            }
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+
+    [TestMethod]
+    [DataRow(null, "NativeXml", null, "<character><name>SR5</name><gameedition>SR6</gameedition></character>", "sr6")]
+    [DataRow(null, "NativeXml", "sr5", "<character><name>SR5</name><gameedition>SR6</gameedition></character>", null)]
+    [DataRow("sr5/chum5-xml", "NativeXml", "sr5", "<character><name>SR5</name><gameedition>SR6</gameedition></character>", null)]
+    [DataRow(null, "NativeXml", null, "<character><name>SR5</name></character>", null)]
+    [DataRow(null, "NativeXml", null, "<character><notes>SR6</notes></character>", null)]
+    [DataRow(null, "NativeXml", "sr5", "<character><name>SR6</name><notes>SR4</notes></character>", "sr5")]
+    [DataRow("sr5/chum5-xml", "NativeXml", "sr5", "<character><name>SR6</name><notes>SR4</notes></character>", "sr5")]
+    [DataRow(null, "Chum5Xml", null, "<character><name>Legacy saved label</name><gameedition>Shadowrun 5th Edition</gameedition></character>", "sr5")]
+    [DataRow(null, "NativeXml", null, "<character><name>Legacy saved label</name><gameedition>SR4A</gameedition></character>", "sr4")]
+    [DataRow(null, "NativeXml", null, "<character><name>Legacy saved label</name><edition>Shadowrun 6th Edition</edition></character>", "sr6")]
+    [DataRow(null, "NativeXml", "sr5", "<character><gameedition>5</gameedition></character>", "sr5")]
+    [DataRow("workspace", "NativeXml", "sr5", "<character><gameedition>5</gameedition></character>", "sr5")]
+    [DataRow("sr5/chum5-xml", "NativeXml", "sr5", "<character><gameedition>5</gameedition></character>", "sr5")]
+    [DataRow("sr6/chum6-xml", "NativeXml", "sr6", "<character><name>SR5</name><gameedition>SR6</gameedition></character>", "sr6")]
+    [DataRow("sr6/chum6-xml", "NativeXml", "sr6", "<character><gameedition>5</gameedition></character>", null)]
+    public void LocalRoster10754_ruleset_metadata_requires_consistent_structural_edition(
+        string? envelopeKind, string format, string? ruleset, string payload, string? expected)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "chummer-roster-ruleset10754-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            var store = new FileWorkspaceStore(root);
+            var id = new CharacterWorkspaceId(Guid.NewGuid().ToString("N"));
+            string path = Path.Combine(root, "workspaces", id.Value + ".json");
+            var record = new System.Text.Json.Nodes.JsonObject
+            {
+                ["Format"] = format,
+                ["AuxiliaryState"] = new System.Text.Json.Nodes.JsonObject { ["DisplayExtension10716"] = "keep private bytes" }
+            };
+            if (envelopeKind is not null)
+                record["Envelope"] = JsonSerializer.SerializeToNode(new WorkspacePayloadEnvelope(ruleset!, 1, envelopeKind, payload));
+            else
+            {
+                record["Xml"] = payload;
+                if (ruleset is not null) record["RulesetId"] = ruleset;
+            }
+            byte[] before = JsonSerializer.SerializeToUtf8Bytes(record);
+            File.WriteAllBytes(path, before);
+            Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+            using (lease)
+            using (var counts = new DisplayCounts10716())
+            {
+                var rows = store.ListLocalRosterMetadata(owners, owners.Capture(), lease!);
+                Assert.AreEqual(expected is not null, rows.Success, rows.Error);
+                if (expected is null) Assert.IsNull(rows.Value);
+                else
+                {
+                    var row = rows.Value!.Single();
+                    Assert.AreEqual(id, row.Id);
+                    Assert.AreEqual(expected, row.RulesetId);
+                    Assert.AreEqual(0L, row.ContentRevision);
+                    Assert.AreEqual(0L, row.SavedRevision);
+                    Assert.IsFalse(row.Summary.Created);
+                }
+                Assert.AreEqual(0, counts.Count("workspace-open"));
+                Assert.AreEqual(0, counts.Count("record-rule-sources"));
+                Assert.AreEqual(0, counts.Count("admission-evaluate"));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(path));
             }
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
