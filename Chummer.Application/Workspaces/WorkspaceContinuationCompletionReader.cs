@@ -130,7 +130,7 @@ public sealed class WorkspaceContinuationCompletionReader(
             // catalogue read. Older consumers retain their original input identity.
             string? currentSchema = executionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                 ? executionSchema : null;
-            var historical = LoadCompletionInputsCore(expectedOwner, bytes, maximumBytes, true, cancellationToken, admittedOwner, recovery,
+            var historical = LoadCompletionInputsFromPrivateBytes(expectedOwner, bytes, maximumBytes, true, cancellationToken, admittedOwner, recovery,
                 currentSchema, sourcebookSelection: currentSchema is not null && sourcebookSelection);
             if (!historical.Success || historical.Identity is not { } identity || historical.Inputs is null)
                 return historical;
@@ -227,15 +227,26 @@ public sealed class WorkspaceContinuationCompletionReader(
             return new(null, null, ["continuation-wire-invalid"], []);
         // Caller memory can change even when exposed as ReadOnlyMemory.
         byte[] bytes = retainedContinuation.ToArray();
+        try
+        {
+            return LoadCompletionInputsFromPrivateBytes(expectedOwner, bytes, maximumBytes, policyConsumption,
+                cancellationToken, admittedOwner, recovery, ruleSourceExecutionSchema, sourcebookSelection);
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+    }
+
+    // Both entry paths own and clear their detached bytes. Borrow that same buffer
+    // synchronously; decoding materializes observations without exposing the bytes.
+    private WorkspaceContinuationCompletionResult LoadCompletionInputsFromPrivateBytes(
+        OwnerContextStamp expectedOwner, byte[] bytes, int maximumBytes,
+        bool policyConsumption, CancellationToken cancellationToken, IOwnerContextLease? admittedOwner = null,
+        ICharacterCreationRuleSourceRecovery? recovery = null,
+        string? ruleSourceExecutionSchema = null, bool sourcebookSelection = false)
+    {
         var evaluator = new WorkspaceContinuationCandidateEvaluator(
             ownerContext, sourceResolver, characterQueries, lifeModules, ruleSourceExecutionSchema, sourcebookSelection);
-        var evaluated = admittedOwner is not null
-            ? evaluator.EvaluateCompletionInputsUnderLease(expectedOwner, admittedOwner, bytes,
-                maximumBytes, policyConsumption, cancellationToken, recovery)
-            : policyConsumption
-            ? evaluator.EvaluateCompletionInputsWithPolicyConsumption(expectedOwner, bytes, maximumBytes, cancellationToken)
-            : evaluator.Evaluate(expectedOwner, bytes, maximumBytes, includeCompletionInputs: true,
-                cancellationToken: cancellationToken);
+        var evaluated = evaluator.EvaluateCompletionInputsFromPrivateBytes(expectedOwner, bytes, maximumBytes,
+            policyConsumption, cancellationToken, admittedOwner, recovery);
         cancellationToken.ThrowIfCancellationRequested();
         string[] blockers = evaluated.BoundaryBlockers
             .Concat(evaluated.DomainChecks.SelectMany(check => check.Blockers))
