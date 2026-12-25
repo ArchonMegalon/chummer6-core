@@ -62,9 +62,24 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
         cancellationToken.ThrowIfCancellationRequested();
         if (retainedContinuation.Length > maximumBytes)
             return Failure("continuation-wire-invalid");
-        return EvaluateCore(expectedOwner, retainedContinuation.ToArray(), maximumBytes,
-            CompletionObservation.PolicyConsumption, cancellationToken);
+        byte[] bytes = retainedContinuation.ToArray();
+        try
+        {
+            return EvaluateCore(expectedOwner, bytes, maximumBytes,
+                CompletionObservation.PolicyConsumption, cancellationToken);
+        }
+        finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
     }
+
+    // The completion reader owns this detached buffer for the entire synchronous
+    // observation and clears it afterwards. Never expose it to source consumers.
+    internal WorkspaceContinuationCandidateEvaluation EvaluateCompletionInputsFromPrivateBytes(
+        OwnerContextStamp expectedOwner, byte[] bytes, int maximumBytes,
+        bool policyConsumption, CancellationToken cancellationToken, IOwnerContextLease? admittedOwner = null,
+        ICharacterCreationRuleSourceRecovery? recovery = null)
+        => EvaluateCore(expectedOwner, bytes, maximumBytes,
+            policyConsumption ? CompletionObservation.PolicyConsumption : CompletionObservation.EffectivePolicy,
+            cancellationToken, admittedOwner, recovery);
 
     // Borrow only the actual lease held by the owner-bound private observation.
     // Internal composition, never an authority object accepted from a wire DTO.
@@ -397,7 +412,8 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
 
                 // Hash against bounded captured bytes again: an internal consumer must
                 // not have mutated the supposedly private candidate during evaluation.
-                _ = WorkspaceContinuationCodec.Encode(candidate, maximumBytes);
+                System.Security.Cryptography.CryptographicOperations.ZeroMemory(
+                    WorkspaceContinuationCodec.Encode(candidate, maximumBytes));
                 if (includeCompletionInputs && (lease.Stamp != expectedOwner
                     || !string.Equals(candidate.Snapshot.OwnerId, expectedOwner.Owner.NormalizedValue, StringComparison.Ordinal)
                     || !string.Equals(candidate.SnapshotDigest,

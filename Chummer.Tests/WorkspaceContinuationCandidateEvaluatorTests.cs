@@ -122,6 +122,149 @@ public sealed class WorkspaceContinuationCandidateEvaluatorTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public void Retained_completion_reader_preserves_caller_bytes_on_success(bool sourcebookExecution)
+    {
+        using ReadyContext context = ReadyContext.Create(true, sourcebooksOwner800: OwnerScope.LocalSingleUser);
+        TestOwner owner = new(OwnerScope.LocalSingleUser);
+        var exported = Export(context, owner);
+        byte[] bytes = Encode(exported);
+        byte[] original = bytes.ToArray();
+        var durable = CaptureFiles(context.Directory);
+        var catalog = new ObservedCatalog(Catalog(), () => AssertLease(owner));
+        var reader = new WorkspaceContinuationCompletionReader(owner, context.Resolver, context.Queries, catalog);
+
+        var first = ReadCompletionInputs(reader, owner.Capture(), bytes, sourcebookExecution);
+        Assert.IsTrue(first.Success, JsonSerializer.Serialize(first));
+        CollectionAssert.AreEqual(original, bytes);
+        var again = ReadCompletionInputs(reader, owner.Capture(), bytes, sourcebookExecution);
+        Assert.IsTrue(again.Success, JsonSerializer.Serialize(again));
+        CollectionAssert.AreEqual(original, bytes);
+        Assert.AreEqual(exported.SnapshotDigest, first.Identity!.ContinuationDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(first), JsonSerializer.Serialize(again));
+        Assert.IsFalse(first.HasPersistenceAuthority);
+        Assert.IsFalse(first.CompletePolicyCoverage);
+        Assert.AreEqual(4, catalog.StageReads, "Each read must independently capture current sources twice.");
+        Assert.AreEqual(0, owner.ActiveLeases);
+        AssertFilesUnchanged(context.Directory, durable);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Retained_completion_reader_preserves_caller_bytes_when_independent_recapture_rejects(bool sourcebookExecution)
+    {
+        using ReadyContext context = ReadyContext.Create(true, sourcebooksOwner800: OwnerScope.LocalSingleUser);
+        TestOwner owner = new(OwnerScope.LocalSingleUser);
+        byte[] bytes = Encode(Export(context, owner));
+        byte[] original = bytes.ToArray();
+        var durable = CaptureFiles(context.Directory);
+        var catalog = new ObservedCatalog(Catalog(), () => AssertLease(owner)) { ChangeStageOnRecapture = true };
+        var reader = new WorkspaceContinuationCompletionReader(owner, context.Resolver, context.Queries, catalog);
+
+        var result = ReadCompletionInputs(reader, owner.Capture(), bytes, sourcebookExecution);
+
+        Assert.IsFalse(result.Success);
+        Assert.IsNull(result.Inputs);
+        Assert.IsNull(result.Identity);
+        CollectionAssert.Contains(result.AuthorityBlockers.ToArray(), "continuation-sources-changed");
+        CollectionAssert.AreEqual(original, bytes);
+        Assert.IsFalse(result.HasPersistenceAuthority);
+        Assert.AreEqual(2, catalog.StageReads);
+        Assert.AreEqual(0, owner.ActiveLeases);
+        AssertFilesUnchanged(context.Directory, durable);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Retained_completion_reader_preserves_caller_bytes_when_canceled_after_first_capture(bool sourcebookExecution)
+    {
+        using ReadyContext context = ReadyContext.Create(true, sourcebooksOwner800: OwnerScope.LocalSingleUser);
+        TestOwner owner = new(OwnerScope.LocalSingleUser);
+        byte[] bytes = Encode(Export(context, owner));
+        byte[] original = bytes.ToArray();
+        var durable = CaptureFiles(context.Directory);
+        using var cancellation = new CancellationTokenSource();
+        var catalog = new ObservedCatalog(Catalog(), () => AssertLease(owner))
+        {
+            BeforeRecapture = () => cancellation.Cancel()
+        };
+        var reader = new WorkspaceContinuationCompletionReader(owner, context.Resolver, context.Queries, catalog);
+
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            ReadCompletionInputs(reader, owner.Capture(), bytes, sourcebookExecution, cancellation.Token));
+
+        Assert.IsTrue(cancellation.IsCancellationRequested);
+        Assert.IsTrue(catalog.StageReads >= 1, "Cancellation must follow the first genuine source capture.");
+        CollectionAssert.AreEqual(original, bytes);
+        Assert.AreEqual(0, owner.ActiveLeases);
+        AssertFilesUnchanged(context.Directory, durable);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Retained_completion_reader_detaches_caller_bytes_before_independent_recapture(bool sourcebookExecution)
+    {
+        using ReadyContext context = ReadyContext.Create(true, sourcebooksOwner800: OwnerScope.LocalSingleUser);
+        TestOwner owner = new(OwnerScope.LocalSingleUser);
+        var exported = Export(context, owner);
+        byte[] bytes = Encode(exported);
+        byte[] original = bytes.ToArray();
+        var durable = CaptureFiles(context.Directory);
+        var baselineReader = new WorkspaceContinuationCompletionReader(owner, context.Resolver, context.Queries, Catalog());
+        var baseline = ReadCompletionInputs(baselineReader, owner.Capture(), original, sourcebookExecution);
+        Assert.IsTrue(baseline.Success, JsonSerializer.Serialize(baseline));
+        bool mutated = false;
+        var catalog = new ObservedCatalog(Catalog(), () => AssertLease(owner))
+        {
+            BeforeRecapture = () =>
+            {
+                Assert.IsFalse(mutated);
+                CollectionAssert.AreEqual(original, bytes);
+                bytes.AsSpan().Fill(0xA5);
+                mutated = true;
+            }
+        };
+        var reader = new WorkspaceContinuationCompletionReader(owner, context.Resolver, context.Queries, catalog);
+
+        var result = ReadCompletionInputs(reader, owner.Capture(), bytes, sourcebookExecution);
+
+        Assert.IsTrue(mutated, "The caller mutation must occur between genuine source captures.");
+        Assert.IsTrue(result.Success, JsonSerializer.Serialize(result));
+        Assert.AreEqual(exported.SnapshotDigest, result.Identity!.ContinuationDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(baseline), JsonSerializer.Serialize(result));
+        Assert.IsTrue(bytes.All(value => value == 0xA5), "Reader cleanup must preserve the caller's later bytes too.");
+        Assert.AreEqual(2, catalog.StageReads);
+        Assert.IsFalse(result.HasPersistenceAuthority);
+        Assert.AreEqual(0, owner.ActiveLeases);
+        AssertFilesUnchanged(context.Directory, durable);
+    }
+
+    private static WorkspaceContinuationCompletionResult ReadCompletionInputs(
+        WorkspaceContinuationCompletionReader reader, OwnerContextStamp owner, ReadOnlyMemory<byte> bytes,
+        bool sourcebookExecution, CancellationToken cancellationToken = default)
+    {
+        if (!sourcebookExecution)
+            return reader.LoadCompletionInputs(owner, bytes, MaximumBytes, cancellationToken);
+        return reader.EvaluateCompletionInputs(owner, bytes, MaximumBytes,
+            CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, (result, execution) =>
+            {
+                if (result.Success)
+                {
+                    Assert.IsNotNull(execution);
+                    Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4,
+                        result.Inputs!.RuleSourceExecutionSchema);
+                    Assert.IsNotNull(result.Inputs.SourcebookSelection);
+                }
+                else Assert.IsNull(execution);
+                return result;
+            }, cancellationToken, sourcebookSelection: true);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void Retained_completion_reader_matches_current_V3_typed_purchase_and_returns_detached_readonly_inputs(bool awakened)
     {
         using ReadyContext context = ReadyContext.Create(true, includeSkillPurchase: true,
@@ -1278,8 +1421,15 @@ public sealed class WorkspaceContinuationCandidateEvaluatorTests
         public int Reads { get; private set; }
         public int StageReads { get; private set; }
         public bool ChangeStageOnRecapture { get; init; }
+        public Action? BeforeRecapture { get; init; }
         private void Read() { Reads++; beforeRead(); }
-        public LifeModuleCatalogAuthorityDto GetAuthority() { Read(); return inner.GetAuthority(); }
+        public LifeModuleCatalogAuthorityDto GetAuthority()
+        {
+            // Each real source capture starts here, before reading its stages.
+            if (StageReads > 0) BeforeRecapture?.Invoke();
+            Read();
+            return inner.GetAuthority();
+        }
         public IReadOnlyList<LifeModuleStageDto> GetStages()
         {
             Read();
