@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
@@ -313,15 +314,53 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Assert.AreEqual(410m, evaluated.Loadout.PurchaseCost);
 
             var owner = fixture.Owners.Capture();
-            var prepared = fixture.Service.PrepareCompletionReviewWithCampaign(owner,
-                fixture.Original.Id, fixture.Request, fixture.Cash, MixedAmmoCampaign4731(fixture));
+            // Share the native setup and exact proposal, cash, owner and source resolver.
+            // The delegating parser gives the same answers without stateless attestation.
+            var files = new MutableCharacterFileService4846 { ReportCreated = false };
+            var queries = new XmlCharacterFileQueries(files);
+            AssertArchiveQueryGate4846(fixture.Queries, expectedStateless: true);
+            AssertArchiveQueryGate4846(queries, expectedStateless: false);
+            var delegatingStore = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, queries);
+            var delegatingRead = delegatingStore.Get(fixture.Original.Id);
+            Assert.IsTrue(delegatingRead.Success, delegatingRead.Error);
+            Assert.AreEqual(JsonSerializer.Serialize(fixture.Original), JsonSerializer.Serialize(delegatingRead.Value));
+            var delegatingService = new OwnerBoundCharacterCreationCompletionService(
+                delegatingStore, fixture.Owners, fixture.Resolver, queries);
+            var statelessCampaign = MixedAmmoCampaign4731(fixture);
+            var delegatingCampaign = MixedAmmoCampaign4731(fixture);
+
+            var stateless = ObserveMixedAmmoAdmission4731(() => fixture.Service.PrepareCompletionReviewWithCampaign(owner,
+                fixture.Original.Id, fixture.Request, fixture.Cash, statelessCampaign));
+            var prepared = stateless.Result;
             Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, prepared.Outcome,
                 "Ready ammunition and the vehicle-first source capture are already validated; independent finalization "
                 + "archive replay must preserve the pre-composite known-empty Skills origins: "
                 + string.Join(",", prepared.Blockers));
             var calculation = Success425(prepared);
+            Assert.AreEqual(0, prepared.Blockers.Count);
+            var delegating = ObserveMixedAmmoAdmission4731(() => delegatingService.PrepareCompletionReviewWithCampaign(owner,
+                fixture.Original.Id, fixture.Request, fixture.Cash, delegatingCampaign));
+            var delegatingCalculation = Success425(delegating.Result);
+            Assert.AreEqual(0, delegating.Result.Blockers.Count);
+            Assert.AreEqual(stateless.SelectedReplays + 1, delegating.SelectedReplays,
+                "Each successful stateless admission must consume exactly one captured selected evaluation.");
+            Assert.IsTrue(stateless.ArchiveEncodings > 0, "Admission must still encode the selected archive.");
+            Assert.AreEqual(stateless.ArchiveEncodings, delegating.ArchiveEncodings);
+            Assert.IsTrue(stateless.SelectedReplaysAfterArchive > 0,
+                "Independent historical proof must still replay after the single-use admission handoff ends.");
+            Assert.AreEqual(stateless.SelectedReplaysAfterArchive, delegating.SelectedReplaysAfterArchive,
+                "The handoff must not remove independent archive replay.");
+
             var review = Success425(fixture.Service.CompleteCompletionReviewWithCampaign(owner,
                 fixture.Original.Id, fixture.Request, fixture.Cash, calculation, MixedAmmoCampaign4731(fixture)));
+            var delegatingReview = Success425(delegatingService.CompleteCompletionReviewWithCampaign(owner,
+                fixture.Original.Id, fixture.Request, fixture.Cash, delegatingCalculation, MixedAmmoCampaign4731(fixture)));
+            Assert.AreEqual(JsonSerializer.Serialize(review.Proposal), JsonSerializer.Serialize(delegatingReview.Proposal));
+            Assert.AreEqual(JsonSerializer.Serialize(review.Projection), JsonSerializer.Serialize(delegatingReview.Projection),
+                "Stateless handoff and a fresh delegated replay must publish identical projection semantics.");
+            Assert.IsFalse(files.ReportCreated);
+            Assert.AreEqual(0, files.ChangedSummaryReads);
+            AssertMixedAmmoUnchanged4731(fixture);
             CollectionAssert.AreEquivalent(new[] { fixture.Knife.OptionId, fixture.Gun.OptionId },
                 review.Proposal.Selections.Loadout!.Weapons.Select(row => row.OptionId).ToArray());
             Assert.AreEqual(fixture.Load, review.Proposal.Selections.InitialAmmunitionLoads3847!.Single());
@@ -613,6 +652,35 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         });
     }
 
+    private static (T Result, int SelectedReplays, int ArchiveEncodings, int SelectedReplaysAfterArchive)
+        ObserveMixedAmmoAdmission4731<T>(Func<T> prepare)
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        int selectedReplays = 0, archiveEncodings = 0, selectedReplaysAfterArchive = 0;
+        // Register only around Prepare: setup, publication and Apply are outside
+        // this listener, and activities on other test threads are never counted.
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name
+                == CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => Environment.CurrentManagedThreadId == thread
+                ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => Environment.CurrentManagedThreadId == thread
+                ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+            ActivityStarted = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread) return;
+                if (activity.OperationName == "ReplayArchive") archiveEncodings++;
+                if (activity.OperationName != "SelectedReplay") return;
+                selectedReplays++;
+                if (archiveEncodings > 0) selectedReplaysAfterArchive++;
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var result = prepare();
+        return (result, selectedReplays, archiveEncodings, selectedReplaysAfterArchive);
+    }
+
     private static void WithMixedAmmo4731(Action<MixedAmmoCase4731> inspect)
         => WithNativePriorityTroll4039((_, resolver, queries, id, sourceRoot) =>
         {
@@ -683,7 +751,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             var service = new OwnerBoundCharacterCreationCompletionService(store, owners, resolver, queries);
             inspect(new(directory, store, queries, original, owners, inputs, loaded.Execution, authority, service,
                 request, new(cash.AuthorityDigest, cash.Dice * 3), knife, gun, load,
-                CharacterCreationFinalizationDigest.ComputeUtf8(knifeSource.SourceXml)));
+                CharacterCreationFinalizationDigest.ComputeUtf8(knifeSource.SourceXml), resolver));
             Assert.AreEqual(0, owners.ActiveLeases);
         }, copySources: true);
 
@@ -850,7 +918,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         CampaignAuthority518 Authority, OwnerBoundCharacterCreationCompletionService Service,
         CharacterCreationCompletionReviewRequest Request, CharacterCreationStartingCashChoice Cash,
         CharacterCreationLoadoutCatalogOption Knife, CharacterCreationLoadoutCatalogOption Gun,
-        CharacterCreationInitialAmmunitionLoad3847 Load, string KnifeSourceDigest);
+        CharacterCreationInitialAmmunitionLoad3847 Load, string KnifeSourceDigest, ICharacterSourceDataResolver Resolver);
 
     private static void AssertReviewedAmmoClip4731(string xml, CharacterCreationInitialAmmunitionLoad3847 load)
     {

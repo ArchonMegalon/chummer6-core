@@ -159,6 +159,8 @@ public static partial class CharacterCreationCompletionTransaction
                         ? campaign.MatchesCalculationOriginal(owner.Value, workspace, proposal.CampaignAuthority, cancellationToken)
                         : campaign.AuthorizesOriginal(owner.Value, workspace, proposal.CampaignAuthority, campaign.Phase, cancellationToken))))
             { blockers = [CharacterCreationCampaignExecutionContext.Blocker]; return false; }
+            using var replayPreparation = CharacterCreationSelectedCompletionEvaluator.PrepareSelectedReplay(
+                ruleSources, sourceCapture, queries, owner.Value, campaign, cancellationToken);
             var evaluated = CharacterCreationCompletionFinalizationProjector.ReviewProjectAndCapture(workspace, bootstrap, inputs,
                 proposal, sourceId => TryResolveStartingCash(context, sourceId, out var source) ? source : null,
                 startingCash, cancellationToken, ruleSources, campaign);
@@ -167,8 +169,12 @@ public static partial class CharacterCreationCompletionTransaction
             var cashSource = prepared.Projection.StartingCash.Source;
             if (prepared.Witness is not { } witness)
             { blockers = [CharacterCreationFinalizationBlockers.DraftAuthorityInvalid]; return false; }
-            var selected = ProjectSelected(workspace, prepared.Bootstrap, witness, prepared.Proposal,
-                cashSource, startingCash, cancellationToken, ruleSources, campaign, prepared.CurrentReview8563);
+            var selected = ProjectSelectedCore(workspace, prepared.Bootstrap, witness, prepared.Proposal,
+                cashSource, startingCash, cancellationToken, ruleSources, campaign, prepared.CurrentReview8563,
+                usePreparedReplay: true);
+            // End before source revalidation, archive encoding or any continuation
+            // capture. Independent historical proof cannot consume this handoff.
+            replayPreparation.Dispose();
             // A compact history must reproduce the entire full-source result,
             // including XML, source anchors, deterministic IDs and every delta.
             // An internally consistent selected budget alone is insufficient.
@@ -538,9 +544,22 @@ public static partial class CharacterCreationCompletionTransaction
         CharacterCreationRuleSourceExecutionContext? ruleSources = null,
         CharacterCreationCampaignExecutionContext? campaign = null,
         CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8563 = null)
+        => ProjectSelectedCore(original, bootstrap, witness, proposal, startingCashSource, startingCash,
+            cancellationToken, ruleSources, campaign, currentReview8563, usePreparedReplay: false);
+
+    private static CharacterCreationFoundationResult<CharacterCreationCompletionFinalizationProjection> ProjectSelectedCore(
+        WorkspaceStoredDocument original, CharacterCreationCompletionBootstrapSnapshot bootstrap,
+        CharacterCreationSelectedCompletionWitness witness, CharacterCreationCompletionReviewRequest proposal,
+        CharacterCreationStartingNuyenSource startingCashSource, CharacterCreationStartingCashChoice startingCash,
+        CancellationToken cancellationToken, CharacterCreationRuleSourceExecutionContext? ruleSources,
+        CharacterCreationCampaignExecutionContext? campaign,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8563, bool usePreparedReplay)
     {
-        var replay = CharacterCreationSelectedCompletionEvaluator.Replay(original, bootstrap, witness, proposal,
-            cancellationToken, ruleSources, campaign);
+        var replay = usePreparedReplay
+            ? CharacterCreationSelectedCompletionEvaluator.ReplayPrepared(original, bootstrap, witness, proposal,
+                cancellationToken, ruleSources, campaign)
+            : CharacterCreationSelectedCompletionEvaluator.Replay(original, bootstrap, witness, proposal,
+                cancellationToken, ruleSources, campaign);
         if (replay.Outcome != CharacterCreationFoundationOutcomes.Success || replay.Value is not { } evaluated
             || replay.Blockers.Count != 0)
             return new(replay.Outcome, null, replay.Blockers);

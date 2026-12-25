@@ -26,6 +26,93 @@ internal static class CharacterCreationSelectedCompletionEvaluator
     internal static string ComputeReplayDigest(CharacterCreationSelectedCompletionEvaluation evaluation)
         => CharacterCreationFinalizationDigest.Compute(evaluation with { ReplayDigest = string.Empty });
 
+    [ThreadStatic] private static ReplayPreparation? replayPreparation;
+
+    // Admission alone opens this synchronous handoff. No result is attached to
+    // ReviewedCompletion, a continuation, an archive or a caller-owned DTO.
+    internal static IDisposable PrepareSelectedReplay(CharacterCreationRuleSourceExecutionContext? sources,
+        CharacterCreationRuleSourceCapture? capture, ICharacterFileQueries queries, string owner,
+        CharacterCreationCampaignExecutionContext? campaign, CancellationToken cancellationToken)
+        => new ReplayPreparation(sources, capture, queries, owner, campaign, cancellationToken);
+
+    private sealed class ReplayPreparation : IDisposable
+    {
+        private readonly ReplayPreparation? previous = replayPreparation;
+        private readonly int thread = Environment.CurrentManagedThreadId;
+        private readonly CharacterCreationRuleSourceExecutionContext? sources;
+        private readonly ICharacterFileQueries queries;
+        private readonly string owner;
+        private readonly string? sourceDigest;
+        private readonly CharacterCreationCampaignExecutionContext? campaign;
+        private readonly CancellationToken cancellationToken;
+        private CapturedReplay? captured;
+        private bool disposed;
+
+        internal ReplayPreparation(CharacterCreationRuleSourceExecutionContext? sources,
+            CharacterCreationRuleSourceCapture? capture, ICharacterFileQueries queries, string owner,
+            CharacterCreationCampaignExecutionContext? campaign, CancellationToken cancellationToken)
+        {
+            this.sources = sources;
+            this.queries = queries;
+            this.owner = owner;
+            this.campaign = campaign;
+            this.cancellationToken = cancellationToken;
+            sourceDigest = sources is { HasStatelessArchiveQueries: true } && capture is not null
+                && sources.UsesReputationCapture8562(capture, queries)
+                && campaign is not { IsCommittedReplay: true } ? capture.ComputePrivateInputsDigest() : null;
+            replayPreparation = this;
+        }
+
+        internal bool Matches(CharacterCreationRuleSourceExecutionContext? currentSources,
+            CharacterCreationCampaignExecutionContext? currentCampaign, CancellationToken currentCancellation)
+            => !disposed && ReferenceEquals(replayPreparation, this)
+                && Environment.CurrentManagedThreadId == thread && currentCancellation == cancellationToken
+                && ReferenceEquals(sources, currentSources) && ReferenceEquals(campaign, currentCampaign)
+                && sourceDigest is not null && sources is { HasStatelessArchiveQueries: true }
+                && sources.MatchesArchiveInputs(queries, owner, sourceDigest);
+
+        internal CapturedReplay? Take()
+        {
+            var value = captured;
+            captured = null;
+            return value;
+        }
+
+        internal void Remember(CapturedReplay value) => captured = value;
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            captured = null;
+            disposed = true;
+            if (ReferenceEquals(replayPreparation, this)) replayPreparation = previous;
+        }
+    }
+
+    // Only CaptureReviewed can supply the private evaluation, after independent
+    // selected replay matches the full review. Immutable content bindings also
+    // include local history omitted from the portable workspace envelope.
+    private sealed record CapturedReplay(ReplayPreparation Preparation,
+        CharacterCreationSelectedCompletionWitness Witness, string Binding,
+        CharacterCreationSelectedCompletionEvaluation Evaluation, string EvaluationDigest)
+    {
+        internal static string Bind(WorkspaceStoredDocument original,
+            CharacterCreationCompletionBootstrapSnapshot bootstrap,
+            CharacterCreationSelectedCompletionWitness witness, CharacterCreationCompletionReviewRequest request)
+            => CharacterCreationFinalizationDigest.Compute(new
+            {
+                Original = original, original.CompletionReplaySkillOrigins, original.ObserveInitialCompletionSkillGrants,
+                Bootstrap = bootstrap, Witness = witness, Request = request
+            });
+
+        internal bool Matches(WorkspaceStoredDocument original, CharacterCreationCompletionBootstrapSnapshot bootstrap,
+            CharacterCreationSelectedCompletionWitness witness, CharacterCreationCompletionReviewRequest request,
+            CharacterCreationRuleSourceExecutionContext? sources, CharacterCreationCampaignExecutionContext? campaign,
+            CancellationToken cancellationToken)
+            => ReferenceEquals(Witness, witness) && Preparation.Matches(sources, campaign, cancellationToken)
+                && Binding == Bind(original, bootstrap, witness, request);
+    }
+
     internal static CharacterCreationFoundationResult<CharacterCreationSelectedCompletionWitness> Capture(
         WorkspaceStoredDocument original, CharacterCreationCompletionBootstrapSnapshot bootstrap,
         CharacterCreationCompletionReviewInputs inputs, CharacterCreationCompletionReviewRequest request,
@@ -313,6 +400,9 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                 candidate = candidate with { SelectedPolicyInputs = CharacterCreationSelectedPolicyProjection.FromFull(inputs, originalChoices) };
             }
             candidate = candidate with { WitnessDigest = ComputeWitnessDigest(candidate) };
+            var preparation = replayPreparation;
+            string? replayBinding = preparation?.Matches(ruleSources, campaign, cancellationToken) == true
+                ? CapturedReplay.Bind(original, bootstrap, candidate, request) : null;
             var replay = Replay(original, bootstrap, candidate, request, cancellationToken, ruleSources, campaign);
             if (replay.Value is null || replay.Outcome != CharacterCreationFoundationOutcomes.Success)
                 return new(replay.Outcome, null, replay.Blockers);
@@ -320,6 +410,14 @@ internal static class CharacterCreationSelectedCompletionEvaluator
             // fully admitted proposal, not merely an internally consistent slice.
             if (!MatchesFullReview(replay.Value, review))
                 return Refuse<CharacterCreationSelectedCompletionWitness>(Invalid);
+            if (replayBinding is not null)
+            {
+                var captured = new CapturedReplay(preparation!, candidate, replayBinding,
+                    replay.Value, replay.Value.ReplayDigest);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (captured.Matches(original, bootstrap, candidate, request, ruleSources, campaign, cancellationToken))
+                    preparation!.Remember(captured);
+            }
             return new(CharacterCreationFoundationOutcomes.Success, candidate, []);
         }
         catch (Exception error) when (IsMalformed(error))
@@ -331,6 +429,23 @@ internal static class CharacterCreationSelectedCompletionEvaluator
         CharacterCreationSelectedCompletionWitness witness, CharacterCreationCompletionReviewRequest request,
         CancellationToken cancellationToken = default, CharacterCreationRuleSourceExecutionContext? ruleSources = null,
         CharacterCreationCampaignExecutionContext? campaign = null)
+        => ReplayCore(original, bootstrap, witness, request, cancellationToken, ruleSources, campaign, null);
+
+    // Only the immediate admission projection may consume this one-use value.
+    // Ordinary replay, including independent archive proof, always calls Replay.
+    internal static CharacterCreationFoundationResult<CharacterCreationSelectedCompletionEvaluation> ReplayPrepared(
+        WorkspaceStoredDocument original, CharacterCreationCompletionBootstrapSnapshot bootstrap,
+        CharacterCreationSelectedCompletionWitness witness, CharacterCreationCompletionReviewRequest request,
+        CancellationToken cancellationToken, CharacterCreationRuleSourceExecutionContext? ruleSources,
+        CharacterCreationCampaignExecutionContext? campaign)
+        => ReplayCore(original, bootstrap, witness, request, cancellationToken, ruleSources, campaign,
+            replayPreparation?.Take());
+
+    private static CharacterCreationFoundationResult<CharacterCreationSelectedCompletionEvaluation> ReplayCore(
+        WorkspaceStoredDocument original, CharacterCreationCompletionBootstrapSnapshot bootstrap,
+        CharacterCreationSelectedCompletionWitness witness, CharacterCreationCompletionReviewRequest request,
+        CancellationToken cancellationToken, CharacterCreationRuleSourceExecutionContext? ruleSources,
+        CharacterCreationCampaignExecutionContext? campaign, CapturedReplay? preparedReplay)
     {
         using var history = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         using var canonicalReuse = CharacterCreationFinalizationDigest.BeginReplayCanonicalReuse();
@@ -339,13 +454,17 @@ internal static class CharacterCreationSelectedCompletionEvaluator
         ArgumentNullException.ThrowIfNull(witness);
         ArgumentNullException.ThrowIfNull(request);
         cancellationToken.ThrowIfCancellationRequested();
-        using var replayActivity8577 = ReviewedCompletion.ObserveSelectedReplay8577();
         if (witness.Schema is not (CharacterCreationSelectedCompletionWitness.SchemaV3 or CharacterCreationSelectedCompletionWitness.SchemaV4
             or CharacterCreationSelectedCompletionWitness.SchemaV5 or CharacterCreationSelectedCompletionWitness.SchemaV6)
             && request.PolicyRequirement != CharacterCreationPolicyRequirement.None)
             return Refuse<CharacterCreationSelectedCompletionEvaluation>(CharacterCreationEffectivePolicyContext.ReplayUnavailable);
         try
         {
+            if (preparedReplay is not null
+                && !preparedReplay.Matches(original, bootstrap, witness, request, ruleSources, campaign, cancellationToken))
+                preparedReplay = null;
+            using var replayActivity8577 = preparedReplay is null ? ReviewedCompletion.ObserveSelectedReplay8577() : null;
+            var capturedWitness = witness;
             witness = Detach(witness);
             request = Detach(request);
             CharacterCreationOriginalCharacterSource? originalCharacter = null;
@@ -384,6 +503,29 @@ internal static class CharacterCreationSelectedCompletionEvaluator
             committedReplay: true);
             if (request.CampaignAuthority is not null && campaignExecution is null)
                 return Refuse<CharacterCreationSelectedCompletionEvaluation>(CharacterCreationCampaignExecutionContext.Blocker);
+            if (preparedReplay is not null)
+            {
+                // All envelope, original/archive, source and campaign admission
+                // above remains fresh. Reuse only the already verified selected
+                // arithmetic, then recheck time-sensitive campaign projection and
+                // immutable bindings after those external calls.
+                var evaluated = preparedReplay.Evaluation;
+                if (evaluated.ReplayDigest != preparedReplay.EvaluationDigest
+                    || ComputeReplayDigest(evaluated) != preparedReplay.EvaluationDigest
+                    || !Same(evaluated.CompleteAssessment, witness.CompleteAssessment))
+                    return Refuse<CharacterCreationSelectedCompletionEvaluation>(Invalid);
+                if (campaignExecution is not null && (evaluated.CompleteAssessment is not { } assessment
+                    || !Same(assessment, campaignExecution.Project(assessment, cancellationToken))))
+                    return Refuse<CharacterCreationSelectedCompletionEvaluation>(CharacterCreationCampaignExecutionContext.Blocker);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!preparedReplay.Matches(original, bootstrap, capturedWitness, request, ruleSources, campaign, cancellationToken))
+                    return Refuse<CharacterCreationSelectedCompletionEvaluation>(Invalid);
+                if (!CharacterCreationEffectivePolicyValidation.SatisfiesAfterEvaluation(
+                        witness.EffectivePolicy, request, evaluated.CompleteAssessment))
+                    return Refuse<CharacterCreationSelectedCompletionEvaluation>(CharacterCreationEffectivePolicyContext.CoverageUnavailable);
+                cancellationToken.ThrowIfCancellationRequested();
+                return new(CharacterCreationFoundationOutcomes.Success, evaluated, []);
+            }
             var completeAuthority = request.CompleteAssessmentSchema is null ? null
                 : CharacterCreationCompleteAssessmentService.FromSelectedAuthority(witness, request, baseline, effects, ruleSourceExecution);
             var choices = request.Selections;
