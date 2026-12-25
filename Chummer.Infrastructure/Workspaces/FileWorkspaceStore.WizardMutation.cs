@@ -2,6 +2,7 @@ using Chummer.Contracts.Characters;
 using Chummer.Application.Characters;
 using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
+using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Xml;
 
@@ -77,7 +78,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 completeReadObservation: true, cancellationToken: cancellationToken,
                 // The nested read still reopens the private archive and compares
                 // every byte. Only this call can borrow the decoded current capture.
-                lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection or WorkspaceRunContacts);
+                lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection or WorkspaceRunContacts
+                    or WorkspaceCalendarAdd);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return WizardRefused();
             // Only a successfully admitted unbound observation can select the old
@@ -192,7 +194,9 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 if (!afterUnchanged) throw new IOException("Wizard proposed current environment changed.");
             }
             using var admission = new WizardWriteAdmission(this, path, record, Fence, ownsPublication: true,
-                observedOwner: expected);
+                observedOwner: expected, conditionBefore: request.Action is WorkspaceConditionCorrection
+                    && saved.Document.RulesetId == RulesetDefaults.Sr5
+                    && capture.IntegrityDigest != current.Capture.IntegrityDigest ? current.Recovery : null);
             dispatched = true;
             // The writer claims this exact already-admitted record once and owns
             // the mandatory live before/after fence immediately before publication.
@@ -299,12 +303,15 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
         internal string Path { get; }
         internal bool OwnsPublication { get; }
         internal OwnerContextStamp? ObservedOwner { get; }
+        internal RetainedRuleSourceWorkspace? ConditionBefore { get; }
         internal WizardWriteAdmission(FileWorkspaceStore store, string path, PersistedWorkspaceRecord record, Action fence,
-            bool ownsPublication = false, OwnerContextStamp? observedOwner = null)
+            bool ownsPublication = false, OwnerContextStamp? observedOwner = null,
+            RetainedRuleSourceWorkspace? conditionBefore = null)
         {
             Store = store; Path = System.IO.Path.GetFullPath(path); this.fence = fence;
             OwnsPublication = ownsPublication;
             ObservedOwner = observedOwner;
+            ConditionBefore = conditionBefore;
             digest = CharacterCreationFinalizationDigest.Compute(record);
             previous = _wizardWriteAdmission; _wizardWriteAdmission = this;
         }

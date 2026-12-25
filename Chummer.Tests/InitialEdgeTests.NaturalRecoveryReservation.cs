@@ -595,15 +595,26 @@ public sealed partial class InitialEdgeTests
             request = request with { OperationId = Guid.NewGuid(), Action = action };
         }
         long expectedRevision;
+        Sr5RecoveryCommand expectedCommand;
         OwnerContextStamp issuedStamp;
         using (var interrupted = fixture.Open("lose-recovery-ack"))
         {
             issuedStamp = interrupted.Lease.Stamp;
             var review = interrupted.Review(request);
             expectedRevision = review.Canonical.SavedRevision;
-            var issued = interrupted.Play.ExecuteNaturalRecovery(owner, fixture.Id, review, true, interrupted.Canonical);
+            expectedCommand = review.Recovery.Command with { ExplicitlyConfirmed = true };
+            Assert.IsTrue(interrupted.Workspace.CanReuseRecoveryObservation);
+            var preparation = new ReservationPreparationProbe(interrupted.Canonical);
+            var issued = interrupted.Play.ExecuteNaturalRecovery(owner, fixture.Id, review, true, preparation);
             Assert.IsNotNull(issued.Failure, "The saved original must survive an unknown dispatch response.");
             Assert.IsNull(issued.Payload);
+            Assert.AreEqual(1, preparation.Executions);
+            Assert.IsTrue(preparation.Imports.Count >= 2, "Both opening retained admissions must still run.");
+            Assert.IsTrue(preparation.Imports[0] > 0, "Execution must independently import its retained sources.");
+            Assert.AreEqual(preparation.Imports[0] - (action == Sr5RecoveryAction.Reserve ? 1 : 0),
+                preparation.Imports[1], "Only Reserve's immediate nested read may avoid the current archive import.");
+            Assert.IsTrue(preparation.Imports.Skip(2).Any(count => count > 0),
+                "Later publication/readback admissions must independently import their retained sources.");
         }
         var pending = fixture.Stored().Last();
         Assert.AreEqual(request.OperationId, pending.Intent.Command.Request.OperationId);
@@ -614,6 +625,7 @@ public sealed partial class InitialEdgeTests
         var original = JsonNode.Parse(File.ReadAllText(fixture.ArchivePath))!["Entries"]!.AsArray().Last()!["Receipt"]!
             .Deserialize<SessionNaturalRecoveryReceipt>(Json)!;
         Assert.AreEqual(request.OperationId, original.Operation.Command.Request.OperationId);
+        Assert.AreEqual(Digest(expectedCommand), Digest(original.Operation.Command));
         Assert.AreEqual(expectedRevision, original.Operation.RecordedRevision);
         Assert.AreEqual(action == Sr5RecoveryAction.Start ? Sr5RecoveryPhase.Started : Sr5RecoveryPhase.Reserved,
             original.Operation.Activity.Phase);
@@ -677,6 +689,69 @@ public sealed partial class InitialEdgeTests
             Assert.AreEqual(before, fixture.PersistedBytes(), "Planning reads must preserve every persisted byte.");
             Assert.AreEqual(0, fixture.Dice);
         }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Play_reserve_preparation_refuses_same_metadata_archive_drift(bool afterNestedRead)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true, native: true, stunDamage: 2);
+        using var live = fixture.Open();
+        var owner = OwnerScope.LocalSingleUser;
+        var request = fixture.Request(CharacterSr5HealingTrack.Stun);
+        var review = live.Review(request);
+        Assert.IsTrue(live.Workspace.CanReuseRecoveryObservation);
+        string before = fixture.PersistedBytes();
+        byte[] runner = File.ReadAllBytes(fixture.RunnerPath);
+        using var document = JsonDocument.Parse(runner);
+        string digest = document.RootElement.GetProperty("RetainedRuleSources")
+            .GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+        string archive = Directory.GetFiles(fixture.Context.Directory, digest["sha256:".Length..] + ".bin",
+            SearchOption.AllDirectories).Single();
+        byte[] originalArchive = File.ReadAllBytes(archive);
+        Assert.IsTrue(originalArchive.Length > 0);
+        byte[] changedArchive = originalArchive.ToArray();
+        changedArchive[0] ^= 0x40;
+        DateTime timestamp = File.GetLastWriteTimeUtc(archive);
+        bool changed = false;
+        var preparation = new ReservationPreparationProbe(live.Canonical);
+        void ChangeArchive()
+        {
+            Assert.AreEqual(2, preparation.Imports.Count, "Drift must occur in the opening execution read.");
+            Assert.IsTrue(preparation.Imports[0] > 0, "The outer admission must first decode the original archive.");
+            if (afterNestedRead)
+                Assert.AreEqual(preparation.Imports[0] - 1, preparation.Imports[1],
+                    "The nested read must finish borrowing before the later drift.");
+            File.WriteAllBytes(archive, changedArchive);
+            File.SetLastWriteTimeUtc(archive, timestamp);
+            changed = true;
+            Assert.AreEqual(originalArchive.LongLength, new FileInfo(archive).Length);
+            Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(archive));
+        }
+        if (afterNestedRead) preparation.AtFirstRevalidation = ChangeArchive;
+        else preparation.BeforeNestedRead = ChangeArchive;
+        try
+        {
+            var result = live.Play.ExecuteNaturalRecovery(owner, fixture.Id, review, true, preparation);
+            Assert.IsNotNull(result.Failure, "Changed archive bytes must refuse Reserve before publication.");
+            Assert.IsNull(result.Payload);
+            Assert.AreEqual(1, preparation.Executions);
+            Assert.IsTrue(changed, "The requested execution boundary must be exercised.");
+            CollectionAssert.AreEqual(changedArchive, File.ReadAllBytes(archive));
+            CollectionAssert.AreEqual(runner, File.ReadAllBytes(fixture.RunnerPath));
+            Assert.AreEqual(0, fixture.Stored().Count, "Refused preparation must not publish a journal intent or receipt.");
+            Assert.IsFalse(File.Exists(fixture.ArchivePath));
+            Assert.AreEqual(0, fixture.Dice);
+        }
+        finally
+        {
+            File.WriteAllBytes(archive, originalArchive);
+            File.SetLastWriteTimeUtc(archive, timestamp);
+        }
+        Assert.AreEqual(before, fixture.PersistedBytes(), "Refusal must preserve every persisted byte apart from injected drift.");
+        Assert.AreEqual(Sr5RecoveryOutcome.NotFound,
+            live.Canonical.Lookup(owner, fixture.Id, request.OperationId, Tx.Digest(review.Recovery.Command with { ExplicitlyConfirmed = true })).Outcome);
     }
 
     [TestMethod]
@@ -1331,6 +1406,57 @@ public sealed partial class InitialEdgeTests
             TemporaryPath = tempPath;
             TemporaryBytes = File.Exists(tempPath) ? File.ReadAllBytes(tempPath) : null;
             target = null; Fired = true; throw new IOException("Interrupted recovery publication.");
+        }
+    }
+
+    // Observe only the production Execute call, excluding review, setup and recovery.
+    // Attribute imports to their actual retained admission rather than a global count.
+    private sealed class ReservationPreparationProbe(WorkspaceSessionNaturalRecoveryStore inner)
+        : ISessionNaturalRecoveryStore, ISessionNaturalRecoveryAcknowledgementStore, ISessionNaturalRecoveryNoEffectStore
+    {
+        internal readonly List<int> Imports = [];
+        internal int Executions;
+        internal Action? BeforeNestedRead;
+        internal Action? AtFirstRevalidation;
+        public SessionNaturalRecoveryCanonicalReview Review(OwnerScope owner, string id, Sr5RecoveryRequest request)
+            => inner.Review(owner, id, request);
+        public Sr5RecoveryResult Lookup(OwnerScope owner, string id, Guid operationId, string digest)
+            => inner.Lookup(owner, id, operationId, digest);
+        public SessionNaturalRecoveryReceipt ReadCommitted(OwnerScope owner, string id, SessionNaturalRecoveryIntent intent, Sr5RecoveryOperation operation)
+            => inner.ReadCommitted(owner, id, intent, operation);
+        public void ConfirmAcknowledgement(OwnerScope owner, string id, SessionNaturalRecoveryAcknowledgement acknowledgement)
+            => inner.ConfirmAcknowledgement(owner, id, acknowledgement);
+        public SessionNaturalRecoveryCanonicalReview InspectUncommittedReservation(OwnerScope owner, string id, Sr5RecoveryCommand command)
+            => inner.InspectUncommittedReservation(owner, id, command);
+        public void ResolveUncommittedReservation(OwnerScope owner, string id, SessionNaturalRecoveryNoEffectCommit resolution)
+            => inner.ResolveUncommittedReservation(owner, id, resolution);
+        public void Execute(OwnerScope owner, string id, SessionNaturalRecoveryCommit commit, System.Threading.CancellationToken token)
+        {
+            Executions++;
+            int thread = Environment.CurrentManagedThreadId, revalidations = 0;
+            var admissions = new Dictionary<Activity, int>();
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId != thread) return;
+                    if (activity.OperationName == "record-rule-sources")
+                    {
+                        admissions.Add(activity, Imports.Count);
+                        Imports.Add(0);
+                        if (Imports.Count == 2) BeforeNestedRead?.Invoke();
+                    }
+                    if (activity.OperationName == "record-capture-import")
+                        for (var parent = activity.Parent; parent is not null; parent = parent.Parent)
+                            if (admissions.TryGetValue(parent, out int index)) { Imports[index]++; break; }
+                    if (activity.OperationName == "retained-read-revalidation" && ++revalidations == 1)
+                        AtFirstRevalidation?.Invoke();
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            inner.Execute(owner, id, commit, token);
         }
     }
 

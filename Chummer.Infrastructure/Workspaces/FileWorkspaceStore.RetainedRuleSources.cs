@@ -152,6 +152,7 @@ public sealed partial class FileWorkspaceStore
         // Only the selected capture can be lent to a nested read.
         private string? _displayCaptureDigest;
         private readonly PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? _decodedRead8168;
+        private readonly RetainedRuleSourceWorkspace? _conditionBefore;
         private CharacterCreationRetainedRuleSourceReference? _displayCaptureReference;
         private byte[]? _displayCaptureBytes;
         private CharacterCreationRuleSourceCapture? _displayCapture;
@@ -208,13 +209,15 @@ public sealed partial class FileWorkspaceStore
             string incarnation, ICharacterFileQueries queries,
             IReadOnlyList<CharacterCreationRetainedRuleSourceReference> references, bool observationOnly = false,
             string? displayCaptureDigest = null, bool ruleUpdateDurability = false,
-            PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? decodedRead8168 = null)
+            PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? decodedRead8168 = null,
+            RetainedRuleSourceWorkspace? conditionBefore = null)
         {
             _store = store;
             _observationOnly = observationOnly;
             _ruleUpdateDurability = ruleUpdateDurability;
             _displayCaptureDigest = displayCaptureDigest;
             _decodedRead8168 = displayCaptureDigest is null ? null : decodedRead8168;
+            _conditionBefore = conditionBefore;
             _owner = owner;
             _id = id;
             _incarnation = incarnation;
@@ -384,6 +387,31 @@ public sealed partial class FileWorkspaceStore
                 read.RememberDecodedCapture8168(_owner.NormalizedValue, _id, _queries, reference, bytes, capture);
         }
 
+        // Only the claimed SR5 condition writer receives this transaction's
+        // selected BEFORE recovery. Other captures keep their existing reuse paths.
+        private CharacterCreationRuleSourceCapture? BorrowConditionBeforeCapture(RetainedRuleSourceWorkspace writer,
+            CharacterCreationRetainedRuleSourceReference reference, byte[] freshlyReadBytes)
+        {
+            EnsureActive();
+            if (!ReferenceEquals(_store, writer._store) || _owner != writer._owner || _id != writer._id
+                || _incarnation != writer._incarnation || !ReferenceEquals(_queries, writer._queries))
+                throw RetainedRuleSourceRejected();
+            if (_decodedRead8168 is not null || _displayCaptureDigest != reference.CaptureDigest
+                || reference.ByteLength > PortableReadBytes
+                || _queries is not XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true }
+                || RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is not null
+                || _displayCaptureReference is not { } retainedReference || _displayCaptureBytes is not { } retainedBytes
+                || _displayCapture is not { SourcebookSelection: null } capture)
+                return null;
+            // Metadata or a digest alone never authorizes reuse, including on
+            // the writer's independent read after staging callbacks.
+            if (retainedReference != reference || capture.IntegrityDigest != reference.CaptureDigest
+                || !freshlyReadBytes.AsSpan().SequenceEqual(retainedBytes))
+                throw RetainedRuleSourceRejected();
+            return FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
+                capture, freshlyReadBytes, reference.CaptureDigest, default, out _) ? capture : null;
+        }
+
         private CharacterCreationRuleSourceCapture ReadCapture(CharacterCreationRetainedRuleSourceReference reference)
         {
             EnsureActive();
@@ -409,6 +437,12 @@ public sealed partial class FileWorkspaceStore
                 if (!(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(sharedCapture)))
                     throw RetainedRuleSourceRejected();
                 return sharedCapture;
+            }
+            if (_conditionBefore?.BorrowConditionBeforeCapture(this, reference, bytes) is { } beforeCapture)
+            {
+                if (!(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(beforeCapture)))
+                    throw RetainedRuleSourceRejected();
+                return beforeCapture;
             }
             if (currentDisplayCapture && ReferenceEquals(_displayCaptureReference, reference)
                 && _displayCaptureBytes is { } retainedBytes && _displayCapture is { } retainedCapture
@@ -794,7 +828,8 @@ public sealed partial class FileWorkspaceStore
             _retainedCharacterQueries, manifest.References,
             observationOnly: manifest.PrivateClosureBinding is not null || manifest.CurrentEnvironment is not null,
             displayCaptureDigest: reuseCurrentCaptureForRead ? manifest.CurrentEnvironment?.CaptureDigest : null,
-            decodedRead8168: reuseCurrentCaptureForRead && borrowDecodedCaptureForRead ? currentRead : null);
+            decodedRead8168: reuseCurrentCaptureForRead && borrowDecodedCaptureForRead ? currentRead : null,
+            conditionBefore: wizardPreparation?.ConditionBefore);
         if (manifest.CommittedCampaign is { } history) recovery.RetainCommittedCampaign(history);
         foreach (var draft in manifest.CommittedDraftCampaigns ?? []) recovery.RetainCommittedDraftCampaign(draft);
         if (recovery.ValidateRetainedRuleSources())
