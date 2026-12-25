@@ -450,6 +450,13 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         catch (Exception error) when (IsCaptureRejection(error)) { return false; }
     }
 
+    // Storage admission only. Preserve historical parameterless execution and
+    // admit an additional capture only through the sealed native V4 proof below.
+    // Actual execution still binds and validates the caller's complete request.
+    internal static bool CanRetainExecutionCapture(CharacterCreationRuleSourceCapture? capture)
+        => capture?.CreateExecutionResolution() is not null
+            || capture is SourcebookCapture800 sourcebook && sourcebook.CanRetainNativeExecution4045();
+
     private sealed class SourcebookCapture800 : CharacterCreationRuleSourceCapture
     {
         private readonly RetainedCharacterRuleSourceInputs inputs;
@@ -491,6 +498,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             || !CharacterRetainedSettingsFile.IsFileSelector(inputs.ProfileId) && inputs.CompatibilityDiagnostics.Count == 0;
         public override CharacterCreationRuleSourceResolution? CreateExecutionResolution()
             => CanExecute ? new RuleSourceAccounting(inputs, IntegrityDigest, sourcebooks800: true) : null;
+        internal bool CanRetainNativeExecution4045()
+            // Recompute the full projection on every retention check, independently
+            // of any ambient frozen grant. The sourcebooks-only fallback cannot pass.
+            => CreateSelectedSourcebookResolution1132(inputs, IntegrityDigest, SourcebookSelection,
+                    CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4)
+                is RuleSourceAccounting native && native.MatchesRetainedNativeExecution4045(inputs, IntegrityDigest);
         public override CharacterCreationRuleSourceResolution? CreateExecutionResolution(string? schema)
             => !CanExecute ? frozenExecution?.CreateResolution(inputs, IntegrityDigest, schema)
                     ?? CreateSelectedSourcebookResolution1132(inputs, IntegrityDigest, SourcebookSelection, schema)

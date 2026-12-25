@@ -1,13 +1,17 @@
 using System.Text.Json;
+using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Content;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Content;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
+using Chummer.Rulesets.Hosting;
+using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
@@ -408,6 +412,128 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
             if (directory) { Directory.Delete(path); Directory.Move(moved, path); }
             else { File.Delete(path); File.Move(moved, path); }
         }
+    }
+
+    [TestMethod]
+    public void Selected_sourcebooks_with_diagnostics_and_no_native_v4_execution_cannot_be_retained()
+    {
+        using var fixture = new Fixture();
+        var historical = fixture.Publish();
+        string shippedData = Path.Combine(CharacterCreationFinalizationServiceTests.ReadyContext.FindCoreRoot(),
+            "Chummer", "data");
+        // Complete export also captures the vehicle workshop, whose policy fields
+        // are absent from the small retention fixture. Use the shipped full profile,
+        // retaining the private identity/selection and its existing amendment.
+        var settings = XDocument.Load(fixture.SettingsPath);
+        var privateProfile = settings.Root!.Element("settings")!.Element("setting")!;
+        var completeProfile = new XElement(XDocument.Load(Path.Combine(shippedData,
+            CharacterCreationBootstrapProfiles.SettingsSourceFile(CharacterCreationBootstrapProfiles.PrioritySettingsProfileId)))
+            .Root!.Element("settings")!.Elements("setting").Single(row =>
+                row.Element("id")!.Value == CharacterCreationBootstrapProfiles.PrioritySettingsProfileId));
+        completeProfile.Element("id")!.Value = ProfileId;
+        completeProfile.Element("customdatadirectorynames")!.ReplaceWith(
+            new XElement(privateProfile.Element("customdatadirectorynames")!));
+        privateProfile.ReplaceWith(completeProfile);
+        settings.Save(fixture.SettingsPath);
+        foreach (string source in Directory.EnumerateFiles(shippedData, "*.xml"))
+            if (!string.Equals(Path.GetFileName(source), Path.GetFileName(fixture.SettingsPath), StringComparison.OrdinalIgnoreCase))
+                File.Copy(source, Path.Combine(Path.GetDirectoryName(fixture.SettingsPath)!, Path.GetFileName(source)));
+        var exporter = (FileSystemCharacterSourceDataResolver)fixture.Resolver.ForCompleteSourceExport();
+        Assert.IsTrue(exporter.TryCaptureChummer5aRuleSources(Fixture.Character,
+            Chummer5aLegacyImportCompatibility.ProfileV3, out var imported, out var diagnostics),
+            JsonSerializer.Serialize(diagnostics));
+        var replay = (FileSystemCharacterSourceDataResolver)imported!.CreateReplayResolver();
+        Assert.IsTrue(replay.TryCaptureSourcebookRuleSources(Fixture.Character, out var selected));
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(selected!.ExportPrivateInputs(),
+            selected.IntegrityDigest, out var restored));
+        Assert.IsNotNull(restored!.SourcebookSelection);
+        Assert.IsTrue(restored.SourcebookSelection.IsValid());
+        Assert.AreEqual(Chummer5aLegacyImportCompatibility.ProfileV3, restored.CompatibilityProfile);
+        CollectionAssert.AreEquivalent(new[] { "chummer5a-import.selected-effects-unverified",
+            "chummer5a-import.amend-semantics-unverified" },
+            restored.CompatibilityDiagnostics.Select(row => row.MessageKey).ToArray());
+        Assert.IsTrue(restored.CompatibilityDiagnostics.All(row => row.Severity == RulePackResolutionSeverityLevels.Warning),
+            JsonSerializer.Serialize(restored.CompatibilityDiagnostics));
+        Assert.IsNull(restored.CreateExecutionResolution());
+        Assert.IsNull(restored.CreateExecutionResolution(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4));
+        Assert.IsFalse(FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(restored));
+
+        var before = Directory.EnumerateFiles(fixture.StateRoot, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => path, File.ReadAllBytes);
+        var queries = Queries();
+        fixture.Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [historical], scope =>
+        {
+            ExpectRejected(() => scope.RetainAdmittedCapture(new(restored, queries), restored.IntegrityDigest));
+            CollectionAssert.AreEqual(new[] { historical }, scope.SnapshotReferences());
+            Assert.IsTrue(scope.ValidateRetainedRuleSources());
+            return true;
+        });
+        CollectionAssert.AreEquivalent(before.Keys.ToArray(),
+            Directory.EnumerateFiles(fixture.StateRoot, "*", SearchOption.AllDirectories).ToArray());
+        foreach (var file in before)
+            CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key));
+        fixture.Recover(historical);
+    }
+
+    [TestMethod]
+    public void Selected_sourcebooks_with_diagnostics_and_only_generic_v4_execution_cannot_be_retained()
+    {
+        using var fixture = new Fixture();
+        var historical = fixture.Publish();
+        // The shipped Sum-to-Ten profile selects the native package, but only Priority has native Complete execution.
+        string coreRoot = CharacterCreationFinalizationServiceTests.ReadyContext.FindCoreRoot();
+        var resolver = new FileSystemCharacterSourceDataResolver(
+            new FileSystemContentOverlayCatalogService(coreRoot, coreRoot, null));
+        var queries = Queries();
+        var sourceStore = new FileWorkspaceStore(Path.Combine(fixture.Root, "selected-source-workspace"));
+        var codec = new Sr5WorkspaceCodec(queries,
+            new XmlCharacterSectionQueries(new CharacterSectionService(resolver)),
+            new XmlCharacterMetadataCommands(new CharacterFileService()));
+        var created = new CharacterCreationBootstrapService(sourceStore,
+            new RulesetWorkspaceCodecResolver([codec]), queries, resolver).Create(new(
+                CharacterCreationBootstrapSchemas.RequestV1,
+                CharacterCreationBootstrapStages.AwaitingFoundationSelection,
+                RulesetDefaults.Sr5, "Selected Sum-to-Ten", "RetainedSources",
+                CharacterCreationBuildMethods.SumToTen, NativeSr5CreationProfiles.SumToTen));
+        Assert.AreEqual(CharacterCreationBootstrapOutcomes.Success, created.Outcome, string.Join(",", created.Blockers));
+        string character = sourceStore.Get(created.Value!.WorkspaceId).Value!.Document.Content;
+        var exporter = (FileSystemCharacterSourceDataResolver)resolver.ForCompleteSourceExport();
+        Assert.IsTrue(exporter.TryCaptureChummer5aRuleSources(character,
+            Chummer5aLegacyImportCompatibility.ProfileV3, out var imported, out var diagnostics),
+            JsonSerializer.Serialize(diagnostics));
+        var replay = (FileSystemCharacterSourceDataResolver)imported!.CreateReplayResolver();
+        Assert.IsTrue(replay.TryCaptureSourcebookRuleSources(character, out var selected));
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(selected!.ExportPrivateInputs(),
+            selected.IntegrityDigest, out var restored));
+        Assert.IsNotNull(restored!.SourcebookSelection);
+        Assert.IsTrue(restored.SourcebookSelection.IsValid());
+        Assert.AreEqual(Chummer5aLegacyImportCompatibility.ProfileV3, restored.CompatibilityProfile);
+        CollectionAssert.AreEquivalent(new[] { "chummer5a-import.selected-effects-unverified",
+            "chummer5a-import.amend-semantics-unverified" },
+            restored.CompatibilityDiagnostics.Select(row => row.MessageKey).ToArray());
+        Assert.IsTrue(restored.CompatibilityDiagnostics.All(row => row.Severity == RulePackResolutionSeverityLevels.Warning),
+            JsonSerializer.Serialize(restored.CompatibilityDiagnostics));
+        Assert.IsNull(restored.CreateExecutionResolution());
+        var resolution = restored.CreateExecutionResolution(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4);
+        Assert.IsNotNull(resolution);
+        Assert.IsTrue(resolution.EnableCandidateSourcebookSelection());
+        Assert.IsFalse(resolution.EnableCompleteSkillCapSourceExecution());
+        Assert.IsFalse(FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(restored));
+
+        var before = Directory.EnumerateFiles(fixture.StateRoot, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => path, File.ReadAllBytes);
+        fixture.Store.WithRetainedRuleSources(Owner, WorkspaceId, queries, [historical], scope =>
+        {
+            ExpectRejected(() => scope.RetainAdmittedCapture(new(restored, queries), restored.IntegrityDigest));
+            CollectionAssert.AreEqual(new[] { historical }, scope.SnapshotReferences());
+            Assert.IsTrue(scope.ValidateRetainedRuleSources());
+            return true;
+        });
+        CollectionAssert.AreEquivalent(before.Keys.ToArray(),
+            Directory.EnumerateFiles(fixture.StateRoot, "*", SearchOption.AllDirectories).ToArray());
+        foreach (var file in before)
+            CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key));
+        fixture.Recover(historical);
     }
 
     [TestMethod]

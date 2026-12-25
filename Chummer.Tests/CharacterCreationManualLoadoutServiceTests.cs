@@ -45,6 +45,161 @@ public sealed class CharacterCreationManualLoadoutServiceTests
     }
 
     [TestMethod]
+    public void SR5_Resources_A_stock_Knife_is_purchased_cold_loaded_completed_and_replayed_once()
+    {
+        using var context = ReadyContext.Create(includeGearReview: true,
+            rankAssignments: new Dictionary<string, string>
+            {
+                [CharacterCreationPriorityCategoryIds.Resources] = "A",
+                [CharacterCreationPriorityCategoryIds.Attributes] = "B",
+                [CharacterCreationPriorityCategoryIds.Skills] = "C",
+                [CharacterCreationPriorityCategoryIds.Heritage] = "D",
+                [CharacterCreationPriorityCategoryIds.Talent] = "E"
+            });
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var owner = owners.Capture();
+        var writes = new CommitProbe();
+        var store = new FileWorkspaceStore(context.Directory, writes);
+        var before = store.Get(context.WorkspaceId).Value!;
+        var manual = new OwnerBoundCharacterCreationLoadoutService(store, owners, context.Resolver);
+        var prepared = manual.Prepare(owner, context.WorkspaceId);
+        AssertSuccess(prepared);
+        var state = prepared.Value!;
+        Assert.AreEqual(450_000m, state.Budget.PriorityNuyen);
+        Assert.AreEqual(450_000m, state.Budget.TotalStartingNuyen);
+        Assert.AreEqual(0m, state.Resources.KnownPurchaseCost);
+        var sourceId = Guid.Parse("eb16de72-e646-4880-aa5b-21a5a0a2b342");
+        var knife = state.Inputs.Authority.Options.Single(row => row.Kind == CharacterCreationLoadoutKinds.Weapon
+            && row.SourceId == sourceId);
+        Assert.IsTrue(knife.IsSelectable, string.Join(",", knife.Blockers));
+        Assert.IsTrue(knife.PricingIsExact);
+        Assert.AreEqual($"weapon:{sourceId:D}", knife.OptionId);
+        Assert.AreEqual("Knife", knife.Name);
+        Assert.AreEqual("SR5", knife.SourceBook);
+        Assert.AreEqual("Blades", knife.Category);
+        Assert.AreEqual(10m, knife.UnitCost);
+        var source = XElement.Parse(knife.SourceNodeXml);
+        Assert.AreEqual("Melee", source.Element("type")!.Value);
+        Assert.AreEqual("({STR}+1)P", source.Element("damage")!.Value);
+        Assert.AreEqual("0", source.Element("ammo")!.Value);
+        Assert.AreEqual("melee", XElement.Parse(knife.SourceCategoryXml).Attribute("type")!.Value);
+        var files = Snapshot(context);
+        var command = Preview(manual, owner, state, new([new(knife.OptionId)], []), "manual-sr5-resources-a-knife");
+        AssertUnchanged(context, files);
+        var purchased = manual.Confirm(owner, command);
+        AssertSuccess(purchased);
+        var receipt = purchased.Value!;
+        Assert.AreEqual(10m, receipt.Draft.PurchaseCost);
+        Assert.AreEqual(1, receipt.Draft.Lines.Single().Quantity);
+        var instanceId = receipt.Draft.Instances.Single().InstanceIds.Single();
+        Assert.AreNotEqual(Guid.Empty, instanceId);
+        Assert.AreEqual(1, writes.Replacements);
+        Assert.AreEqual(before.ContentRevision + 1, receipt.ContentRevision);
+        Assert.AreEqual(before.Document.Content, store.Get(context.WorkspaceId).Value!.Document.Content);
+
+        // Reopen both services against disk; neither receipt nor completion inputs are manufactured.
+        files = Snapshot(context);
+        store = new FileWorkspaceStore(context.Directory, writes);
+        manual = new OwnerBoundCharacterCreationLoadoutService(store, owners, context.Resolver);
+        var lookup = manual.LookupReceipt(owner, context.WorkspaceId, command.IdempotencyKey);
+        AssertSuccess(lookup);
+        Assert.AreEqual(receipt.ReceiptDigest, lookup.Value!.ReceiptDigest);
+        var purchaseReplay = manual.Confirm(owner, command);
+        AssertSuccess(purchaseReplay);
+        Assert.AreEqual(receipt.ReceiptDigest, purchaseReplay.Value!.ReceiptDigest);
+        store = new FileWorkspaceStore(context.Directory, writes);
+        var loaded = new OwnerBoundCharacterCreationCompletionReader(store, owners, context.Resolver, context.Queries)
+            .LoadCompletionInputsWithLoadout(owner, new(context.WorkspaceId));
+        AssertSuccess(loaded);
+        var inputs = loaded.Value!;
+        var retained = inputs.Loadout!;
+        Assert.AreEqual(knife.OptionId, retained.OriginalSelections.Weapons.Single().OptionId);
+        Assert.AreEqual(1, retained.OriginalSelections.Weapons.Single().Quantity);
+        Assert.AreEqual(0, retained.OriginalSelections.Armor.Count);
+        Assert.AreEqual(receipt.ReceiptDigest, retained.Receipts!.Single().ReceiptDigest);
+        Assert.AreEqual(10m, retained.PendingDraft!.PurchaseCost);
+        var line = retained.PendingDraft.Lines.Single();
+        Assert.AreEqual(knife.OptionId, line.OptionId);
+        Assert.AreEqual(sourceId, line.SourceId);
+        Assert.AreEqual("Blades", line.Category);
+        Assert.AreEqual(10m, line.UnitCost);
+        Assert.AreEqual(10m, line.TotalCost);
+        Assert.AreEqual(knife.SourceNodeXml, line.SourceNodeXml);
+        Assert.AreEqual(knife.OptionId, retained.PendingDraft.Instances.Single().OptionId);
+        Assert.AreEqual(instanceId, retained.PendingDraft.Instances.Single().InstanceIds.Single());
+        Assert.AreEqual(10m, inputs.Lifestyles.Gear.Resources.KnownPurchaseCost);
+        Assert.AreEqual(1, writes.Replacements);
+        AssertUnchanged(context, files);
+
+        var blades = inputs.Skills.Authority.ActiveSkills.Single(row => row.Name == "Blades");
+        var choices = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs) with
+        {
+            Loadout = retained.OriginalSelections,
+            SkillAllocations = [.. inputs.Skills.Allocations,
+                new(blades.SourceSkillId, CharacterCreationSkillKinds.Active, 1, null, false)]
+        };
+        var proposal = new CharacterCreationCompletionReviewRequest(inputs.SnapshotDigest, choices);
+        var completion = new OwnerBoundCharacterCreationCompletionService(store, owners, context.Resolver, context.Queries);
+        var cash = completion.LoadStartingCash(owner, context.WorkspaceId, proposal);
+        AssertSuccess(cash);
+        var cashChoice = new CharacterCreationStartingCashChoice(cash.Value!.AuthorityDigest, cash.Value.Dice * 3);
+        var review = completion.Review(owner, context.WorkspaceId, proposal, cashChoice);
+        AssertSuccess(review);
+        Assert.AreEqual(450_000m - 10m, review.Value!.Projection.NuyenBeforeCarryover);
+        AssertUnchanged(context, files);
+        var apply = new CharacterCreationCompletionApplyRequest(review.Value.Projection.Binding, review.Value.Proposal,
+            review.Value.Projection.ReviewDigest, cashChoice, review.Value.Projection.ProjectionDigest,
+            "manual-sr5-resources-a-knife-finish", true);
+        var applied = completion.Apply(owner, apply);
+        AssertSuccess(applied);
+        Assert.AreEqual(2, writes.Replacements);
+
+        store = new FileWorkspaceStore(context.Directory, writes);
+        var saved = store.Get(context.WorkspaceId).Value!;
+        Assert.AreEqual(review.Value.Projection.CharacterXml, saved.Document.Content);
+        Assert.AreEqual(receipt.ContentRevision + 1, saved.ContentRevision);
+        Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+        Assert.AreEqual(1, saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Count);
+        var archived = saved.Document.AuxiliaryState.CharacterCreationFinalizationArchive!.State;
+        Assert.AreEqual(receipt.ReceiptDigest, archived.CharacterCreationLoadoutReceipts!.Single().ReceiptDigest);
+        Assert.AreEqual(10m, archived.CharacterCreationLoadoutDraft!.PurchaseCost);
+        Assert.AreEqual(instanceId, archived.CharacterCreationLoadoutDraft.Instances.Single().InstanceIds.Single());
+        Assert.AreEqual(before.Document.AuxiliaryState.CharacterCreationResourcesDraft!.DraftDigest,
+            archived.CharacterCreationResourcesDraft!.DraftDigest);
+        var root = XDocument.Parse(saved.Document.Content).Root!;
+        var weapon = root.Element("weapons")!.Elements("weapon").Single();
+        Assert.AreEqual(sourceId.ToString("D"), weapon.Element("sourceid")!.Value);
+        Assert.AreEqual(instanceId.ToString("D"), weapon.Element("guid")!.Value);
+        Assert.AreEqual("Knife", weapon.Element("name")!.Value);
+        Assert.AreEqual("Blades", weapon.Element("category")!.Value);
+        Assert.AreEqual("Melee", weapon.Element("type")!.Value);
+        Assert.AreEqual("melee", weapon.Element("weapontype")!.Value);
+        Assert.AreEqual("({STR}+1)P", weapon.Element("damage")!.Value);
+        Assert.AreEqual("10", weapon.Element("cost")!.Value);
+        Assert.AreEqual("0", weapon.Element("ammo")!.Value);
+        Assert.AreEqual(string.Empty, weapon.Element("useskill")!.Value);
+        Assert.IsNull(weapon.Element("clips"));
+        Assert.IsNull(weapon.Element("ammoremaining"));
+
+        files = Snapshot(context);
+        store = new FileWorkspaceStore(context.Directory, writes);
+        var replay = new OwnerBoundCharacterCreationCompletionService(store, owners, context.Resolver, context.Queries)
+            .Apply(owner, apply);
+        AssertSuccess(replay);
+        Assert.AreEqual(applied.Value!.ReceiptDigest, replay.Value!.ReceiptDigest);
+        manual = new OwnerBoundCharacterCreationLoadoutService(store, owners, context.Resolver);
+        lookup = manual.LookupReceipt(owner, context.WorkspaceId, command.IdempotencyKey);
+        AssertSuccess(lookup);
+        Assert.AreEqual(receipt.ReceiptDigest, lookup.Value!.ReceiptDigest);
+        purchaseReplay = manual.Confirm(owner, command);
+        AssertSuccess(purchaseReplay);
+        Assert.AreEqual(receipt.ReceiptDigest, purchaseReplay.Value!.ReceiptDigest);
+        Assert.AreEqual(2, writes.Replacements);
+        AssertUnchanged(context, files);
+        Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
     public void Real_manual_purchases_checkpoint_restart_complete_missing_only_and_finalize_once(bool saveArmor)
@@ -598,7 +753,10 @@ public sealed class CharacterCreationManualLoadoutServiceTests
     }
 
     private static CharacterCreationLoadoutCatalogOption Option(CharacterCreationLoadoutCompletionInputs inputs, string kind)
-        => inputs.Authority.Options.Where(row => row.Kind == kind && row.IsSelectable && row.UnitCost > 0m).OrderBy(row => row.UnitCost).First();
+        // Keep the existing firearm scenarios stable when cheaper melee sources become selectable.
+        => inputs.Authority.Options.Where(row => row.Kind == kind && row.IsSelectable && row.UnitCost > 0m
+            && (kind != CharacterCreationLoadoutKinds.Weapon || XElement.Parse(row.SourceNodeXml).Element("type")?.Value == "Ranged"))
+            .OrderBy(row => row.UnitCost).First();
 
     private static CharacterCreationLoadoutConfirmRequest Preview(IOwnerBoundCharacterCreationLoadoutService service,
         Chummer.Application.Owners.OwnerContextStamp owner, CharacterCreationLoadoutState state,

@@ -17,19 +17,54 @@ namespace Chummer.Tests;
 [TestClass]
 public sealed class CharacterCreationManualLoadoutFinalizationTests
 {
+    private const string FirearmOptionId = "weapon:676660a2-3320-4b4a-acaf-f645f2ba6cd7";
+    private const string KnifeOptionId = "weapon:eb16de72-e646-4880-aa5b-21a5a0a2b342";
+
     [TestMethod]
-    [DataRow(CharacterCreationBuildMethods.Priority, false, false)]
-    [DataRow(CharacterCreationBuildMethods.Priority, true, true)]
-    [DataRow(CharacterCreationBuildMethods.SumToTen, true, false)]
+    [DataRow(CharacterCreationBuildMethods.Priority, false, false, FirearmOptionId)]
+    [DataRow(CharacterCreationBuildMethods.Priority, true, true, FirearmOptionId)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, true, false, FirearmOptionId)]
+    [DataRow(CharacterCreationBuildMethods.Priority, false, false, KnifeOptionId)]
+    [DataRow(CharacterCreationBuildMethods.Priority, true, true, KnifeOptionId)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, true, false, KnifeOptionId)]
     public void Saved_manual_purchases_finalize_normally_once_and_replay_from_cold_archive(
-        string method, bool buyArmor, bool buyLifestyle)
+        string method, bool buyArmor, bool buyLifestyle, string weaponOptionId)
     {
         using var context = ReadyContext.Create(true, includeNonEmptyPurchases: true, buildMethod: method);
+        var initial = context.Store.Get(context.WorkspaceId).Value!;
         var manual = new CharacterCreationLoadoutService(context.Store, context.Resolver);
         var state = manual.Prepare(context.WorkspaceId).Value!;
         Assert.IsNotNull(state);
-        var weapon = Cheapest(state.Inputs, CharacterCreationLoadoutKinds.Weapon);
+        var weapon = state.Inputs.Authority.Options.Single(row => row.OptionId == weaponOptionId);
+        Assert.AreEqual(CharacterCreationLoadoutKinds.Weapon, weapon.Kind);
+        Assert.IsTrue(weapon.IsSelectable, string.Join(",", weapon.Blockers));
+        if (weaponOptionId == KnifeOptionId)
+        {
+            Assert.AreEqual(Guid.Parse("eb16de72-e646-4880-aa5b-21a5a0a2b342"), weapon.SourceId);
+            Assert.AreEqual("Knife", weapon.Name);
+            Assert.AreEqual("Blades", weapon.Category);
+            Assert.AreEqual("SR5", weapon.SourceBook);
+            Assert.AreEqual("422", weapon.Page);
+            Assert.AreEqual(10m, weapon.UnitCost);
+            Assert.IsTrue(weapon.PricingIsExact);
+            Assert.IsTrue(weapon.AvailabilityIsExact);
+            Assert.AreEqual(0, weapon.Availability);
+            Assert.AreEqual(CharacterCreationGearLegality.Legal, weapon.Legality);
+            Assert.AreEqual("Melee", XElement.Parse(weapon.SourceNodeXml).Element("type")!.Value);
+            Assert.AreEqual("({STR}+1)P", XElement.Parse(weapon.SourceNodeXml).Element("damage")!.Value);
+            Assert.AreEqual("melee", (string?)XElement.Parse(weapon.SourceCategoryXml).Attribute("type"));
+        }
         var first = Purchase(manual, state, new([new(weapon.OptionId, 2)], []), "normal-manual-weapons");
+        var purchasedLine = first.Receipt.Draft.Lines.Single();
+        Assert.AreEqual(weapon.SourceId, purchasedLine.SourceId);
+        Assert.AreEqual(weapon.UnitCost, purchasedLine.UnitCost);
+        Assert.AreEqual(2, purchasedLine.Quantity);
+        Assert.AreEqual(weapon.UnitCost * 2, first.Receipt.Draft.PurchaseCost);
+        Assert.AreEqual(weapon.SourceNodeXml, purchasedLine.SourceNodeXml);
+        Assert.AreEqual(weapon.SourceNodeDigest, purchasedLine.SourceNodeDigest);
+        Assert.AreEqual(weapon.SourceCategoryXml, purchasedLine.SourceCategoryXml);
+        Assert.AreEqual(weapon.SourceCategoryDigest, purchasedLine.SourceCategoryDigest);
+        Assert.AreEqual(2, first.Receipt.Draft.Instances.Single().InstanceIds.Distinct().Count());
         CharacterCreationLoadoutConfirmRequest? armorCommand = null;
         if (buyArmor)
         {
@@ -40,12 +75,15 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
         }
         decimal lifestyleCost = buyLifestyle ? BuyLifestyle(context) : 0m;
         var before = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.AreEqual(initial.Document.Content, before.Document.Content,
+            "Manual purchases must retain the original player graph until finalization.");
         var draft = before.Document.AuxiliaryState.CharacterCreationLoadoutDraft!;
         CollectionAssert.AreEqual(first.Receipt.Draft.Instances.Single().InstanceIds.ToArray(),
             draft.Instances.Single(row => row.OptionId == weapon.OptionId).InstanceIds.ToArray());
 
         var writes = new CommitProbe();
         var store = new FileWorkspaceStore(context.Directory, writes);
+        var pendingCheckpoint = SnapshotCheckpoint(context.Directory);
         var finalizer = ReadyContext.BuildFinalizer(store, context.Queries, context.Resolver);
         var (review, command) = Review(finalizer, context.WorkspaceId);
         var plan = review.Plan!;
@@ -72,8 +110,11 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
             before.ContentRevision, before.Document.AuxiliaryStateDigest, canonical!).Success,
             "Even a valid manual-purchase finalization requires the source-admitted typed commit.");
         Assert.AreEqual(0, writes.Replacements);
+        AssertUnchanged(before, store.Get(context.WorkspaceId).Value!);
+        AssertCheckpointUnchanged(context.Directory, pendingCheckpoint);
         var confirmed = finalizer.Confirm(command);
         Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied, confirmed.Outcome, string.Join(",", confirmed.Blockers));
+        Assert.IsNotNull(confirmed.Value);
         Assert.AreEqual(1, writes.Replacements);
 
         var cold = new FileWorkspaceStore(context.Directory, writes);
@@ -81,6 +122,28 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
         Assert.AreEqual(before.ContentRevision + 1, career.ContentRevision);
         Assert.AreEqual(career.ContentRevision, career.SavedRevision);
         Assert.HasCount(1, career.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!);
+        var coldEntry = career.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single();
+        var receipt = coldEntry.Receipt;
+        Assert.AreEqual(CharacterCreationFinalizationDigest.ComputeIdempotencyKeyDigest(command.IdempotencyKey),
+            coldEntry.IdempotencyKeyDigest);
+        Assert.AreEqual(confirmed.Value.IdempotencyKeyDigest, coldEntry.IdempotencyKeyDigest);
+        Assert.AreEqual(confirmed.Value.CommandDigest, coldEntry.CommandDigest);
+        Assert.AreEqual(context.WorkspaceId, receipt.WorkspaceId);
+        Assert.AreEqual(method, receipt.BuildMethod);
+        Assert.AreEqual(before.ContentRevision, receipt.PreviousContentRevision);
+        Assert.AreEqual(before.SavedRevision, receipt.PreviousSavedRevision);
+        Assert.AreEqual(career.ContentRevision, receipt.ContentRevision);
+        Assert.AreEqual(career.SavedRevision, receipt.SavedRevision);
+        Assert.AreEqual(before.Document.AuxiliaryStateDigest, receipt.PreviousAuxiliaryStateDigest);
+        Assert.AreEqual(command.Binding.AuthorityDigest, receipt.AuthorityDigest);
+        Assert.AreEqual(command.PreviewDigest, receipt.PreviewDigest);
+        Assert.AreEqual(command.PlanDigest, receipt.PlanDigest);
+        Assert.AreEqual(plan.ExpectedResultRawCharacterXmlDigest, receipt.RawCharacterXmlDigest);
+        Assert.IsTrue(receipt.CharacterCreated);
+        Assert.IsTrue(receipt.RequiresFreshCareerReopen);
+        // Confirm and replay return the receipt payload, not its persisted ledger envelope.
+        string coldReceipt = JsonSerializer.Serialize(receipt);
+        Assert.AreEqual(JsonSerializer.Serialize(confirmed.Value), coldReceipt);
         Assert.IsNull(career.Document.AuxiliaryState.CharacterCreationLoadoutDraft);
         Assert.IsNull(career.Document.AuxiliaryState.CharacterCreationLoadoutReceipts);
         Assert.AreEqual(JsonSerializer.Serialize(before.Document.AuxiliaryState),
@@ -92,6 +155,7 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
         Assert.AreEqual(creationFunding, decimal.Parse(root.Element("startingnuyen")!.Value, CultureInfo.InvariantCulture));
         Assert.AreEqual(plan.NuyenRemaining, decimal.Parse(root.Element("nuyen")!.Value, CultureInfo.InvariantCulture));
         AssertSavedGraph(root, draft);
+        var careerCheckpoint = SnapshotCheckpoint(context.Directory);
 
         // Neither finalization nor purchase retries may ask current source data
         // to reconstruct or reprice an already accepted historical decision.
@@ -100,14 +164,26 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
         var replay = replayFinalizer.Confirm(command);
         Assert.AreEqual(CharacterCreationFinalizationOutcomes.Replayed, replay.Outcome);
         Assert.AreEqual(confirmed.Value!.ReceiptDigest, replay.Value!.ReceiptDigest);
+        Assert.AreEqual(coldReceipt, JsonSerializer.Serialize(replay.Value));
+        var lookup = replayFinalizer.LookupReceipt(new(context.WorkspaceId, command.IdempotencyKey));
         Assert.AreEqual(confirmed.Value.ReceiptDigest,
-            replayFinalizer.LookupReceipt(new(context.WorkspaceId, command.IdempotencyKey)).Value!.ReceiptDigest);
+            lookup.Value!.ReceiptDigest);
+        Assert.AreEqual(coldReceipt, JsonSerializer.Serialize(lookup.Value));
         var replayManual = new CharacterCreationLoadoutService(cold, unavailable);
-        Assert.AreEqual(first.Receipt.ReceiptDigest, replayManual.Confirm(first.Command).Value!.ReceiptDigest);
+        var replayPurchase = replayManual.Confirm(first.Command);
+        Assert.AreEqual(first.Receipt.ReceiptDigest, replayPurchase.Value!.ReceiptDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(first.Receipt), JsonSerializer.Serialize(replayPurchase.Value));
         if (armorCommand is not null) Assert.IsNotNull(replayManual.Confirm(armorCommand).Value);
         Assert.AreEqual(1, writes.Replacements);
         Assert.AreEqual(career.ContentRevision, cold.Get(context.WorkspaceId).Value!.ContentRevision);
         if (buyLifestyle) AssertRestoredArchive(context, cold, career, command, first.Command);
+        var unchanged = new FileWorkspaceStore(context.Directory, writes).Get(context.WorkspaceId).Value!;
+        AssertUnchanged(career, unchanged);
+        Assert.AreEqual(career.LastUpdatedUtc, unchanged.LastUpdatedUtc);
+        Assert.AreEqual(JsonSerializer.Serialize(career.Document.AuxiliaryState),
+            JsonSerializer.Serialize(unchanged.Document.AuxiliaryState));
+        AssertSavedGraph(XElement.Parse(unchanged.Document.Content), draft);
+        AssertCheckpointUnchanged(context.Directory, careerCheckpoint);
     }
 
     [TestMethod]
@@ -518,11 +594,24 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
                 var node = nodes.Single(row => row.Element("guid")!.Value == id.ToString("D"));
                 Assert.AreEqual(line.Kind, node.Name.LocalName);
                 Assert.AreEqual(line.SourceId.ToString("D"), node.Element("sourceid")!.Value);
+                Assert.AreEqual("True", node.Element("equipped")!.Value);
                 foreach (string field in new[] { "name", "category", "source", "page", "cost", "avail" })
                     Assert.AreEqual(source.Element(field)?.Value ?? "", node.Element(field)!.Value, field);
                 string stat = line.Kind == CharacterCreationLoadoutKinds.Weapon ? "damage" : "armor";
                 Assert.AreEqual(source.Element(stat)!.Value, node.Element(stat)!.Value);
                 Assert.AreEqual(line.UnitCost, decimal.Parse(node.Element("cost")!.Value, CultureInfo.InvariantCulture));
+                if (line.OptionId == KnifeOptionId)
+                {
+                    foreach (string field in new[] { "type", "accuracy", "reach", "ap", "conceal", "mode", "rc", "ammo", "spec" })
+                        Assert.AreEqual(source.Element(field)!.Value, node.Element(field)!.Value, field);
+                    Assert.AreEqual("melee", node.Element("weapontype")!.Value);
+                    Assert.AreEqual(string.Empty, node.Element("useskill")!.Value);
+                    Assert.AreEqual(string.Empty, node.Element("useskillspec")!.Value);
+                    Assert.IsNull(node.Element("clips"));
+                    Assert.IsNull(node.Element("ammoremaining"));
+                    Assert.IsNull(node.Element("accessories"));
+                    Assert.IsNull(node.Element("gears"));
+                }
             }
         }
     }
@@ -576,6 +665,18 @@ public sealed class CharacterCreationManualLoadoutFinalizationTests
         Assert.AreEqual(before.SavedRevision, after.SavedRevision);
         Assert.AreEqual(before.Document.Content, after.Document.Content);
         Assert.AreEqual(before.Document.AuxiliaryStateDigest, after.Document.AuxiliaryStateDigest);
+    }
+
+    private static Dictionary<string, byte[]> SnapshotCheckpoint(string directory)
+        => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).ToDictionary(
+            path => Path.GetRelativePath(directory, path), File.ReadAllBytes, StringComparer.Ordinal);
+
+    private static void AssertCheckpointUnchanged(string directory, Dictionary<string, byte[]> before)
+    {
+        var after = SnapshotCheckpoint(directory);
+        CollectionAssert.AreEquivalent(before.Keys.ToArray(), after.Keys.ToArray());
+        foreach (var entry in before)
+            CollectionAssert.AreEqual(entry.Value, after[entry.Key], entry.Key);
     }
 
     private sealed class CommitProbe : IFileWorkspaceStoreFaultInjector

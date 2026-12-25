@@ -128,8 +128,13 @@ internal static class CharacterCreationOriginalLoadout3478
         bool noUnarmedTargets = true;
         foreach (var weapon in weapons)
         {
-            if (weapon.Name != "weapon" || Value(weapon, "type") != "Ranged"
-                || Value(weapon, "weapontype") != "gun") return false;
+            // Each caller replays the live source/projector proof before and
+            // after this calculation. These tags only select the proven stock
+            // subset; they cannot authorize a new or modified XML owner.
+            bool ordinaryGun = Value(weapon, "type") == "Ranged" && Value(weapon, "weapontype") == "gun";
+            bool ordinaryBlade = Value(weapon, "type") == "Melee" && Value(weapon, "weapontype") == "melee"
+                && Value(weapon, "category") == "Blades";
+            if (weapon.Name != "weapon" || !(ordinaryGun || ordinaryBlade)) return false;
             string skill = Value(weapon, "useskill");
             string category = Value(weapon, "category");
             if (category == "Special Weapons" && Value(weapon, "range") is { Length: > 0 } range) category = range;

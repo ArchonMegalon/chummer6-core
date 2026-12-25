@@ -233,6 +233,120 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
+    public void NativeVehicle4039_v4_review_without_vehicle_selection_reconstructs_exact_capture(bool includeVehicles)
+    {
+        WithNativePriorityTroll4039((store, resolver, queries, id, _) =>
+        {
+            var saved = store.Get(id).Value!;
+            string before = CharacterCreationFinalizationDigest.Compute(saved);
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            IOwnerBoundCharacterCreationCompletionReader reader = new OwnerBoundCharacterCreationCompletionReader(
+                store, owners, resolver, queries);
+            var prepared = Success425(reader.LoadCompletionInputsWithInitiativeSourceExecution(owners.Capture(),
+                new(id) { IncludeKarmaPurchasePolicy = true, IncludeVehicleCompletion = includeVehicles },
+                includeLoadout: true, includeSourcebooks: true));
+            var inputs = prepared.Inputs;
+            var request = MetatypeCostRequest3595(inputs) with { SourcebookSelection = inputs.SourcebookSelection };
+            Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, request.RuleSourceExecutionSchema);
+            Assert.IsNull(request.Selections.Vehicles);
+            Assert.IsNotNull(request.SourcebookSelection);
+
+            // These are the opening's exact private bytes and digest. The V4
+            // continuation reader also requests vehicle capture unconditionally,
+            // even when the resulting proposal has no vehicle selection.
+            byte[] expected = prepared.Execution.ExportPrivateInputs();
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+                expected, inputs.RuleSourceCaptureDigest!, out var captured));
+            Assert.AreEqual(request.RuleSourceCaptureDigest, captured!.IntegrityDigest);
+            Assert.AreEqual(request.SourcebookSelection, captured.SourcebookSelection);
+            Assert.IsTrue(captured.MatchesOriginalCharacter(saved.Document.Content));
+            CollectionAssert.AreEqual(expected, captured.ExportPrivateInputs());
+
+            var admitted = V4Sources905(resolver);
+            Assert.IsTrue(((ICharacterCreationRuleSourceCapture)admitted).TryCaptureSourcebookRuleSources(
+                saved.Document.Content, out var historical));
+            Assert.IsNull(historical!.CompatibilityProfile);
+            if (includeVehicles)
+            {
+                Assert.IsTrue(Chummer5aLegacyImportCompatibility.IsSupportedProfile(captured.CompatibilityProfile));
+                Assert.AreNotEqual(historical.IntegrityDigest, captured.IntegrityDigest,
+                    "Vehicle-compatible planning must exercise a different real capture recipe.");
+            }
+            else
+            {
+                Assert.IsNull(captured.CompatibilityProfile);
+                Assert.AreEqual(historical.IntegrityDigest, captured.IntegrityDigest);
+                CollectionAssert.AreEqual(historical.ExportPrivateInputs(), expected,
+                    "Historical sourcebook requests must retain their original bytes and digest.");
+            }
+
+            using var scope = ((ICharacterSourceDataResolverOperationScopeFactory)admitted).CreateOperationScope();
+            var current = CharacterCreationCompletionDraftReviewer.CaptureCurrentSources(
+                scope, saved.Document.Content, request);
+            Assert.IsNotNull(current);
+            Assert.AreEqual(captured.IntegrityDigest, current.IntegrityDigest,
+                "Live V4 review must select the expected recipe even without a vehicle selection.");
+            CollectionAssert.AreEqual(expected, current.ExportPrivateInputs());
+
+            // Exercise the same source/input admission used by Draft Prepare;
+            // this unfinished Troll needs no fabricated successful review.
+            var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(store, scope, queries,
+                new(id) { IncludeKarmaPurchasePolicy = true }, request, default);
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, loaded.Outcome, string.Join(",", loaded.Blockers));
+            Assert.IsNotNull(loaded.Value);
+            Assert.AreEqual(inputs.SnapshotDigest, loaded.Value.SnapshotDigest);
+            Assert.AreEqual(inputs.RuleSourceCaptureDigest, loaded.Value.RuleSourceCaptureDigest);
+            Assert.AreEqual(0, owners.ActiveLeases);
+            Assert.AreEqual(before, CharacterCreationFinalizationDigest.Compute(store.Get(id).Value!));
+        });
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void NativeVehicle4039_v4_review_recipe_does_not_admit_source_drift(bool includeVehicles)
+    {
+        WithNativePriorityTroll4039((store, resolver, queries, id, sourceRoot) =>
+        {
+            var saved = store.Get(id).Value!;
+            string before = CharacterCreationFinalizationDigest.Compute(saved);
+            var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+            IOwnerBoundCharacterCreationCompletionReader reader = new OwnerBoundCharacterCreationCompletionReader(
+                store, owners, resolver, queries);
+            var prepared = Success425(reader.LoadCompletionInputsWithInitiativeSourceExecution(owners.Capture(),
+                new(id) { IncludeKarmaPurchasePolicy = true, IncludeVehicleCompletion = includeVehicles },
+                includeLoadout: true, includeSourcebooks: true));
+            var request = MetatypeCostRequest3595(prepared.Inputs) with
+                { SourcebookSelection = prepared.Inputs.SourcebookSelection };
+            Assert.IsNull(request.Selections.Vehicles);
+            Assert.IsNotNull(request.SourcebookSelection);
+
+            // Change real source bytes only in the fixture's isolated copy.
+            // Whitespace leaves rules intact but cannot retain capture authority.
+            File.AppendAllText(Path.Combine(sourceRoot, "data", "books.xml"), Environment.NewLine);
+            var fresh = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(sourceRoot, sourceRoot, null));
+            var admitted = V4Sources905(fresh);
+            using var scope = ((ICharacterSourceDataResolverOperationScopeFactory)admitted).CreateOperationScope();
+            var current = CharacterCreationCompletionDraftReviewer.CaptureCurrentSources(
+                scope, saved.Document.Content, request);
+            Assert.IsTrue(current is null || current.IntegrityDigest != request.RuleSourceCaptureDigest,
+                "Recipe reconstruction must observe current bytes rather than reuse the expected capture.");
+            CharacterCreationRuleSourceCapture? accepted = null;
+            var loaded = OwnerBoundCharacterCreationCompletionReader.LoadForProposal(store, scope, queries,
+                new(id) { IncludeKarmaPurchasePolicy = true }, request, default, captured: value => accepted = value);
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, loaded.Outcome);
+            Assert.IsNull(loaded.Value);
+            Assert.IsNull(accepted);
+            CollectionAssert.AreEqual(new[] { CharacterCreationSourcebookSelectionAuthority.Unavailable }, loaded.Blockers.ToArray());
+            Assert.AreEqual(0, owners.ActiveLeases);
+            Assert.AreEqual(before, CharacterCreationFinalizationDigest.Compute(store.Get(id).Value!));
+        }, copySources: true);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
     public void NativeVehicle4039_extra_package_amendment_refuses_completion_opening(bool includeVehicles)
     {
         WithNativePriorityTroll4039((store, resolver, queries, id, sourceRoot) =>

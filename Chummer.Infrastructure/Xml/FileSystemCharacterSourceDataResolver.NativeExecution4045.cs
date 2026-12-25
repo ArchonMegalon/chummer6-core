@@ -24,6 +24,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         private bool HasNativeLifestyleInputs4045
             => inputs.CompatibilityProfile is null || nativeSourcebookProjection4045 is not null;
 
+        internal bool MatchesRetainedNativeExecution4045(RetainedCharacterRuleSourceInputs expectedInputs,
+            string expectedDigest)
+            => ReferenceEquals(inputs, expectedInputs) && captureDigest == expectedDigest
+                && sourcebookSelection800
+                && resolver._creationSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                && nativeSourcebookProjection4045 is { } projection
+                && projection.Binding.RuleSourceCaptureDigest == expectedDigest;
+
         internal bool HasRetainedNativeEssenceLifestyle4110(SourceDataContext context,
             CharacterCreationEssenceInvocation1222 invocation)
             => invocation.RequestDigest == nativeLifestyleCompleteRequest4018

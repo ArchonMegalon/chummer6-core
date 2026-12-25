@@ -453,6 +453,13 @@ public static partial class CharacterCreationCompletionTransaction
                 // V2/V3 were stored before ordered compensation was introduced.
                 if ((authority.Schema == CharacterCreationCompletionAuthority.SchemaV4)
                     != (witness.Skills.KarmaCompensationSourceOrder is not null)) return false;
+                // Restore only the pre-composite historical observation, including
+                // known-empty origins. The skill reader still checks the original
+                // bootstrap and saved choice chain; no live history is supplied.
+                // Composite successors keep their ordinary admitted origins.
+                if (archive.State.CharacterCreationCompletionDrafts is null
+                    && witness.Skills.AdmittedChoiceOrigins is { } origins)
+                    original = original with { CompletionReplaySkillOrigins = origins.ToArray() };
                 CharacterCreationRuleSourceExecutionContext? restored = null;
                 if (authority.Proposal.RuleSourceExecutionSchema is not null
                     && (recovery is null || !recovery.ValidateRetainedRuleSources()
