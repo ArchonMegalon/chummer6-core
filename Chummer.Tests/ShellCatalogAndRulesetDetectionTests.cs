@@ -93,6 +93,46 @@ public sealed class ShellCatalogAndRulesetDetectionTests
     }
 
     [TestMethod]
+    public void Workspace_ruleset_detection_uses_gameedition_instead_of_character_name()
+    {
+        const string payload = "<character><name>SR5</name><gameedition>SR6</gameedition></character>";
+
+        Assert.AreEqual(RulesetDefaults.Sr6, WorkspaceRulesetDetection.Detect(null, payload));
+    }
+
+    [TestMethod]
+    [DataRow("<character><name>SR5</name></character>")]
+    [DataRow("<character><notes>SR6</notes></character>")]
+    [DataRow("<character><name>SR5</name><notes>SR6</notes></character>")]
+    public void Workspace_ruleset_detection_does_not_infer_edition_from_character_text(string payload)
+    {
+        Assert.IsNull(WorkspaceRulesetDetection.Detect(null, payload));
+    }
+
+    [TestMethod]
+    public void Workspace_ruleset_detection_preserves_explicit_metadata_without_edition()
+    {
+        const string payload = "<character><name>SR6</name><notes>SR4</notes></character>";
+
+        Assert.AreEqual(RulesetDefaults.Sr5, WorkspaceRulesetDetection.Detect("sr5/chum5-xml", payload));
+    }
+
+    [TestMethod]
+    [DataRow("gameedition", "5", RulesetDefaults.Sr5)]
+    [DataRow("gameedition", "SR4A", RulesetDefaults.Sr4)]
+    [DataRow("edition", "Shadowrun 4A", RulesetDefaults.Sr4)]
+    [DataRow("edition", "Shadowrun 4th Edition", RulesetDefaults.Sr4)]
+    [DataRow("gameedition", "Shadowrun Fourth Edition", RulesetDefaults.Sr4)]
+    [DataRow("gameedition", "Shadowrun 5th Edition", RulesetDefaults.Sr5)]
+    [DataRow("edition", "Shadowrun 6th Edition", RulesetDefaults.Sr6)]
+    public void Workspace_ruleset_detection_preserves_legacy_edition_aliases(string field, string edition, string expected)
+    {
+        string payload = $"<character><name>Legacy saved label</name><{field}>{edition}</{field}></character>";
+
+        Assert.AreEqual(expected, WorkspaceRulesetDetection.Detect(null, payload));
+    }
+
+    [TestMethod]
     public void App_command_catalog_contains_expected_groups_and_runtime_entries()
     {
         var commands = AppCommandCatalog.All;

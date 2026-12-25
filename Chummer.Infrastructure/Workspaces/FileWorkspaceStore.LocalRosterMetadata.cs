@@ -108,6 +108,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                     string? kind = envelope.GetProperty("PayloadKind").GetString();
                     payload = envelope.GetProperty("Payload").GetString();
                     if (envelope.GetProperty("SchemaVersion").GetInt32() != 1 || HasRosterLegacyPayload(record)
+                        || ruleset is not ("sr4" or "sr5" or "sr6")
                         || (kind != "workspace" && (ruleset, kind) is not
                             (("sr5", "sr5/chum5-xml") or ("sr4", "sr4/chum4-xml") or ("sr6", "sr6/chum6-xml")))) return Failure();
                 }
@@ -119,11 +120,15 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                     string? xml = RosterString(record, "Xml"), oldContent = RosterString(record, "Content");
                     if (xml is not null && oldContent is not null) return Failure();
                     payload = xml ?? oldContent;
-                    ruleset = RosterString(record, "RulesetId") ?? WorkspaceRulesetDetection.Detect(null, payload ?? "");
+                    ruleset = RosterString(record, "RulesetId");
                 }
                 if (!TryParseFormat(RosterString(record, "Format"), out _)
-                    || ruleset is not ("sr4" or "sr5" or "sr6") || payload is null) return Failure();
-                var (name, alias) = ReadRosterLabels(payload);
+                    || payload is null) return Failure();
+                var (detectedRuleset, name, alias) = WorkspaceRulesetDetection.ReadCharacterXmlMetadata(
+                    payload, MaximumRetainedWorkspaceRecordBytes);
+                if (ruleset is not null && detectedRuleset is not null && ruleset != detectedRuleset) return Failure();
+                ruleset ??= detectedRuleset;
+                if (ruleset is not ("sr4" or "sr5" or "sr6")) return Failure();
                 var updated = new DateTimeOffset(File.GetLastWriteTimeUtc(canonical), TimeSpan.Zero);
                 string? slot = ReadContinuationSlotUnderLease(canonical);
                 _faultInjector.OnStage(FileWorkspaceStoreFaultStage.BeforeLocalRosterPublication, canonical, string.Empty);
@@ -178,34 +183,5 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
         stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1) throw new IOException();
         return bytes;
-    }
-
-    private static (string Name, string Alias) ReadRosterLabels(string xml)
-    {
-        if (string.IsNullOrWhiteSpace(xml)) throw new XmlException();
-        using var text = new StringReader(xml.TrimStart('\uFEFF'));
-        using var reader = XmlReader.Create(text, new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
-            MaxCharactersInDocument = MaximumRetainedWorkspaceRecordBytes,
-            IgnoreComments = true, IgnoreProcessingInstructions = true
-        });
-        reader.MoveToContent();
-        if (reader.Name != "character" || reader.NamespaceURI.Length != 0) throw new XmlException();
-        string? name = null, alias = null;
-        while (!reader.EOF)
-        {
-            if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1 && reader.NamespaceURI.Length == 0
-                && reader.Name is "name" or "alias")
-            {
-                bool isName = reader.Name == "name";
-                if ((isName ? name : alias) is not null) throw new XmlException();
-                string label = reader.ReadElementContentAsString();
-                if (label.Length > 1024) throw new XmlException();
-                if (isName) name = label; else alias = label;
-            }
-            else reader.Read();
-        }
-        return (name ?? string.Empty, alias ?? string.Empty);
     }
 }
