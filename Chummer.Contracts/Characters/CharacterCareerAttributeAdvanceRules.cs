@@ -208,6 +208,15 @@ public static class CharacterCareerAttributeAdvanceRules
     public static IReadOnlyList<CharacterCareerAttributeIdentity> GetTargetCatalog()
         => OrderedTargetCatalog.ToArray();
 
+    /// <summary>
+    /// Whether a parsed SR5 improvement contributes in Career mode. The condition
+    /// is ordinal and case-sensitive; callers supply the empty string for absent
+    /// conditions and retain responsibility for validating saved field authority.
+    /// Null and unrecognized conditions are inactive.
+    /// </summary>
+    public static bool IsCareerActiveImprovement(bool enabled, bool addToRating, string? condition)
+        => enabled && !addToRating && (condition is "" or "career");
+
     public static bool TryCreateIdentity(
         string? abbreviation,
         out CharacterCareerAttributeIdentity identity)

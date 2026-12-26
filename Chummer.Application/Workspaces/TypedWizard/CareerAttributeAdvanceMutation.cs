@@ -41,7 +41,7 @@ internal static class CareerAttributeAdvanceMutation
             CareerAttributeAdvanceEditorProjector.ProjectFacts(
                 xml,
                 settingsCatalogJson,
-                requireSavedTotalValueMatch: true, sourceDataResolver);
+                requireSavedTotalValueMatch: true, out XDocument document, sourceDataResolver);
         CareerAttributeAdvanceEditorProjector.AttributeFacts reviewed = ResolveFacts(
             current,
             request.ExpectedAttribute.Identity,
@@ -65,7 +65,6 @@ internal static class CareerAttributeAdvanceMutation
                 "Attribute advancement requires explicit confirmation, unchanged source and rule digests, sufficient Karma, and a fresh expense identity.");
         }
 
-        XDocument document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
         XElement root = CareerActiveSkillAdvanceEditorProjector.RequireCharacterRoot(document);
         XElement target = CareerAttributeAdvanceEditorProjector.ResolveExactAttribute(
             root,
@@ -74,7 +73,7 @@ internal static class CareerAttributeAdvanceMutation
         SetRequiredValue(root, "karma", plan.SavedCharacterKarma, "The saved runner");
         if (plan.BurnedEdgePointsBefore > 0)
         {
-            ReplaceBurnedEdge(root, plan.SavedBurnedEdgePoints);
+            ReplaceBurnedEdge(root, reviewed, plan.SavedBurnedEdgePoints);
         }
         AddExpense(root, plan);
         RefreshCalculatedTotalValue(document, target, plan.Identity, settingsCatalogJson, sourceDataResolver);
@@ -156,12 +155,11 @@ internal static class CareerAttributeAdvanceMutation
             CareerAttributeAdvanceEditorProjector.ProjectFacts(
                 xml,
                 settingsCatalogJson,
-                requireSavedTotalValueMatch: true, sourceDataResolver);
+                requireSavedTotalValueMatch: true, out XDocument document, sourceDataResolver);
         CareerAttributeAdvanceEditorProjector.AttributeFacts observed = ResolveFacts(
             current,
             request.OriginalReceipt.Identity,
             "The corrected attribute no longer resolves from exact saved authority.");
-        XDocument document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
         XElement root = CareerActiveSkillAdvanceEditorProjector.RequireCharacterRoot(document);
         bool originalTransactionAlreadyCorrected = ReadCorrectedTransactionIds(root)
             .Contains(request.OriginalReceipt.TransactionId);
@@ -216,7 +214,7 @@ internal static class CareerAttributeAdvanceMutation
             "The saved runner");
         if (request.OriginalReceipt.RepairsBurnedEdge)
         {
-            ReplaceBurnedEdge(root, correction.SavedBurnedEdgePoints);
+            ReplaceBurnedEdge(root, observed, correction.SavedBurnedEdgePoints);
         }
         expenses[0].Remove();
         AddCorrectionAudit(root, correction);
@@ -407,24 +405,21 @@ internal static class CareerAttributeAdvanceMutation
             "The selected attribute");
     }
 
-    private static void ReplaceBurnedEdge(XElement root, int remaining)
+    private static void ReplaceBurnedEdge(
+        XElement root,
+        CareerAttributeAdvanceEditorProjector.AttributeFacts edge,
+        int remaining)
     {
         XElement? improvements = CareerAttributeAdvanceEditorProjector.ResolveSingleImprovements(root);
-        // Match the projector's active burn authority; dormant rows are not part
-        // of the reviewed penalty and must survive both repair and correction.
-        XElement[] burned = improvements?.Elements("improvement")
-            .Where(candidate => string.Equals(
-                CareerAttributeAdvanceEditorProjector.ReadOptionalText(
-                    candidate,
-                    "improvementsource",
-                    string.Empty),
-                "BurnedEdge",
-                StringComparison.Ordinal)
-                && CareerAttributeAdvanceEditorProjector.ReadOptionalBool(candidate, "enabled", true)
-                && !CareerAttributeAdvanceEditorProjector.ReadOptionalBool(candidate, "addtorating", false)
-                && (CareerAttributeAdvanceEditorProjector.ReadOptionalText(
-                    candidate, "condition", string.Empty) is "" or "career"))
-            .ToArray() ?? [];
+        // Consume only the exact rows already validated as contributing to EDG,
+        // in the same document. Never rediscover burns by their source label.
+        IReadOnlyList<XElement> burned = edge.BurnedEdgeImprovements;
+        if (edge.Quote.Identity.Kind != CharacterCareerAttributeKind.Edge
+            || remaining < 0
+            || burned.Any(row => row.Parent is null || !ReferenceEquals(row.Parent, improvements)))
+        {
+            throw new InvalidOperationException("Burned Edge authority is not the validated saved EDG graph.");
+        }
         foreach (XElement row in burned)
         {
             row.Remove();
@@ -432,10 +427,6 @@ internal static class CareerAttributeAdvanceMutation
         if (remaining == 0)
         {
             return;
-        }
-        if (remaining < 0)
-        {
-            throw new InvalidOperationException("Burned Edge authority cannot be negative.");
         }
         if (improvements is null)
         {
