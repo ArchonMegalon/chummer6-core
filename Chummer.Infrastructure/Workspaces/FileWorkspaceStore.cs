@@ -967,13 +967,49 @@ public sealed partial class FileWorkspaceStore :
         // Historical validation always uses the private committed observation.
         // Live Apply authority is checked by the caller's precommit callback.
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
-        if (!TryMaterializeRecord(record, out var candidate, out var candidateRevision, out _, out _)
-            || !CharacterCreationCompletionTransaction.IsValidCurrentDocument(candidate, candidateRevision, authorityRecovery)
-            || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(candidate, candidateRevision)
-            || (recovery is not null || campaignTagged) && !WorkspaceAuxiliaryStateIntegrity.IsValidShape(
-                record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
-                    : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId, candidateRevision, candidate.AuxiliaryState, authorityRecovery, cancellation))
+        if (!TryMaterializeRecord(record, out var candidate, out var candidateRevision, out _, out _))
             throw new IOException("Completion result does not match its archived identity.");
+        bool validateShape = recovery is not null || campaignTagged;
+        // Only a later native V4 completion can share this call's archive
+        // projection with its current identity check. The combined validator
+        // also binds the exact document, archive and receipt; nothing is cached.
+        bool validateTogether = validateShape && disposition == WorkspaceWriteDisposition.ReplaceExisting
+            && candidate.RulesetId == "sr5"
+            && candidate.AuxiliaryState is
+            {
+                CharacterCreationFinalizationArchive.CompletionAuthority.Schema: CharacterCreationCompletionAuthority.SchemaV4,
+                CharacterCreationFinalizationReceipts: { Count: 1 } completionReceipts,
+                CharacterCreationCompletionDrafts: null,
+                CharacterCreationFoundationDraft: null,
+                CharacterCreationPrerequisiteDraft: null,
+                CharacterCreationAttributesDraft: null,
+                CharacterCreationSkillsDraft: null,
+                CharacterCreationMagicResonanceDraft: null,
+                CharacterCreationQualitiesDraft: null,
+                CharacterCreationResourcesDraft: null,
+                CharacterCreationGearDraft: null,
+                CharacterCreationContactsDraft: null,
+                CharacterCreationLifestylesDraft: null,
+                CharacterCreationLoadoutDraft: null,
+                CharacterCreationAugmentationDraft: null,
+                Sr6CreationFinalizationArchive: null
+            }
+            && completionReceipts[0]?.Receipt is { CompletionAuthorityDigest: not null } completionReceipt
+            && candidateRevision > completionReceipt.ContentRevision;
+        if ((!validateTogether && !CharacterCreationCompletionTransaction.IsValidCurrentDocument(candidate, candidateRevision, authorityRecovery))
+            || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(candidate, candidateRevision))
+            throw new IOException("Completion result does not match its archived identity.");
+        if (validateShape)
+        {
+            var workspaceId = record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
+                : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId;
+            if (!(validateTogether
+                    ? WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
+                        workspaceId, candidateRevision, candidate, authorityRecovery, cancellation)
+                    : WorkspaceAuxiliaryStateIntegrity.IsValidShape(
+                        workspaceId, candidateRevision, candidate.AuxiliaryState, authorityRecovery, cancellation)))
+                throw new IOException("Completion result does not match its archived identity.");
+        }
         using var completionObservation = completionReadback is null
             || disposition != WorkspaceWriteDisposition.ReplaceExisting || beforeTargetReplace is null ? null
             : CharacterCreationCompletionTransaction.ObserveCompletionWrite(this, completionCampaign, authorityRecovery, candidate);
