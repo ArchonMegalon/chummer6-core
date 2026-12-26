@@ -47,5 +47,5 @@ try {
 } finally { $process.Dispose() }
 
 Set-Location "$root\core"
-python scripts/ai/verify-hosted-ntfs.py "$root\windows-selection.json" "$out\native-windows.trx" $graph.FullName
+python scripts/ai/verify-hosted-ntfs.py "$root\windows-selection.json" "$out\native-windows.trx" $graph.FullName --results "$env:RUNNER_TEMP\verified-windows-tests"
 if ($LASTEXITCODE -ne 0) { throw 'Native result verification failed' }

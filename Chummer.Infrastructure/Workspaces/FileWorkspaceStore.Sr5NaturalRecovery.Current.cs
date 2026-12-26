@@ -218,17 +218,18 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                     string runtime = RecoveryRuntime(current);
                     string binding = RecoveryBinding(path, stamp, saved, current);
                     var imported = LearningContext5703(current, saved);
-                    // Only the first synchronous quote may reuse its private native sheet.
-                    // Retire it before the session projection, mutation and any dice draw.
-                    // Publication calls Review() again with a fresh, uncached resolver.
-                    using var observation = readObservationValidated
+                    // Each Reserve review reads the same sheet for the quote, the
+                    // calendar and their cross-checks. Share only inside this call.
+                    // Both publication reviews still validate their own resolution
+                    // above and discard the sheet before the final source fence.
+                    using var observation = readObservationValidated || command.Request.Action == Sr5RecoveryAction.Reserve
                         ? NativeRecoveryReadObservation(saved, current, imported, resolution) : null;
                     return Tx.Review(stamp.Owner, saved, command.Request, observation ?? resolution?.Resolver ?? scope ?? sources,
                         runtime, binding, imported);
                 }
                 // The leased read just validated this exact retained observation.
-                // Only immutable queries may reuse it for the first review; the
-                // sourcebook fallback and every publication review stay fresh.
+                // Only the initial review can rely on that validation. Publication
+                // and sourcebook fallback still make independent observations.
                 var review = Review(readObservationValidated: CanReuseRecoveryObservation);
                 if (continuation is not null && (project is null
                     || SessionPlayEncoding.Digest(RecoverySessionBinding(path, saved, current, stamp, project))

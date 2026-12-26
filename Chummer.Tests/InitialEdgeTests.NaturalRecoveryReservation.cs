@@ -181,8 +181,28 @@ public sealed partial class InitialEdgeTests
         using (var cold = fixture.Open())
         {
             Assert.AreNotEqual(stamp, cold.Lease.Stamp);
+            Guid operationId = review.Recovery.Command.Request.OperationId;
             for (int attempt = 0; attempt < 2; attempt++)
             {
+                var recovered = cold.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser,
+                    fixture.Id, operationId, cold.Canonical);
+                Assert.AreEqual("natural-recovery-requires-original-recovery", recovered.Failure?.Code);
+                Assert.AreEqual(operationId.ToString("D"), recovered.Failure!.OperationId);
+                Assert.IsNull(recovered.Payload);
+                Assert.IsFalse(review.Recovery.Command.ExplicitlyConfirmed);
+                Assert.AreEqual(0, fixture.Stored().Count);
+                Assert.AreEqual(persisted, fixture.PersistedBytes());
+                Assert.AreEqual(0, fixture.Dice);
+
+                var resolved = cold.Resolve(review);
+                Assert.AreEqual("natural-recovery-requires-original-recovery", resolved.Failure?.Code);
+                Assert.AreEqual(operationId.ToString("D"), resolved.Failure!.OperationId);
+                Assert.IsNull(resolved.Payload);
+                Assert.IsFalse(review.Recovery.Command.ExplicitlyConfirmed);
+                Assert.AreEqual(0, fixture.Stored().Count, "An absent intent must not become a NoEffect entry.");
+                Assert.AreEqual(persisted, fixture.PersistedBytes());
+                Assert.AreEqual(0, fixture.Dice);
+
                 var result = cold.InspectAbsence(review);
                 Assert.IsNull(result.Failure, result.Failure?.Code);
                 Assert.AreEqual(review.Recovery.Command.Request.OperationId, result.Payload!.OperationId);
@@ -223,6 +243,26 @@ public sealed partial class InitialEdgeTests
                     Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction.Digest(command))).Outcome);
             for (int attempt = 0; attempt < 2; attempt++)
             {
+                Guid operationId = command.Request.OperationId;
+                var recovered = cold.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser,
+                    fixture.Id, operationId, cold.Canonical);
+                Assert.AreEqual("natural-recovery-requires-original-recovery", recovered.Failure?.Code);
+                Assert.AreEqual(operationId.ToString("D"), recovered.Failure!.OperationId);
+                Assert.IsNull(recovered.Payload);
+                Assert.IsFalse(review.Recovery.Command.ExplicitlyConfirmed);
+                Assert.AreEqual(0, fixture.Stored().Count);
+                Assert.AreEqual(persisted, fixture.PersistedBytes());
+                Assert.AreEqual(0, fixture.Dice);
+
+                var resolved = cold.Resolve(review);
+                Assert.AreEqual("natural-recovery-requires-original-recovery", resolved.Failure?.Code);
+                Assert.AreEqual(operationId.ToString("D"), resolved.Failure!.OperationId);
+                Assert.IsNull(resolved.Payload);
+                Assert.IsFalse(review.Recovery.Command.ExplicitlyConfirmed);
+                Assert.AreEqual(0, fixture.Stored().Count, "An absent intent must not become a NoEffect entry.");
+                Assert.AreEqual(persisted, fixture.PersistedBytes());
+                Assert.AreEqual(0, fixture.Dice);
+
                 var result = cold.InspectAbsence(review);
                 Assert.IsNotNull(result.Failure);
                 Assert.IsNull(result.Payload);

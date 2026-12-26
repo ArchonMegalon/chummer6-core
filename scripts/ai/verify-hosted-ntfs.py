@@ -1,6 +1,7 @@
 """Verify native MSTest results against the Linux selection and transferred binaries."""
 import argparse
 import importlib.util
+import json
 from pathlib import Path
 import subprocess
 
@@ -12,8 +13,10 @@ def main():
     parser.add_argument('selection', type=Path)
     parser.add_argument('original', type=Path)
     parser.add_argument('graph', type=Path)
+    parser.add_argument('--results', type=Path, help='New directory for the verified Windows test files')
     args = parser.parse_args()
-    plan = platforms.strict_json(args.selection.read_bytes())
+    selection = args.selection.read_bytes()
+    plan = platforms.strict_json(selection)
     inputs = plan['inputs']
     platforms.validate_inputs(inputs)
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
@@ -29,7 +32,18 @@ def main():
     spec = importlib.util.spec_from_file_location('shards', Path(__file__).with_name('run-source-regressions.py'))
     shards = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shards)
-    result = platforms.verify_originals(inputs, plan['cases'], proof, args.original.read_bytes(), shards.verify_trx)
+    original = args.original.read_bytes()
+    result = platforms.verify_originals(inputs, plan['cases'], proof, original, shards.verify_trx)
+    if args.results is not None:
+        # Use the exact bytes verified above. Do not copy the worker's result directory.
+        args.results.mkdir()
+        (args.results / 'native-windows.trx').write_bytes(original)
+        (args.results / 'windows-selection.json').write_bytes(selection)
+        receipt = dict(result, source_commit=commit, source_tree=tree,
+                       selection_sha256=platforms.digest(selection),
+                       compiled_graph_sha256=inputs['compiled_graph_sha256'])
+        (args.results / 'verification.json').write_text(
+            json.dumps(receipt, sort_keys=True, indent=2) + '\n', encoding='utf-8')
     print(f"Verified {result['original_rows_verified']} original Windows rows for {commit} ({result['trx_sha256']}).")
 
 

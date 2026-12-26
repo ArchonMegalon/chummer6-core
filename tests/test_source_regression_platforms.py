@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -465,6 +466,44 @@ class HostedBundleTests(unittest.TestCase):
         shards.prepare_hosted(self.plan, self.seed, self.relative, self.path)
         with self.assertRaisesRegex(ValueError, 'changed since discovery'):
             self.load(shards.sha(self.path / 'plan.json'))
+
+    def test_hosted_verifier_stages_only_the_checked_selection_result_and_receipt(self):
+        script = Path(platforms.__file__).with_name('verify-hosted-ntfs.py')
+        selection = self.path / 'windows-selection.json'
+        original = self.path / 'native-windows.trx'
+        output = self.path / 'verified-windows-tests'
+        _, seed, relative = self.load()
+        rows = self.plan['windows_required']
+        shards.write_json(selection, {'inputs': self.inputs, 'cases': rows})
+        (self.path / 'unrelated.log').write_text('private', encoding='utf-8')
+        args = [str(script), str(selection), str(original), str((seed / relative).parent), '--results', str(output)]
+
+        def verify():
+            refs = [self.inputs['source_commit'], self.inputs['source_tree']]
+            with mock.patch.object(sys, 'argv', args), mock.patch.object(sys, 'path', [str(script.parent), *sys.path]), \
+                    mock.patch.object(subprocess, 'check_output', side_effect=refs):
+                runpy.run_path(str(script), run_name='__main__')
+
+        original.write_bytes(xml(rows[:-1]))
+        with self.assertRaises(ValueError):
+            verify()
+        self.assertFalse(output.exists())
+        original.write_bytes(xml(rows))
+        verify()
+        self.assertEqual({'native-windows.trx', 'windows-selection.json', 'verification.json'},
+                         {item.name for item in output.iterdir()})
+        for item in (selection, original):
+            self.assertEqual(item.read_bytes(), (output / item.name).read_bytes())
+        result = json.loads((output / 'verification.json').read_bytes())
+        self.assertEqual(len(rows), result['original_rows_verified'])
+        self.assertEqual(shards.sha(original), result['trx_sha256'])
+        self.assertEqual(shards.sha(selection), result['selection_sha256'])
+        self.assertEqual(self.inputs['source_commit'], result['source_commit'])
+        self.assertEqual(self.inputs['source_tree'], result['source_tree'])
+        self.assertEqual(self.inputs['compiled_graph_sha256'], result['compiled_graph_sha256'])
+        self.assertFalse(result['qualified'])
+        with self.assertRaises(FileExistsError):
+            verify()
 
     def test_exact_originals_gate_windows_handoff(self):
         self.receipts()

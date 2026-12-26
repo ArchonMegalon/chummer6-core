@@ -347,8 +347,9 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             {
                 evaluations = projections = 0;
                 var result = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
-                Assert.AreEqual(1, projections,
-                    "Each write must project its own first quote once. Publication must stay outside the shared observation.");
+                int expectedProjections = command.Request.Action == Sr5RecoveryAction.Reserve ? 3 : 1;
+                Assert.AreEqual(expectedProjections, projections,
+                    "The initial quote and each Reserve publication review must have their own private projection.");
                 return (result, evaluations);
             }
 
@@ -394,6 +395,107 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
             Assert.AreEqual(JsonSerializer.Serialize(started.Result.Operation), JsonSerializer.Serialize(recovered.Operation));
             CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
             Assert.AreEqual(JsonSerializer.Serialize(saved), JsonSerializer.Serialize(Read(reopened)));
+        }
+    }
+
+    [TestMethod]
+    [DataRow(2)]
+    [DataRow(3)]
+    public void Retained_reserve_refuses_source_drift_in_each_publication_review_without_replay(int publicationProjection)
+    {
+        using var fixture = ReadyRecovery();
+        string path = Directory.EnumerateFiles(fixture.Directory, fixture.WorkspaceId.Value + ".json",
+            SearchOption.AllDirectories).Single();
+        var probe = new RecoveryPublicationProbe(path);
+        int dice = 0;
+        var store = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(fixture.Directory,
+            fixture.Queries, probe, () => { ++dice; return 6; });
+        Assert.IsTrue(store.CanReuseRecoveryObservation);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            var before = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, _, _, _) => saved);
+            var startsAt = new DateTimeOffset(2081, 3, 20, 0, 0, 0, TimeSpan.Zero);
+            var request = new Sr5RecoveryRequest(fixture.WorkspaceId,
+                Guid.Parse("fa32eebc-5f06-4bc4-a4fa-773625bcfa10"), Guid.Parse("fa32eebc-5f06-4bc4-a4fa-773625bcfa11"),
+                Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Physical, startsAt, startsAt);
+            var command = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, resolver, runtime, binding, current) =>
+                    Tx.Review(owners.Current, saved, request, resolver, runtime, binding, current).Command
+                        with { ExplicitlyConfirmed = true });
+            Assert.IsTrue(Tx.ValidCommand(command));
+            byte[] originalRunner = File.ReadAllBytes(path);
+            string capture = JsonNode.Parse(originalRunner)!["RetainedRuleSources"]!["CurrentEnvironment"]!["CaptureDigest"]!.GetValue<string>();
+            string archive = Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(path)!,
+                ".retained-rule-sources", fixture.WorkspaceId.Value), capture[7..] + ".bin", SearchOption.AllDirectories).Single();
+            byte[] originalArchive = File.ReadAllBytes(archive);
+            byte[] changedArchive = originalArchive.ToArray();
+            changedArchive[^1] ^= 1;
+            var timestamp = File.GetLastWriteTimeUtc(archive);
+            int projections = 0, flushes = 0, projectionsAtFlush = -1, thread = Environment.CurrentManagedThreadId;
+            bool injected = false;
+            probe.AfterFlush = () => { ++flushes; projectionsAtFlush = projections; };
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Sr5.NaturalRecovery",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId != thread || activity.OperationName != "native-sheet-projection"
+                        || ++projections != publicationProjection) return;
+                    Assert.IsFalse(injected);
+                    injected = true;
+                    // Projection 1 belongs to the opening quote. Each publication
+                    // review must project independently, even with frozen inputs.
+                    File.WriteAllBytes(archive, changedArchive);
+                    File.SetLastWriteTimeUtc(archive, timestamp);
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+            try
+            {
+                var rejected = store.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+                Assert.IsTrue(injected, "Each publication review must obtain its own native sheet.");
+                Assert.AreEqual(publicationProjection, projections);
+                Assert.AreEqual(publicationProjection == 2 ? 0 : 1, flushes);
+                Assert.AreEqual(publicationProjection == 2 ? -1 : 2, projectionsAtFlush,
+                    "The second publication review must run after the temporary record is flushed.");
+                Assert.AreEqual(Sr5RecoveryOutcome.Unknown, rejected.Outcome);
+                Assert.IsNull(rejected.Operation);
+                Assert.AreEqual(0, dice);
+                CollectionAssert.AreEqual(originalRunner, File.ReadAllBytes(path));
+                CollectionAssert.AreEqual(changedArchive, File.ReadAllBytes(archive),
+                    "Refusal must not repair or replace the changed retained source.");
+                Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(archive));
+
+                // Observe the uncertain result through receipt lookup, never by
+                // executing the reservation again, even after reopening the store.
+                projections = 0;
+                var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+                foreach (var reader in new[] { store, reopened })
+                {
+                    var receipt = reader.LookupNaturalRecovery(owners, lease!, fixture.WorkspaceId,
+                        request.OperationId, Tx.Digest(command));
+                    Assert.AreEqual(Sr5RecoveryOutcome.NotFound, receipt.Outcome);
+                    Assert.IsNull(receipt.Operation);
+                    CollectionAssert.AreEqual(originalRunner, File.ReadAllBytes(path));
+                    CollectionAssert.AreEqual(changedArchive, File.ReadAllBytes(archive));
+                }
+                Assert.AreEqual(0, projections, "Receipt lookup must not replan the refused reservation.");
+                Assert.AreEqual(0, dice);
+            }
+            finally
+            {
+                File.WriteAllBytes(archive, originalArchive);
+                File.SetLastWriteTimeUtc(archive, timestamp);
+            }
+            var after = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                (saved, _, _, _) => saved);
+            Assert.AreEqual(JsonSerializer.Serialize(before), JsonSerializer.Serialize(after),
+                "A refused Reserve must leave the saved document and all operations unchanged.");
+            CollectionAssert.AreEqual(originalRunner, File.ReadAllBytes(path));
         }
     }
 
