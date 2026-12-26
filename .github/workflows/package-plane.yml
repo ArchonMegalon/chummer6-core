@@ -40,6 +40,16 @@ jobs:
       - name: Run and verify ordinary-user NTFS tests
         shell: pwsh
         run: ./scripts/ai/run-hosted-ntfs.ps1
+      - name: Retain verified Windows test results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: core-windows-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/verified-windows-tests/native-windows.trx
+            ${{ runner.temp }}/verified-windows-tests/windows-selection.json
+            ${{ runner.temp }}/verified-windows-tests/verification.json
+          if-no-files-found: error
+          retention-days: 5
 
   prepare-source-regressions:
     if: github.event_name != 'pull_request' || github.event.pull_request.number != 185
