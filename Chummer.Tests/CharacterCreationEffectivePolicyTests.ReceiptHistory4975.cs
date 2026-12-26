@@ -479,6 +479,72 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void ReceiptHistory4975_later_V4_writer_replays_candidate_once_and_rejects_mismatched_current_identities(
+        bool replaceAllIdentities)
+    {
+        using var context = DisplayReceiptHistoryContext4975(orderedHistory: true);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, orderedHistory: true);
+        // The ReadyContext fixture created a local runner. Scoped entry points
+        // reject that sentinel. Use the local overloads for the whole round trip.
+        Assert.IsTrue(prepared.Owners.Current.UsesLocalSingleUserValue);
+        Assert.IsFalse(store.Get(prepared.Owners.Current, context.WorkspaceId).Success);
+        var read = store.Get(context.WorkspaceId);
+        Assert.IsTrue(read.Success, read.Error);
+        var original = read.Value!;
+        var receipt = original.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt;
+        Assert.AreEqual(receipt.ContentRevision, original.ContentRevision);
+        var committed = PersistedBytes925(context);
+
+        var xml = XDocument.Parse(original.Document.Content);
+        xml.Root!.SetElementValue("name", "ReceiptHistory4975 later writer");
+        if (replaceAllIdentities)
+        {
+            var skills = xml.Root.Element("newskills")!;
+            var identities = skills.Elements("skills").Elements("skill").Elements("guid")
+                .Concat(skills.Elements("knoskills").Elements("skill").Elements("guid"))
+                .Concat(skills.Elements("groups").Elements("group").Elements("id")).ToArray();
+            Assert.IsTrue(identities.Length > 0, "The genuine V4 completion must have native identity anchors.");
+            foreach (var identity in identities) identity.Value = Guid.NewGuid().ToString("D");
+        }
+        var replacement = original.Document with
+        {
+            State = original.Document.State with { Payload = xml.ToString(SaveOptions.DisableFormatting) }
+        };
+        int replays = 0, validations = 0;
+        // A fresh public writer performs its own leased current read, then
+        // validates the actual later candidate before atomic publication.
+        var writer = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        using (CompletionReadbackListener5035(() => true, () => replays++, () => validations++))
+        {
+            var result = writer.ReplaceWorkspaceDocument(context.WorkspaceId,
+                original.ContentRevision, replacement);
+            Assert.AreEqual(!replaceAllIdentities, result.Success, result.Error);
+        }
+        Assert.AreEqual(1, validations, "The writer must independently validate its leased current read.");
+        Assert.AreEqual(2, replays, "One replay belongs to the current read and one to the later candidate.");
+        Assert.AreEqual(replaceAllIdentities ? 1 : 2, writes.Workspace.Flushed,
+            "A mismatched current identity must be refused before writing a publication candidate.");
+        if (replaceAllIdentities)
+        {
+            AssertPersistedBytes925(context, committed);
+            return;
+        }
+
+        var later = writer.Get(context.WorkspaceId);
+        Assert.IsTrue(later.Success, later.Error);
+        Assert.AreEqual(original.ContentRevision + 1, later.Value!.ContentRevision);
+        Assert.AreEqual(original.SavedRevision, later.Value.SavedRevision);
+        Assert.AreEqual(replacement.Content, later.Value.Document.Content);
+        Assert.AreEqual(original.Document.AuxiliaryStateDigest, later.Value.Document.AuxiliaryStateDigest);
+        Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(
+            later.Value.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt));
+    }
+
+    [TestMethod]
     public void ReceiptHistory4975_retained_source_changed_after_auxiliary_validation_hides_completed_read()
     {
         using var context = ReviewedApplyContext4637();
