@@ -100,6 +100,8 @@
     <Compile Include="CharacterCreationEffectivePolicyTests.EconomicUpstream387.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.MagicConsumer384.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.ProfileBooks386.cs" />
+    <Compile Include="CharacterCreationProfileSettingNegativeIndexTests.cs" />
+    <Compile Include="CharacterCreationProfileDigestWindowTests.cs" />
     <Compile Include="CharacterCreationEffectivePolicyTests.OriginalCharacterExecution396.cs" />
     <Compile Include="CharacterCreationRuleSourceCaptureTests.cs" />
     <Compile Include="CharacterCreationRuleSourceCaptureTests.Portable654.cs" />

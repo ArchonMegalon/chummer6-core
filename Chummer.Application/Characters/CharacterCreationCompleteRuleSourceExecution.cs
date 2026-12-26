@@ -54,6 +54,9 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution(
         // Execute once before profile accounting; retain the private typed result.
         var sourcebooks = ExecuteSourcebooks800(authority);
         CharacterCreationCompletionCost3340.Log.Checkpoint(57);
+        // All remaining profile checks are synchronous. Release the comparison
+        // buffers here even when a source refuses, throws or is cancelled.
+        using var profileWindow = ProfileSettingInputValidation1203.BeginComparisonWindow();
         var sourceScopes = ExecuteRemainingSourceScopes(authority, effects, magic, funding, actualSkills, lifestyles, sourcebooks, profileSettings, qualityLimit947, qualities, contacts, gear,
             out var profileSettingExecutions1203);
         CharacterCreationCompletionCost3340.Log.Checkpoint(58);

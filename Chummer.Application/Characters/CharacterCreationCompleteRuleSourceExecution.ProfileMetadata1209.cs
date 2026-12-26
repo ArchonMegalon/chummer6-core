@@ -69,6 +69,8 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             || setting.Key != CharacterCreationObservedSetting.Opaque
             || setting.State != CharacterCreationSettingObservationState.Opaque || setting.ValueDigest is not null
             || policy.SettingObservations is not { } observed
+            || !CharacterCreationCompletionDraftTransaction.MayMatchProfileSettingCandidate(
+                source, setting.SourceValueDigest, ProfileSettingCandidateKind.Metadata)
             || !TryReadProfileSettingCandidate3320(source, out var profile)) return null;
         foreach (string field in new[] { "gameplayoptionname", "nuyenformat", "essenceformat" })
         {
@@ -102,6 +104,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             || source.CanonicalSourceXml.Length > 262144) return false;
         try
         {
+            CharacterCreationCompletionDraftTransaction.RecordProfileSettingCandidateParse();
             using var input = new StringReader(source.CanonicalSourceXml);
             using var reader = XmlReader.Create(input, new XmlReaderSettings
                 { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 262144 });
