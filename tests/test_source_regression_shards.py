@@ -247,6 +247,25 @@ class SourceShardTests(unittest.TestCase):
             seen |= ids; methods |= fqns
         self.assertEqual({r['id'] for r in rows}, seen)
 
+    def test_recovery_methods_keep_all_rows_in_independent_sessions(self):
+        fixture = 'Chummer.Tests.InitialEdgeTests'
+        rows = [case(f'{method}-{i}', fixture, method, f'{method} ({i})')
+                for method in ('Terminal_postimage_refuses_metadata_until_journal_and_archive_acknowledge',
+                               'Recovery_archive_protected_bytes_carry_the_real_lifecycle_through_terminal_ack')
+                for i in range(4)]
+        fixture = 'Chummer.Tests.CharacterSr5NaturalRecoveryTransactionTests'
+        rows += [case(f'{method}-{i}', fixture, method, f'{method} ({i})')
+                 for method in ('Calendar_edit_is_refused_before_mutation_and_recovery_can_cancel_after_reopen',
+                                'Native_recovery_observation_keeps_public_rereads_and_saved_owner_fences')
+                 for i in range(2)]
+        batches = shards.partition(rows + [case('ordinary')])
+        self.assertEqual(5, len(batches))
+        self.assertEqual(batches, shards.partition([case('ordinary')] + list(reversed(rows))))
+        self.assertCountEqual(rows + [case('ordinary')], [row for group in batches for row in group])
+        self.assertEqual([1, 2, 2, 4, 4], sorted(map(len, batches)))
+        for batch in batches:
+            self.assertEqual(1, len({row['fqn'] for row in batch}))
+
     def test_completion_methods_run_separately_with_every_original_row(self):
         fixture = 'Chummer.Tests.CharacterCreationCompletionApplyTests'
         rows = [case(f'{m}-{i}', fixture, m, f'{m} ({i})')

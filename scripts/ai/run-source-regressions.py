@@ -53,6 +53,11 @@ SINGLE_CASE_SECONDS = {
 METHOD_ISOLATED_FIXTURES = frozenset({
     "Chummer.Tests.CharacterCreationEffectivePolicyTests",
     "Chummer.Tests.CharacterCreationCompletionApplyTests",
+    # Recovery checkpoints reopen the real private store. Two methods alone
+    # can consume the 45-minute session budget when grouped. Keep each
+    # method's original rows together and distribute them across hosts.
+    "Chummer.Tests.InitialEdgeTests",
+    "Chummer.Tests.CharacterSr5NaturalRecoveryTransactionTests",
 })
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
