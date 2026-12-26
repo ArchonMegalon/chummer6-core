@@ -1,8 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
+using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
@@ -14,6 +16,7 @@ using Chummer.Rulesets.Hosting;
 using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Tx = Chummer.Application.Characters.CharacterSr5NaturalRecoveryTransaction;
+using static Chummer.Application.Session.SessionPlayEncoding;
 
 namespace Chummer.Tests;
 
@@ -202,6 +205,175 @@ public sealed partial class InitialEdgeTests
         ExecutePendingCaptureRecovery(fixture, request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Cancel });
         AssertTerminalCapturedMutationAllowed(fixture);
         Assert.AreEqual(dice, fixture.Dice);
+    }
+
+    [TestMethod]
+    [DataRow(Sr5RecoveryAction.Cancel)]
+    [DataRow(Sr5RecoveryAction.Complete)]
+    public void Terminal_retry_consumes_only_the_exact_flushed_archive_acknowledgement_after_restart(Sr5RecoveryAction action)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true, native: true);
+        var crash = RetainPendingCaptureTerminalAcknowledgement(fixture, action);
+        byte[] expected = File.ReadAllBytes(crash.Temporary);
+        byte[] runner = File.ReadAllBytes(fixture.RunnerPath), slot = File.ReadAllBytes(fixture.RunnerPath + ".slot");
+        DateTime timestamp = File.GetLastWriteTimeUtc(fixture.RunnerPath);
+        string journal = fixture.JournalBytes();
+        string[] files = Directory.GetFiles(fixture.Context.Directory, "*", SearchOption.AllDirectories)
+            .Where(path => path != crash.Temporary).Order(StringComparer.Ordinal).ToArray();
+        int dice = fixture.Dice, count = fixture.Stored().Count;
+        using (var cold = fixture.Open())
+        {
+            Assert.AreNotEqual(crash.Stamp, cold.Lease.Stamp, "Retry must use a fresh store and owner admission.");
+            var probe = new ReservationPreparationProbe(cold.Canonical);
+            var result = cold.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                crash.Review, true, probe);
+            Assert.IsNull(result.Failure, result.Failure?.Code);
+            Assert.AreEqual(Digest(crash.Receipt), Digest(result.Payload));
+            Assert.AreEqual(0, probe.Executions, "Acknowledgement repair must not dispatch the terminal operation again.");
+        }
+        Assert.IsFalse(File.Exists(crash.Temporary));
+        CollectionAssert.AreEqual(expected, File.ReadAllBytes(fixture.ArchivePath));
+        CollectionAssert.AreEqual(runner, File.ReadAllBytes(fixture.RunnerPath));
+        Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(fixture.RunnerPath));
+        CollectionAssert.AreEqual(slot, File.ReadAllBytes(fixture.RunnerPath + ".slot"));
+        Assert.AreEqual(journal, fixture.JournalBytes());
+        CollectionAssert.AreEqual(files, Directory.GetFiles(fixture.Context.Directory, "*", SearchOption.AllDirectories)
+            .Order(StringComparer.Ordinal).ToArray());
+        Assert.AreEqual(count, fixture.Stored().Count);
+
+        using (var reopened = fixture.Open())
+        {
+            var evidence = new PendingCaptureEvidence(fixture);
+            var probe = new ReservationPreparationProbe(reopened.Canonical);
+            var repeated = reopened.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                crash.Review, true, probe);
+            Assert.IsNull(repeated.Failure, repeated.Failure?.Code);
+            Assert.AreEqual(Digest(crash.Receipt), Digest(repeated.Payload));
+            Assert.AreEqual(0, probe.Executions);
+            evidence.AssertUnchanged(fixture);
+        }
+        AssertTerminalCapturedMutationAllowed(fixture);
+        Assert.AreEqual(dice, fixture.Dice, "Settling and retrying an acknowledgement cannot reroll recovery dice.");
+    }
+
+    [TestMethod]
+    [DataRow(Sr5RecoveryAction.Cancel, "trailing-bytes")]
+    [DataRow(Sr5RecoveryAction.Complete, "workspace-temp")]
+    [DataRow(Sr5RecoveryAction.Cancel, "name")]
+    public void Terminal_retry_preserves_all_evidence_when_flushed_acknowledgement_conflicts(Sr5RecoveryAction action, string fault)
+    {
+        using var fixture = new ReservationResolutionFixture(stun: true, native: true);
+        var crash = RetainPendingCaptureTerminalAcknowledgement(fixture, action);
+        switch (fault)
+        {
+            case "trailing-bytes": File.AppendAllText(crash.Temporary, " "); break;
+            case "workspace-temp":
+                File.WriteAllBytes(fixture.RunnerPath + ".tmp." + Guid.NewGuid().ToString("N"), new byte[] { 1, 2, 3 });
+                break;
+            case "name": File.Move(crash.Temporary, fixture.ArchivePath + ".tmp.unrelated"); break;
+            default: throw new AssertFailedException("Unknown acknowledgement conflict: " + fault);
+        }
+        var evidence = new PendingCaptureEvidence(fixture);
+        using (var cold = fixture.Open())
+        {
+            Assert.AreNotEqual(crash.Stamp, cold.Lease.Stamp);
+            var probe = new ReservationPreparationProbe(cold.Canonical);
+            var retried = cold.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                crash.Review, true, probe);
+            Assert.IsNotNull(retried.Failure, fault);
+            Assert.IsNull(retried.Payload);
+            evidence.AssertUnchanged(fixture);
+            var recovered = cold.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id,
+                crash.Review.Recovery.Command.Request.OperationId, probe);
+            Assert.IsNotNull(recovered.Failure, "Receipt recovery must also preserve conflicting evidence: " + fault);
+            Assert.IsNull(recovered.Payload);
+            Assert.AreEqual(0, probe.Executions);
+            evidence.AssertUnchanged(fixture);
+        }
+    }
+
+    private static (SessionNaturalRecoveryReview Review, SessionNaturalRecoveryReceipt Receipt, string Temporary, OwnerContextStamp Stamp)
+        RetainPendingCaptureTerminalAcknowledgement(ReservationResolutionFixture fixture, Sr5RecoveryAction action)
+    {
+        var request = PreparePendingCaptureActivity(fixture,
+            action == Sr5RecoveryAction.Complete ? Sr5RecoveryAction.Roll : Sr5RecoveryAction.Reserve)
+            with { OperationId = Guid.NewGuid(), Action = action };
+        int dice = fixture.Dice;
+        if (action == Sr5RecoveryAction.Complete) Assert.IsTrue(dice > 0, "Complete must follow a real recovery roll.");
+        else Assert.AreEqual(0, dice);
+        SessionNaturalRecoveryReview review;
+        using (var interrupted = fixture.Open("lose-recovery-ack"))
+        {
+            review = interrupted.Review(request);
+            var probe = new ReservationPreparationProbe(interrupted.Canonical);
+            var result = interrupted.Play.ExecuteNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, review, true, probe);
+            Assert.IsNotNull(result.Failure);
+            Assert.AreEqual(1, probe.Executions, "The terminal operation must actually be dispatched before losing its acknowledgement.");
+        }
+        Assert.IsNull(fixture.Stored()[^1].Receipt);
+        byte[] priorArchive = File.ReadAllBytes(fixture.ArchivePath), runner = File.ReadAllBytes(fixture.RunnerPath);
+        var priorEntries = JsonNode.Parse(priorArchive)!["Entries"]!.AsArray();
+        var prior = priorEntries[^1]!;
+        Assert.IsFalse(prior["JournalAcknowledged"]?.GetValue<bool>() ?? false);
+        Assert.IsNull(prior["NoEffect"]);
+        var receipt = prior["Receipt"]!.Deserialize<SessionNaturalRecoveryReceipt>(Json)!;
+        Assert.AreEqual(request.OperationId, receipt.Operation.Command.Request.OperationId);
+        Assert.AreEqual(action == Sr5RecoveryAction.Complete ? Sr5RecoveryPhase.Completed : Sr5RecoveryPhase.Cancelled,
+            receipt.Operation.Activity.Phase);
+
+        OwnerContextStamp stamp;
+        using (var interrupted = fixture.Open())
+        {
+            stamp = interrupted.Lease.Stamp;
+            var saved = interrupted.Workspace.ReadNaturalRecovery(interrupted.Owners, interrupted.Lease,
+                fixture.Context.WorkspaceId, fixture.Context.Resolver, (value, _, _, _) => value);
+            Assert.IsTrue(Tx.Activities(saved.Document.AuxiliaryState.Sr5NaturalRecovery).All(Tx.Terminal));
+            fixture.Fault.Arm(fixture.ArchivePath, FileWorkspaceStoreFaultStage.AfterTempFileFlushed);
+            var probe = new ReservationPreparationProbe(interrupted.Canonical);
+            var result = interrupted.Play.RecoverNaturalRecovery(OwnerScope.LocalSingleUser, fixture.Id, request.OperationId, probe);
+            Assert.IsNotNull(result.Failure);
+            Assert.AreEqual(0, probe.Executions);
+        }
+        Assert.IsTrue(fixture.Fault.Fired, "The fault must follow the actual terminal archive acknowledgement flush.");
+        var stored = fixture.Stored()[^1];
+        Assert.IsTrue(stored.IsTerminal);
+        Assert.IsNull(stored.NoEffect);
+        Assert.IsNotNull(stored.Receipt, "Journal success must be durable before the canonical archive replacement.");
+        Assert.AreEqual(review.Digest, stored.Intent.Review.Digest);
+        Assert.AreEqual(Digest(receipt), Digest(stored.Receipt));
+        CollectionAssert.AreEqual(priorArchive, File.ReadAllBytes(fixture.ArchivePath));
+        CollectionAssert.AreEqual(runner, File.ReadAllBytes(fixture.RunnerPath));
+        Assert.AreEqual(dice, fixture.Dice);
+
+        Assert.IsNotNull(fixture.Fault.TemporaryPath);
+        Assert.IsNotNull(fixture.Fault.TemporaryBytes);
+        string temporary = fixture.Fault.TemporaryPath!;
+        string prefix = fixture.ArchivePath + ".tmp.";
+        Assert.IsTrue(temporary.StartsWith(prefix, StringComparison.Ordinal));
+        Assert.IsTrue(Guid.TryParseExact(temporary[prefix.Length..], "N", out var publication));
+        Assert.AreEqual(prefix + publication.ToString("N"), temporary);
+        var stagedEntries = JsonNode.Parse(fixture.Fault.TemporaryBytes!)!["Entries"]!.AsArray();
+        Assert.AreEqual(priorEntries.Count, stagedEntries.Count);
+        for (int i = 0; i < priorEntries.Count - 1; i++)
+            Assert.IsTrue(JsonNode.DeepEquals(priorEntries[i], stagedEntries[i]), "Earlier recovery plans must remain intact.");
+        var acknowledged = prior.DeepClone();
+        acknowledged["JournalAcknowledged"] = true;
+        Assert.IsTrue(JsonNode.DeepEquals(acknowledged, stagedEntries[^1]));
+
+        // The IOException hook executes cleanup. Restore only its actual flushed
+        // bytes and canonical name to model a process exit before finally, as in
+        // RetainAcknowledgementTemporary; this is not an OS process-kill test.
+        Assert.IsFalse(File.Exists(temporary));
+        using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            stream.Write(fixture.Fault.TemporaryBytes!);
+            stream.Flush(flushToDisk: true);
+        }
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        CollectionAssert.AreEqual(fixture.Fault.TemporaryBytes!, File.ReadAllBytes(temporary));
+        CollectionAssert.AreEqual(new[] { temporary }, Directory.GetFiles(Path.GetDirectoryName(fixture.ArchivePath)!,
+            Path.GetFileName(fixture.ArchivePath) + ".tmp.*"));
+        return (review, receipt, temporary, stamp);
     }
 
     private static Sr5RecoveryRequest PreparePendingCaptureActivity(ReservationResolutionFixture fixture, Sr5RecoveryAction action,

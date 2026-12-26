@@ -184,7 +184,20 @@ public sealed partial class FileWorkspaceStore
         var next = SealRecoveryContinuations5472(archive.Entries.Select(x => ReferenceEquals(x, original)
             ? x with { JournalAcknowledged = true } : x).ToArray());
         RecoveryOwner(owners, lease, stamp);
-        WriteOriginalArchive5472(path + RecoveryContinuationSuffix5472, next, 16 * 1024 * 1024);
+        byte[] expected = EncodeOriginalArchive5472(next, 16 * 1024 * 1024);
+        // The journal has already read back this exact terminal receipt. If a
+        // previous process flushed its acknowledgement, the workspace and journal
+        // leases still protect the original from all other publishers.
+        if (HasStagedRecoveryPlan(path + RecoveryContinuationSuffix5472))
+        {
+            if (CharacterCreationFinalizationDigest.Compute(record) != original.RecordDigest)
+                throw new IOException("recovery_acknowledgement_custody_changed");
+            string retained = RequireRecoveryPublicationAbsent(path, expected)
+                ?? throw new IOException("recovery_workspace_publication_unresolved");
+            RecoveryOwner(owners, lease, stamp);
+            ConsumeRecoveryAcknowledgementTemporary(path, archive, expected, retained);
+        }
+        WriteEncodedOriginalArchive5472(path + RecoveryContinuationSuffix5472, expected);
         if (ReadRecoveryContinuationArchive5472(path).Digest != next.Digest)
             throw new IOException("recovery_acknowledgement_readback_changed");
         RecoveryOwner(owners, lease, stamp);
@@ -261,12 +274,11 @@ public sealed partial class FileWorkspaceStore
                 - (long)(pending - reservations) * RecoveryAckBytes5472
                 - (long)reservations * Math.Max(RecoveryAckBytes5472, RecoveryNoEffectBytes5472);
 
-    private void WriteOriginalArchive5472<T>(string path, T archive, int limit)
+    private static byte[] EncodeOriginalArchive5472<T>(T archive, int limit)
     {
-        EnsurePathContained(_stateDirectory, path, "Condition/recovery originals");
-        ThrowIfLinkOrReparsePoint(path, "Condition/recovery originals");
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(archive, SessionPlayEncoding.Json);
-        if (payload.Length > limit) throw new IOException("condition_original_capacity");
+        if (payload.Length > limit) throw new IOException(archive is RecoveryContinuationArchive5472
+            ? "recovery_original_capacity" : "condition_original_capacity");
         if (archive is RecoveryContinuationArchive5472 recovery)
         {
             int pending = 0, reservations = 0;
@@ -279,6 +291,16 @@ public sealed partial class FileWorkspaceStore
             if (!RecoveryArchiveFits5472(payload.Length, pending, reservations, limit))
                 throw new IOException("recovery_original_capacity");
         }
+        return payload;
+    }
+
+    private void WriteOriginalArchive5472<T>(string path, T archive, int limit)
+        => WriteEncodedOriginalArchive5472(path, EncodeOriginalArchive5472(archive, limit));
+
+    private void WriteEncodedOriginalArchive5472(string path, byte[] payload)
+    {
+        EnsurePathContained(_stateDirectory, path, "Condition/recovery originals");
+        ThrowIfLinkOrReparsePoint(path, "Condition/recovery originals");
         string temporary = path + TempFileMarker + Guid.NewGuid().ToString("N");
         RemoveStaleTempFiles(path);
         try

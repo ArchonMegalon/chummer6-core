@@ -62,13 +62,18 @@ public sealed partial class FileWorkspaceStore
                 .Any(activity => !Tx.Terminal(activity));
     }
 
-    private static void RequireNoStagedRecoveryPlan(string archivePath)
+    private static bool HasStagedRecoveryPlan(string archivePath)
     {
         ThrowIfLinkOrReparsePoint(archivePath, "Recovery mutation proof");
         // A crash may leave only a staged plan/acknowledgement. Inspect names
         // without consuming or cleaning evidence, including directory entries.
-        if (Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(archivePath)!,
-                Path.GetFileName(archivePath) + TempFileMarker + "*").Any())
+        return Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(archivePath)!,
+            Path.GetFileName(archivePath) + TempFileMarker + "*").Any();
+    }
+
+    private static void RequireNoStagedRecoveryPlan(string archivePath)
+    {
+        if (HasStagedRecoveryPlan(archivePath))
             throw new IOException("recovery_workspace_publication_unresolved");
     }
 
