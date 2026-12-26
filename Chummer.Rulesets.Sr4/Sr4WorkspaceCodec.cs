@@ -1,4 +1,3 @@
-using System.Text;
 using System.Xml.Linq;
 using Chummer.Application.BuildLab;
 using Chummer.Application.Characters;
@@ -122,7 +121,7 @@ public sealed class Sr4WorkspaceCodec : IRulesetWorkspaceCodec
         WorkspaceDocumentFormat format)
     {
         string xml = ToXmlContent(envelope.Payload, format);
-        byte[] contentBytes = Encoding.UTF8.GetBytes(xml);
+        byte[] contentBytes = NativeWorkspaceXml.EncodeForDownload(xml);
         string contentBase64 = Convert.ToBase64String(contentBytes);
         string fileName = format switch
         {

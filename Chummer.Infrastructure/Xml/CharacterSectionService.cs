@@ -2,10 +2,11 @@ using System.Globalization;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Rulesets;
 
 namespace Chummer.Infrastructure.Xml;
 
-public sealed class CharacterSectionService : ICharacterSectionService, ICharacterSheetDerivedQueries, ICharacterCurrentConditionMonitorQueries
+public sealed class CharacterSectionService : ICharacterSectionService, ICharacterStatsQueries, ICharacterSheetDerivedQueries, ICharacterCurrentConditionMonitorQueries
 {
     private readonly ICharacterSourceDataResolver? _sourceDataResolver;
 
@@ -47,10 +48,16 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterAttributesSection ParseAttributes(string xml)
+        => ParseAttributes(xml, null);
+
+    CharacterAttributesSection ICharacterStatsQueries.ParseAttributes(CharacterDocument document)
+        => ParseAttributes(document.Content, document.ProjectionRulesetId);
+
+    private static CharacterAttributesSection ParseAttributes(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
         bool created = ParseBool(ReadValue(character, "created"));
-        bool sr6 = IsSr6(character);
+        bool sr6 = IsSr6(character, rulesetId);
         int availableKarma = Decimal.ToInt32(decimal.Truncate(ParseDecimal(ReadValue(character, "karma"))));
         IReadOnlyList<CharacterAttributeSummary> attributes = character
             .Element("attributes")?
@@ -65,10 +72,19 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterAttributeDetailsSection ParseAttributeDetails(string xml)
+        => ParseAttributeDetails(xml, null);
+
+    CharacterAttributeDetailsSection ICharacterStatsQueries.ParseAttributeDetails(CharacterDocument document)
+        => ParseAttributeDetails(document.Content, document.ProjectionRulesetId);
+
+    CharacterLimitModifiersSection ICharacterStatsQueries.ParseLimitModifiers(CharacterDocument document)
+        => ParseLimitModifiers(document.Content);
+
+    private static CharacterAttributeDetailsSection ParseAttributeDetails(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
         bool created = ParseBool(ReadValue(character, "created"));
-        bool sr6 = IsSr6(character);
+        bool sr6 = IsSr6(character, rulesetId);
         int availableKarma = Decimal.ToInt32(decimal.Truncate(ParseDecimal(ReadValue(character, "karma"))));
         IReadOnlyList<CharacterAttributeDetailSummary> attributes = character
             .Element("attributes")?
@@ -343,8 +359,18 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
             ContactPointsUsed: ParseInt(ReadValue(character, "contactpointsused")));
     }
 
-    private static bool IsSr6(XElement character) => ReadValue(character, "gameedition").Trim() is
-        "SR6" or "sr6" or "Shadowrun 6" or "Shadowrun 6th Edition";
+    private static bool IsSr6(XElement character, string? rulesetId = null)
+    {
+        string? xmlRulesetId = CharacterXmlEditionResolver.Resolve(character, allowEmptyEdition: true);
+        string? knownRulesetId = RulesetDefaults.NormalizeOptional(rulesetId);
+        if (knownRulesetId is not (null or RulesetDefaults.Sr4 or RulesetDefaults.Sr5 or RulesetDefaults.Sr6)
+            || (xmlRulesetId is not null && knownRulesetId is not null && xmlRulesetId != knownRulesetId))
+        {
+            throw new System.Xml.XmlException("Character edition conflicts with the attribute projection ruleset.");
+        }
+
+        return (knownRulesetId ?? xmlRulesetId) == RulesetDefaults.Sr6;
+    }
 
     private static int ReadTotalAttributes(XElement character)
     {

@@ -1,4 +1,5 @@
 using System.Xml.Linq;
+using System.Xml;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Chummer.Contracts.Owners;
@@ -182,9 +183,23 @@ public sealed class Sr6CareerAttributeAdvancementTests
     }
 
     [TestMethod]
-    public void Both_xml_views_disable_unproven_sr6_upgrade_and_keep_natural_allocation()
+    [DataRow("<gameedition>SR6</gameedition>")]
+    [DataRow("<gameedition>sr6</gameedition>")]
+    [DataRow("<gameedition>Sr6</gameedition>")]
+    [DataRow("<gameedition>Shadowrun 6</gameedition>")]
+    [DataRow("<gameedition>shadowrun 6</gameedition>")]
+    [DataRow("<gameedition>Shadowrun 6th Edition</gameedition>")]
+    [DataRow("<gameedition>shadowrun 6th edition</gameedition>")]
+    [DataRow("<gameedition>  sR6  </gameedition>")]
+    [DataRow("<edition>Sr6</edition>")]
+    [DataRow("<edition>shadowrun 6th edition</edition>")]
+    [DataRow("<edition>Sr6</edition><gameedition>shadowrun 6th edition</gameedition>")]
+    [DataRow("<metadata><gameedition>SR5</gameedition></metadata><edition>Sr6</edition>")]
+    [DataRow("<gameedition xmlns='urn:other'>SR5</gameedition><edition>Sr6</edition>")]
+    public void Both_xml_views_disable_unproven_sr6_upgrade_and_keep_natural_allocation(string editionFields)
     {
-        const string xml = "<character><gameedition>SR6</gameedition><created>True</created><karma>100</karma><attributes><attribute><name>BOD</name><base>5</base><karma>0</karma><totalvalue>8</totalvalue><metatypemax>6</metatypemax><metatypeaugmax>10</metatypeaugmax></attribute></attributes></character>";
+        string xml = $"<character>{editionFields}<created>True</created><karma>100</karma><attributes><attribute><name>BOD</name><base>5</base><karma>0</karma><totalvalue>8</totalvalue><metatypemax>6</metatypemax><metatypeaugmax>10</metatypeaugmax></attribute></attributes></character>";
+        Assert.AreEqual(RulesetDefaults.Sr6, WorkspaceRulesetDetection.Detect(null, xml));
         var service = new CharacterSectionService();
         var summary = service.ParseAttributes(xml).Attributes.Single();
         var detail = service.ParseAttributeDetails(xml).Attributes.Single();
@@ -196,6 +211,27 @@ public sealed class Sr6CareerAttributeAdvancementTests
         Assert.AreEqual(-1, detail.UpgradeKarmaCost);
         Assert.IsFalse(summary.CanCareerUpgrade);
         Assert.IsFalse(detail.CanCareerUpgrade);
+    }
+
+    [TestMethod]
+    [DataRow("<gameedition>Sr6</gameedition><gameedition>SR6</gameedition>")]
+    [DataRow("<edition>Sr6</edition><edition>SR6</edition>")]
+    [DataRow("<edition>Sr6</edition><gameedition>SR5</gameedition>")]
+    [DataRow("<edition>SR5</edition><gameedition>Sr6</gameedition>")]
+    [DataRow("<edition>unknown</edition><gameedition>Sr6</gameedition>")]
+    [DataRow("<gameedition>unknown</gameedition>")]
+    [DataRow("<gameedition>6</gameedition>")]
+    [DataRow("<edition/><gameedition>Sr6</gameedition>")]
+    [DataRow("<gameedition><value>SR6</value></gameedition>")]
+    public void Invalid_edition_fields_cannot_enable_an_attribute_upgrade(string editionFields)
+    {
+        string xml = $"<character>{editionFields}<created>True</created><karma>100</karma><attributes><attribute><name>BOD</name><base>5</base><karma>3</karma><totalvalue>8</totalvalue><metatypemax>6</metatypemax><metatypeaugmax>10</metatypeaugmax></attribute></attributes></character>";
+        var service = new CharacterSectionService();
+
+        Assert.IsNull(WorkspaceRulesetDetection.Detect(null, xml));
+        Assert.ThrowsExactly<XmlException>(() => WorkspaceRulesetDetection.ReadCharacterXmlMetadata(xml, 64 * 1024));
+        Assert.ThrowsExactly<XmlException>(() => service.ParseAttributes(xml));
+        Assert.ThrowsExactly<XmlException>(() => service.ParseAttributeDetails(xml));
     }
 
     [TestMethod]
@@ -227,9 +263,18 @@ public sealed class Sr6CareerAttributeAdvancementTests
     }
 
     [TestMethod]
-    public void Existing_sr5_xml_projection_is_unchanged()
+    [DataRow("<gameedition>SR5</gameedition>", "sr5")]
+    [DataRow("<gameedition>sr5</gameedition>", "sr5")]
+    [DataRow("<edition>5</edition>", "sr5")]
+    [DataRow("<edition>shadowrun 5th edition</edition>", "sr5")]
+    [DataRow("", null)]
+    [DataRow("<gameedition/>", null)]
+    [DataRow("<metadata><gameedition>Sr6</gameedition></metadata>", null)]
+    [DataRow("<gameedition xmlns='urn:other'>Sr6</gameedition>", null)]
+    public void Existing_sr5_xml_projection_is_unchanged(string editionFields, string? detectedRuleset)
     {
-        const string xml = "<character><gameedition>SR5</gameedition><created>True</created><karma>100</karma><attributes><attribute><name>BOD</name><base>3</base><karma>1</karma><totalvalue>4</totalvalue><metatypemax>6</metatypemax><metatypeaugmax>10</metatypeaugmax></attribute></attributes></character>";
+        string xml = $"<character>{editionFields}<created>True</created><karma>100</karma><attributes><attribute><name>BOD</name><base>3</base><karma>1</karma><totalvalue>4</totalvalue><metatypemax>6</metatypemax><metatypeaugmax>10</metatypeaugmax></attribute></attributes></character>";
+        Assert.AreEqual(detectedRuleset, WorkspaceRulesetDetection.Detect(null, xml));
         var service = new CharacterSectionService();
         var summary = service.ParseAttributes(xml).Attributes.Single();
         var detail = service.ParseAttributeDetails(xml).Attributes.Single();

@@ -1,4 +1,3 @@
-using System.Text;
 using System.Xml.Linq;
 using Chummer.Application.BuildLab;
 using Chummer.Application.Characters;
@@ -106,8 +105,18 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
     public object ParseSection(string sectionId, WorkspacePayloadEnvelope envelope)
     {
         string xml = ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml);
-        CharacterDocument document = new(xml);
         string normalizedSectionId = NormalizeSectionId(sectionId);
+        string? rulesetId = RulesetDefaults.NormalizeOptional(envelope.RulesetId);
+        if (normalizedSectionId is "attributes" or "attributedetails"
+            && rulesetId is not null && rulesetId != RulesetId)
+        {
+            throw new System.Xml.XmlException("The attribute projection envelope conflicts with the SR6 codec.");
+        }
+
+        CharacterDocument document = new(xml)
+        {
+            ProjectionRulesetId = rulesetId ?? RulesetId
+        };
 
         return normalizedSectionId switch
         {
@@ -156,7 +165,7 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
         WorkspaceDocumentFormat format)
     {
         string xml = ToXmlContent(envelope.Payload, format);
-        byte[] contentBytes = Encoding.UTF8.GetBytes(xml);
+        byte[] contentBytes = NativeWorkspaceXml.EncodeForDownload(xml);
         string contentBase64 = Convert.ToBase64String(contentBytes);
         string fileName = format switch
         {

@@ -74,8 +74,13 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             throw new InvalidOperationException(
                 "A character creation bootstrap must use the typed, resolver-bound atomic creation service.");
         }
+        // Inspect the codec's native XML output, including converted Hero Lab input.
+        // Custom payloads retain their codec's format contract even when labelled NativeXml.
+        if (portableWorkspace is null
+            && envelope.PayloadKind is "sr4/chum4-xml" or "sr5/chum5-xml" or "sr6/chum6-xml")
+            ValidateCharacterXmlEdition(envelope.Payload, rulesetId);
         if (portableWorkspace is not null && !codec.Validate(envelope).IsValid)
-            throw new InvalidOperationException("Portable native character was not accepted by its ruleset codec.");
+            throw new FormatException("Portable native character was not accepted by its ruleset codec.");
         CharacterFileSummary summary = codec.ParseSummary(envelope);
         DataExportBundle bundle = codec.BuildExportBundle(envelope);
         CharacterWorkspaceId id = new(Guid.NewGuid().ToString("N"));
@@ -142,10 +147,10 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
                 or nameof(DataExportBundle.Skills) or nameof(DataExportBundle.Inventory)
                 or nameof(DataExportBundle.Qualities) or nameof(DataExportBundle.Contacts)
                 or nameof(DataExportBundle.Lifestyles) or nameof(DataExportBundle.NativeWorkspace)))
-                throw new InvalidOperationException("Portable workspace contains duplicate or unsupported fields.");
+                throw new FormatException("Portable workspace contains duplicate or unsupported fields.");
         }
         if (native.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException("Portable workspace must contain a native payload envelope.");
+            throw new FormatException("Portable workspace must contain a native payload envelope.");
 
         seen.Clear();
         foreach (JsonProperty property in native.EnumerateObject())
@@ -153,13 +158,22 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             if (!seen.Add(property.Name) || property.Name is not (
                 nameof(WorkspacePayloadEnvelope.RulesetId) or nameof(WorkspacePayloadEnvelope.SchemaVersion)
                 or nameof(WorkspacePayloadEnvelope.PayloadKind) or nameof(WorkspacePayloadEnvelope.Payload)))
-                throw new InvalidOperationException("Native payload envelope contains duplicate or unsupported fields.");
+                throw new FormatException("Native payload envelope contains duplicate or unsupported fields.");
         }
         if (seen.Count != 4)
-            throw new InvalidOperationException("Native payload envelope is incomplete.");
+            throw new FormatException("Native payload envelope is incomplete.");
 
-        return native.Deserialize<WorkspacePayloadEnvelope>()
-            ?? throw new InvalidOperationException("Native payload envelope is missing.");
+        // Classify invalid input before reaching the store. Callers can then distinguish
+        // an unusable export from an owner, capacity or storage failure without logging it.
+        try
+        {
+            return native.Deserialize<WorkspacePayloadEnvelope>()
+                ?? throw new FormatException("Native payload envelope is missing.");
+        }
+        catch (JsonException error)
+        {
+            throw new FormatException("Native payload envelope has invalid field types.", error);
+        }
     }
 
     private static WorkspaceImportDocument UnwrapPortableWorkspace(
@@ -173,22 +187,29 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             || portable.SchemaVersion != codec.SchemaVersion
             || !string.Equals(portable.PayloadKind, codec.PayloadKind, StringComparison.Ordinal)
             || string.IsNullOrWhiteSpace(portable.Payload))
-            throw new InvalidOperationException("Native payload envelope does not match the selected ruleset codec.");
+            throw new FormatException("Native payload envelope does not match the selected ruleset codec.");
 
-        XElement? character = XDocument.Parse(portable.Payload, LoadOptions.PreserveWhitespace).Root;
-        if (character is null || character.Name != "character")
-            throw new InvalidOperationException("Portable native payload must contain a character root.");
-        XElement[] editions = character.Elements("gameedition").ToArray();
-        if (editions.Length > 1 || (editions.Length == 1
-            && !string.Equals(WorkspaceRulesetDetection.Detect(null,
-                new XElement("gameedition", editions[0].Value.Trim()).ToString(SaveOptions.DisableFormatting)),
-                rulesetId, StringComparison.Ordinal)))
-            throw new InvalidOperationException("Native character edition does not match its payload envelope.");
+        ValidateCharacterXmlEdition(portable.Payload, rulesetId);
 
         // No reserialization: unknown character/source/amend elements survive.
         // The outer JSON remains the import provenance; only the decoded native
         // payload is handed to the codec and stored as NativeXml.
         return document with { Content = portable.Payload, RulesetId = rulesetId, Format = WorkspaceDocumentFormat.NativeXml };
+    }
+
+    private static void ValidateCharacterXmlEdition(string xml, string rulesetId)
+    {
+        string? edition;
+        try
+        {
+            edition = WorkspaceRulesetDetection.ReadCharacterXmlEdition(xml);
+        }
+        catch (System.Xml.XmlException error)
+        {
+            throw new FormatException("Native character or its edition is invalid.", error);
+        }
+        if (edition is not null && !string.Equals(edition, rulesetId, StringComparison.Ordinal))
+            throw new FormatException("Native character edition does not match its payload envelope.");
     }
 
     public IReadOnlyList<WorkspaceListItem> List(int? maxCount = null)
