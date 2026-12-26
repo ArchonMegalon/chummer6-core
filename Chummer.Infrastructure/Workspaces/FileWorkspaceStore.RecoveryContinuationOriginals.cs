@@ -58,7 +58,17 @@ public sealed partial class FileWorkspaceStore
         string path = workspacePath + RecoveryContinuationSuffix5472;
         EnsurePathContained(_stateDirectory, path, "Recovery continuation originals");
         ThrowIfLinkOrReparsePoint(path, "Recovery continuation originals");
-        if (!File.Exists(path)) return SealRecoveryContinuations5472([]);
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.Directory) != 0)
+                throw new IOException("recovery_original_corrupt");
+        }
+        catch (FileNotFoundException) { return SealRecoveryContinuations5472([]); }
+        return ReadRecoveryContinuationFile5472(path);
+    }
+
+    private static RecoveryContinuationArchive5472 ReadRecoveryContinuationFile5472(string path)
+    {
         using var stream = File.OpenRead(path);
         if (stream.Length > 16 * 1024 * 1024) throw new IOException("recovery_original_capacity");
         var archive = JsonSerializer.Deserialize<RecoveryContinuationArchive5472>(stream, SessionPlayEncoding.Json);
@@ -132,6 +142,7 @@ public sealed partial class FileWorkspaceStore
         }
         if (archive.Entries.Count >= 512) throw new IOException("recovery_original_capacity");
         var next = SealRecoveryContinuations5472(archive.Entries.Append(item).ToArray());
+        RequireRecoveryArchiveAppendCapacity5472(archive, next, item);
         WriteOriginalArchive5472(path + RecoveryContinuationSuffix5472, next, 16 * 1024 * 1024);
         if (ReadRecoveryContinuationArchive5472(path).Digest != next.Digest) throw new IOException("recovery_original_readback_changed");
     }
@@ -199,8 +210,27 @@ public sealed partial class FileWorkspaceStore
                 throw new IOException("recovery_terminal_acknowledgement_required");
         }
     }
-    private bool HasRecoveryContinuationPlan5472(string path, Guid operationId)
-        => ReadRecoveryContinuationArchive5472(path).Entries.Any(x => x.Receipt.Operation.Command.Request.OperationId == operationId);
+    private bool RecoveryContinuationBlocksWrite(string path, Guid operationId, Sr5RecoveryLedger? committed,
+        bool hasSessionJournal)
+    {
+        var archive = ReadRecoveryContinuationArchive5472(path);
+        if (archive.Entries.Any(x => x.Receipt.Operation.Command.Request.OperationId == operationId)) return true;
+        // Prior receipts have already been checked. A flushed temporary can
+        // contain the only copy of a roll. Refuse before drawing dice, even
+        // when this lease intentionally skipped ordinary stale-file cleanup.
+        if (HasPendingRecoveryTempRecord(path, committed)) return true;
+        if (hasSessionJournal)
+        {
+            RequireNoStagedRecoveryPlan(path + RecoveryContinuationSuffix5472);
+            return false;
+        }
+        // A direct command has no journal to acknowledge a terminal publication.
+        // It must not bypass a session's original with another operation ID,
+        // even when a fresh review of that command would otherwise succeed.
+        return HasUnresolvedRecoveryMutationPlan(path,
+            archive.Entries.Count == 0 ? null : ReadPrivateRecord(path), archive);
+    }
+
     // Same private, bounded, flushed atomic archive pattern as Gear/Specialization originals.
     // Every pending plan must still fit after its terminal publication, even if a
     // different plan is appended first. The journal and archive share no transaction.
@@ -221,9 +251,15 @@ public sealed partial class FileWorkspaceStore
     }
 
     internal static bool RecoveryArchiveFits5472(int bytes, int pending, int reservations, int limit)
-        => bytes >= 0 && reservations >= 0 && pending >= reservations
-            && bytes + (long)(pending - reservations) * RecoveryAckBytes5472
-                + (long)reservations * Math.Max(RecoveryAckBytes5472, RecoveryNoEffectBytes5472) <= limit;
+        => RecoveryArchiveFits5472(bytes, pending, reservations, limit, 0, 0, 0);
+
+    internal static bool RecoveryArchiveFits5472(int bytes, int pending, int reservations, int limit,
+        int entries, int futureEntries, long futureBytes)
+        => bytes >= 0 && bytes <= limit && reservations >= 0 && pending >= reservations
+            && entries >= 0 && entries <= 512 && futureEntries >= 0 && futureEntries <= 512 - entries
+            && futureBytes >= 0 && futureBytes <= limit - (long)bytes
+                - (long)(pending - reservations) * RecoveryAckBytes5472
+                - (long)reservations * Math.Max(RecoveryAckBytes5472, RecoveryNoEffectBytes5472);
 
     private void WriteOriginalArchive5472<T>(string path, T archive, int limit)
     {

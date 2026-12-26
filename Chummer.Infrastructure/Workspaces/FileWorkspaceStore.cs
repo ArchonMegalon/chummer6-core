@@ -951,6 +951,7 @@ public sealed partial class FileWorkspaceStore :
         // do not carry this original across source recovery or publication callbacks.
         var careerOriginal = disposition == WorkspaceWriteDisposition.ReplaceExisting
             ? ReadPrivateRecord(normalizedPath) : null;
+        ValidateNaturalRecoveryMutation(normalizedPath, careerOriginal, record);
         ValidateImplantCommerceWrite(careerOriginal, record, admittedImplantCommerceReceipt);
         ValidateSpiritFetteringWrite(careerOriginal, record, admittedSpiritFetteringReceipt);
         ValidateFreeSpriteConversionWrite(careerOriginal, record, admittedFreeSpriteConversionReceipt);
@@ -3383,12 +3384,23 @@ public sealed partial class FileWorkspaceStore :
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
+    static partial void GuardPendingRecoveryTempCleanup(string path)
+    {
+        RequirePendingRecoveryTempCleanup(path);
+    }
+
     private static void RemoveStaleTempFiles(string path)
     {
         string directory = Path.GetDirectoryName(path)!;
         string pattern = Path.GetFileName(path) + TempFileMarker + "*";
-        foreach (string tempPath in Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly)
-                     .OrderBy(candidate => candidate, PathComparer))
+        string[] temporaries = Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly)
+            .OrderBy(candidate => candidate, PathComparer).ToArray();
+        if (temporaries.Length == 0) return;
+        // Classify the whole publication before deleting even the first file.
+        // The caller already holds the workspace lease, including display reads
+        // and auxiliary writers that bypass acquisition-time cleanup.
+        GuardPendingRecoveryTempCleanup(path);
+        foreach (string tempPath in temporaries)
         {
             ThrowIfLinkOrReparsePoint(tempPath, "workspace temporary file");
             File.Delete(tempPath);

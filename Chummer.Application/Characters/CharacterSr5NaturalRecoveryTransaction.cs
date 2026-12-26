@@ -16,6 +16,75 @@ public static class CharacterSr5NaturalRecoveryTransaction
 {
     public const int MaximumOperations = 256;
     public const int MaximumLedgerBytes = 2 * 1024 * 1024;
+
+    // Admission budgets the longest remaining path. Cancellation still needs
+    // only one slot, including for reservations committed by older versions.
+    public static int RemainingOperations(Sr5RecoveryAction action) => action switch
+    {
+        Sr5RecoveryAction.Reserve => 4,
+        Sr5RecoveryAction.Start => 3,
+        Sr5RecoveryAction.Roll => 2,
+        Sr5RecoveryAction.Complete or Sr5RecoveryAction.Cancel => 1,
+        _ => throw new ArgumentOutOfRangeException(nameof(action))
+    };
+
+    // A serialization envelope, never a quote, roll, or authority. Keep the
+    // admitted quote/reservation and owner verbatim (including JSON escaping).
+    // All optional lifecycle fields coexist here to bound either terminal path;
+    // numeric, timestamp and digest widths bound future commands and receipts.
+    internal static int LifecycleOperationBytes(Sr5RecoveryCommand command, Sr5RecoveryActivity activity)
+    {
+        string digest = new('f', 64);
+        var id = command.Request.WorkspaceId;
+        var guid = command.Request.ActivityId;
+        var time = DateTimeOffset.MaxValue;
+        const long revision = long.MaxValue;
+        const int number = int.MaxValue;
+        var bound = activity with
+        {
+            Phase = (Sr5RecoveryPhase)number,
+            Started = new(number, activity.Reservation, time, time, digest),
+            Roll = new(guid, guid, number, Enumerable.Repeat(6, activity.Quote.DicePool).ToArray(),
+                number, number, false, false, time, digest, digest),
+            Completion = new(guid, id, revision, revision, (CharacterSr5HealingTrack)number,
+                number, number, number, number, time, digest, digest, digest, false,
+                (CharacterSr5HealingBlocker)number, digest),
+            Completed = new(guid, guid, id, revision, revision, revision, revision,
+                (CharacterSr5HealingTrack)number, number, number, number, number,
+                digest, digest, digest, digest, digest),
+            Cancellation = new((CharacterSr5HealingCancellationKind)number, guid, id, revision, revision,
+                number, number, number, number, TimeSpan.MaxValue, time, digest, digest, digest),
+            Cancelled = new(guid, guid, id, revision, revision, revision, revision,
+                (CharacterSr5HealingCancellationKind)number, number, number, number, TimeSpan.MaxValue,
+                digest, digest, digest)
+        };
+        var boundedCommand = command with
+        {
+            Request = command.Request with { GameTimeUtc = time, Action = (Sr5RecoveryAction)number },
+            WorkspaceRevision = revision, ExplicitlyConfirmed = false,
+            CurrentEnvironmentDigest = digest, LocalIncarnationId = new string('f', 32)
+        };
+        return JsonSerializer.SerializeToUtf8Bytes(new Sr5RecoveryOperation(boundedCommand, digest,
+            bound, revision, digest, digest, digest)).Length;
+    }
+
+    internal static bool HasLifecycleCapacity(Sr5RecoveryLedger? ledger, Sr5RecoveryCommand command,
+        Sr5RecoveryActivity activity)
+    {
+        int remaining = RemainingOperations(command.Request.Action);
+        if ((ledger?.Operations.Count ?? 0) + remaining > MaximumOperations) return false;
+        // Existing terminal transitions retain their exact historical size check
+        // in Apply. Do not impose a new envelope on a valid old cancellation.
+        return remaining == 1 || JsonSerializer.SerializeToUtf8Bytes(ledger ?? new Sr5RecoveryLedger([])).LongLength
+            + (long)remaining * (LifecycleOperationBytes(command, activity) + 1) <= MaximumLedgerBytes;
+    }
+
+    private static void RequireLifecycleCapacity(Sr5RecoveryLedger? ledger, Sr5RecoveryCommand command,
+        Sr5RecoveryActivity activity)
+    {
+        if (!HasLifecycleCapacity(ledger, command, activity))
+            throw new InvalidDataException("Natural recovery history has insufficient capacity to finish or cancel this interval.");
+    }
     public static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     public static string Digest<T>(T value) => Hash(JsonSerializer.Serialize(value));
     public static string LedgerDigest(Sr5RecoveryLedger? ledger) => Digest(ledger ?? new Sr5RecoveryLedger([]));
@@ -491,7 +560,9 @@ public static class CharacterSr5NaturalRecoveryTransaction
     {
         Require(ValidOwner(owner) && ValidRequest(request) && request.WorkspaceId == saved.Id && IsValidHistory(saved));
         var ledger = saved.Document.AuxiliaryState.Sr5NaturalRecovery;
-        Require((ledger?.Operations.Count ?? 0) < MaximumOperations && ledger?.Operations.Any(x => x.Command.Request.OperationId == request.OperationId) != true);
+        if ((ledger?.Operations.Count ?? 0) + RemainingOperations(request.Action) > MaximumOperations)
+            throw new InvalidDataException("Natural recovery history has insufficient operation capacity to finish or cancel this interval.");
+        Require(ledger?.Operations.Any(x => x.Command.Request.OperationId == request.OperationId) != true);
         var activity = Activities(ledger).SingleOrDefault(a => a.Quote.ActivityId == request.ActivityId);
         string priorDigest = Digest(activity);
         CharacterSr5HealingCompletionQuote? completion = null; CharacterSr5HealingCancellationQuote? cancellation = null;
@@ -547,6 +618,7 @@ public static class CharacterSr5NaturalRecoveryTransaction
                 : ledger!.Operations.First(o => o.Activity.Quote.ActivityId == request.ActivityId).Command.LocalIncarnationId
         };
         command = command with { ReviewDigest = ReviewDigest(command) };
+        RequireLifecycleCapacity(ledger, command, activity);
         return new(command, activity, completion, cancellation);
     }
 
@@ -554,6 +626,7 @@ public static class CharacterSr5NaturalRecoveryTransaction
         Sr5RecoveryReview review, Sr5RecoveryCommand command)
     {
         Require(ValidCommand(command) && command == review.Command with { ExplicitlyConfirmed = true });
+        RequireLifecycleCapacity(saved.Document.AuxiliaryState.Sr5NaturalRecovery, command, review.Activity);
         var a = review.Activity; var r = command.Request; long revision = saved.ContentRevision; string payload = saved.Document.Content;
         switch (r.Action)
         {

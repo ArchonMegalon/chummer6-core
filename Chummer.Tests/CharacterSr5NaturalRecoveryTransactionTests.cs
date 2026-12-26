@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using Chummer.Application.Characters;
 using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
+using Chummer.Application.Workspaces.TypedWizard;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
@@ -24,6 +25,257 @@ public sealed class CharacterSr5NaturalRecoveryTransactionTests
     private static readonly OwnerScope Owner = new("natural-recovery-owner");
     private static readonly CharacterWorkspaceId WorkspaceId = new("natural-recovery-runner");
     private static readonly DateTimeOffset Start = new(2078, 3, 21, 0, 0, 0, TimeSpan.Zero);
+
+    [TestMethod]
+    [DataRow("add", false)]
+    [DataRow("edit", false)]
+    [DataRow("delete", false)]
+    [DataRow("edit", true)]
+    public void Calendar_edit_is_refused_before_mutation_and_recovery_can_cancel_after_reopen(string kind, bool started)
+    {
+        using var fixture = ReadyRecovery();
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+        var owners = new RecoveryOwners();
+        Assert.IsTrue(owners.TryAcquire(owners.Capture(), out var lease));
+        using (lease)
+        {
+            var time = new DateTimeOffset(2081, 3, 20, 0, 0, 0, TimeSpan.Zero);
+            var request = new Sr5RecoveryRequest(fixture.WorkspaceId, Guid.NewGuid(), Guid.NewGuid(),
+                Sr5RecoveryAction.Reserve, CharacterSr5HealingTrack.Stun, time, time);
+            Sr5RecoveryResult Execute(FileWorkspaceStore target, Sr5RecoveryRequest next)
+            {
+                var command = target.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver,
+                    (saved, resolver, runtime, binding, current) =>
+                        Tx.Review(owners.Current, saved, next, resolver, runtime, binding, current).Command with { ExplicitlyConfirmed = true });
+                return target.ExecuteNaturalRecovery(owners, lease!, command, fixture.Resolver, CancellationToken.None);
+            }
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, Execute(store, request).Outcome);
+            if (started)
+                Assert.AreEqual(Sr5RecoveryOutcome.Applied,
+                    Execute(store, request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Start }).Outcome);
+            var saved = store.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver, (value, _, _, _) => value);
+            var calendar = CareerCalendarEditorProjector.ProjectCalendarState(saved.Document.Content);
+            var week = calendar.Weeks.Single();
+            WorkspaceWizardAction action = kind switch
+            {
+                "add" => new WorkspaceCalendarAdd(calendar.Revision, calendar.SourceAuthorityDigest, new(Guid.NewGuid()), 0, 0),
+                "delete" => new WorkspaceCalendarDelete(calendar.Revision, calendar.SourceAuthorityDigest,
+                    week, week.LogicalRevision, week.SourceRevision, true),
+                _ => new WorkspaceCalendarEdit(calendar.Revision, calendar.SourceAuthorityDigest,
+                    week, week.LogicalRevision, week.SourceRevision, "New notes", week.NotesColor)
+            };
+            var edit = new WorkspaceWizardRequest(saved.Id, saved.ContentRevision, Guid.NewGuid(), action);
+            string before = JsonSerializer.Serialize(saved);
+            var refused = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                WorkspaceWizardTransaction.Build(saved, edit, owners.Current.NormalizedValue, fixture.Resolver, out _));
+            StringAssert.Contains(refused.Message, "Finish or cancel natural recovery");
+            Assert.AreEqual(before, JsonSerializer.Serialize(saved));
+
+            var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var cancelled = Execute(reopened, request with { OperationId = Guid.NewGuid(), Action = Sr5RecoveryAction.Cancel });
+            Assert.AreEqual(Sr5RecoveryOutcome.Applied, cancelled.Outcome);
+            Assert.AreEqual(Sr5RecoveryPhase.Cancelled, cancelled.Operation!.Activity.Phase);
+            var after = reopened.ReadNaturalRecovery(owners, lease!, fixture.WorkspaceId, fixture.Resolver, (value, _, _, _) => value);
+            Assert.AreEqual(saved.Document.Content, after.Document.Content);
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                WorkspaceWizardTransaction.Build(after, edit, owners.Current.NormalizedValue, fixture.Resolver, out _));
+            var changed = WorkspaceWizardTransaction.Build(after, edit with { ExpectedContentRevision = after.ContentRevision },
+                owners.Current.NormalizedValue, fixture.Resolver, out var receipt);
+            Assert.AreNotEqual(after.Document.Content, changed.Content);
+            Assert.AreEqual(after.ContentRevision + 1, receipt.CommittedRevision);
+            Assert.AreEqual(Sr5RecoveryOutcome.Recovered, Tx.Lookup(owners.Current, after,
+                cancelled.Operation.Command.Request.OperationId, cancelled.Operation.CommandDigest).Outcome);
+        }
+    }
+
+    [TestMethod]
+    public void Unresolved_roll_blocks_wizard_edits_without_retiring_or_replaying_the_roll()
+    {
+        var (saved, pending) = PendingRoll();
+        string before = JsonSerializer.Serialize(saved);
+        var edit = new WorkspaceWizardRequest(saved.Id, saved.ContentRevision, Guid.NewGuid(), new WorkspaceAliasEdit("Changed"));
+        var refused = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            WorkspaceWizardTransaction.Build(saved, edit, Owner.NormalizedValue, null!, out _));
+        StringAssert.Contains(refused.Message, "unresolved recovery roll");
+        Assert.AreEqual(Sr5RecoveryOutcome.Unknown, Tx.Lookup(Owner, saved,
+            pending.Command.Request.OperationId, pending.CommandDigest).Outcome);
+        Assert.AreEqual(before, JsonSerializer.Serialize(saved));
+    }
+
+    [TestMethod]
+    public void Existing_calendar_receipt_still_replays_and_validates_with_an_active_recovery()
+    {
+        var (saved, _) = Reserve();
+        var calendar = CareerCalendarEditorProjector.ProjectCalendarState(saved.Document.Content);
+        var action = new WorkspaceCalendarAdd(calendar.Revision, calendar.SourceAuthorityDigest,
+            new(Guid.NewGuid()), 2078, 12);
+        var request = new WorkspaceWizardRequest(saved.Id, saved.ContentRevision, Guid.NewGuid(), action);
+        // Recreate a pre-gate committed receipt through the original calendar
+        // adapter; new Build calls must refuse this same mutation.
+        string xml = CareerCalendarMutation.Add(saved.Document.Content, new(saved.Id, saved.ContentRevision,
+            action.CalendarRevision, action.SourceAuthorityDigest, action.NewIdentity, action.FirstYear, action.FirstWeek));
+        var receipt = new WorkspaceWizardReceipt(saved.Id, Owner.NormalizedValue, request.OperationId,
+            WorkspaceWizardTransaction.RequestDigest(request), saved.ContentRevision, saved.ContentRevision + 1,
+            WorkspaceWizardTransaction.Hash(xml), null, "");
+        receipt = receipt with { ReceiptDigest = WorkspaceWizardTransaction.Hash(receipt) };
+        var after = saved with { ContentRevision = receipt.CommittedRevision, SavedRevision = receipt.CommittedRevision,
+            Document = saved.Document with { State = saved.Document.State with { Payload = xml,
+                AuxiliaryState = saved.Document.AuxiliaryState with { WorkspaceWizardReceipts = [receipt] } } } };
+        Assert.IsTrue(WorkspaceWizardTransaction.IsCalendarSuccessor(saved, after, Owner.NormalizedValue, null!, receipt));
+        Assert.AreEqual(WorkspaceWizardOutcome.Replayed, WorkspaceWizardTransaction.Lookup(after, Owner.NormalizedValue, request).Outcome);
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            WorkspaceWizardTransaction.Build(saved, request, Owner.NormalizedValue, null!, out _));
+        Assert.IsFalse(WorkspaceWizardTransaction.IsCalendarSuccessor(saved, after, "different-owner", null!, receipt));
+    }
+
+    [TestMethod]
+    public void Last_admitted_reservation_can_complete_at_operation_256_or_cancel_and_refuse_another_reservation()
+    {
+        var (saved, _) = Reserve();
+        // Build valid terminal history without repeatedly validating every prefix
+        // in fixture setup. The boundary operations use the production transaction.
+        while (saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations.Count < 252)
+        {
+            saved = AppendSyntheticCancellation(saved);
+            if (saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations.Count < 252)
+                saved = AppendSyntheticReservation(saved, CapacityReview(saved));
+        }
+        Assert.IsTrue(Tx.IsValidHistory(saved));
+        var reservation = CapacityReview(saved);
+        var admitted = ApplyCapacityReview(saved, reservation);
+        var cancelled = ApplyCapacityReview(admitted, CapacityContinuation(admitted, Sr5RecoveryAction.Cancel));
+        Assert.AreEqual(254, cancelled.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations.Count);
+        var refused = CapacityReview(cancelled);
+        string before = JsonSerializer.Serialize(cancelled);
+        Assert.ThrowsExactly<InvalidDataException>(() => ApplyCapacityReview(cancelled, refused));
+        Assert.AreEqual(before, JsonSerializer.Serialize(cancelled));
+
+        var started = ApplyCapacityReview(admitted, CapacityContinuation(admitted, Sr5RecoveryAction.Start));
+        var pending = ApplyCapacityReview(started, CapacityContinuation(started, Sr5RecoveryAction.Roll));
+        var operation = pending.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations[^1];
+        var rolled = Tx.FinishRoll(pending.Document, operation, Enumerable.Repeat(4, operation.Activity.Quote.DicePool).ToArray());
+        var complete = ApplyCapacityReview(pending with { Document = rolled.Document },
+            CapacityContinuation(pending with { Document = rolled.Document }, Sr5RecoveryAction.Complete));
+        var reopened = WorkspaceSnapshotTestReader.ReadSnapshot(JsonSerializer.Serialize(complete));
+        Assert.AreEqual(256, reopened.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations.Count);
+        Assert.IsTrue(Tx.IsValidHistory(reopened));
+        Assert.AreEqual(Sr5RecoveryPhase.Completed, reopened.Document.AuxiliaryState.Sr5NaturalRecovery.Operations[^1].Activity.Phase);
+        Assert.AreEqual(Sr5RecoveryOutcome.Recovered, Tx.Lookup(Owner, reopened,
+            rolled.Operation.Command.Request.OperationId, rolled.Operation.CommandDigest).Outcome);
+    }
+
+    [TestMethod]
+    public void Ledger_byte_admission_budgets_maximum_dice_and_both_terminal_shapes()
+    {
+        var (original, _) = Reserve();
+        var empty = original with { Document = original.Document with { State = original.Document.State with
+            { AuxiliaryState = original.Document.AuxiliaryState with { Sr5NaturalRecovery = null } } } };
+        int low = 0, high = 1000;
+        while (low + 1 < high)
+        {
+            int middle = (low + high) / 2;
+            var review = CapacityReview(empty, middle);
+            if (Tx.HasLifecycleCapacity(null, review.Command, review.Activity)) low = middle;
+            else high = middle;
+        }
+        Assert.IsTrue(low > 0 && high < 1000);
+        var allowed = CapacityReview(empty, low);
+        var denied = CapacityReview(empty, high);
+        Assert.IsTrue(Rules.IsCoherent(denied.Activity.Quote));
+        Assert.IsTrue(JsonSerializer.SerializeToUtf8Bytes(denied.Activity).Length < Tx.MaximumLedgerBytes,
+            "The reservation alone fits; its remaining lifecycle does not.");
+        Assert.ThrowsExactly<InvalidDataException>(() => ApplyCapacityReview(empty, denied));
+        int bound = Tx.LifecycleOperationBytes(allowed.Command, allowed.Activity);
+        var saved = ApplyCapacityReview(empty, allowed);
+        saved = ApplyCapacityReview(saved, CapacityContinuation(saved, Sr5RecoveryAction.Start));
+        saved = ApplyCapacityReview(saved, CapacityContinuation(saved, Sr5RecoveryAction.Roll));
+        var fence = saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations[^1];
+        var result = Tx.FinishRoll(saved.Document, fence, Enumerable.Repeat(4, Rules.MaximumDicePool).ToArray());
+        saved = saved with { Document = result.Document };
+        foreach (var action in new[] { Sr5RecoveryAction.Complete, Sr5RecoveryAction.Cancel })
+        {
+            var terminal = ApplyCapacityReview(saved, CapacityContinuation(saved, action));
+            var ledger = terminal.Document.AuxiliaryState.Sr5NaturalRecovery!;
+            Assert.IsTrue(Tx.IsValidHistory(terminal));
+            Assert.IsTrue(ledger.Operations.All(op => JsonSerializer.SerializeToUtf8Bytes(op).Length <= bound));
+            Assert.IsTrue(JsonSerializer.SerializeToUtf8Bytes(ledger).Length <= Tx.MaximumLedgerBytes);
+        }
+    }
+
+    private static Sr5RecoveryReview CapacityReview(WorkspaceStoredDocument saved, int modifiers = 0)
+    {
+        var request = new Sr5RecoveryRequest(saved.Id, Guid.NewGuid(), Guid.NewGuid(), Sr5RecoveryAction.Reserve,
+            CharacterSr5HealingTrack.Physical, Start, Start);
+        var changes = Enumerable.Range(0, modifiers).Select(i => new CharacterSr5HealingDicePoolModifier(
+            i.ToString("D4") + new string('\u0800', 196), i == 0 ? Rules.MaximumDicePool - 6 : 0, Tx.Hash("capacity-source"))).ToArray();
+        Assert.IsTrue(Rules.TryCreateQuote(new(saved.Id, saved.ContentRevision,
+            Tx.CalendarRevision(saved.Document.AuxiliaryState.Sr5NaturalRecovery), request.ActivityId, true, "sr5", request.Track,
+            5, 3, 4, changes, Start, Tx.Hash("runtime"), Tx.Hash("sources"), Tx.Hash(saved.Document.Content), Tx.Hash("calendar")), out var quote));
+        Assert.IsTrue(Rules.TryCreatePlan(quote, request.OperationId, Start, out var plan));
+        Assert.IsTrue(Rules.TryReserve(quote, plan, quote.QuoteDigest, plan.PlanDigest, saved.ContentRevision,
+            quote.CalendarRevision, Start, true, out var reservation));
+        var activity = new Sr5RecoveryActivity(quote, reservation, Sr5RecoveryPhase.Reserved, Tx.OtherAuxiliaryDigest(saved.Document));
+        var command = new Sr5RecoveryCommand(request, Owner.NormalizedValue, saved.ContentRevision, saved.Document.AuxiliaryStateDigest,
+            Tx.LedgerDigest(saved.Document.AuxiliaryState.Sr5NaturalRecovery), quote.QuoteDigest, Tx.Digest<Sr5RecoveryActivity?>(null), false)
+            { LocalIncarnationId = saved.LocalHistory!.IncarnationId, CurrentEnvironmentDigest = Tx.Hash("environment") };
+        command = command with { ReviewDigest = Tx.ReviewDigest(command) };
+        return new(command, activity, null, null);
+    }
+
+    private static Sr5RecoveryReview CapacityContinuation(WorkspaceStoredDocument saved, Sr5RecoveryAction action)
+    {
+        var prior = saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations[^1];
+        var activity = prior.Activity;
+        var request = prior.Command.Request with { OperationId = Guid.NewGuid(), Action = action,
+            GameTimeUtc = action is Sr5RecoveryAction.Roll or Sr5RecoveryAction.Complete || activity.Roll is not null
+                ? activity.Started!.EligibleCompletionUtc : Start };
+        var command = prior.Command with { Request = request, AuxiliaryDigest = saved.Document.AuxiliaryStateDigest,
+            LedgerDigest = Tx.LedgerDigest(saved.Document.AuxiliaryState.Sr5NaturalRecovery), ActivityDigest = Tx.Digest(activity),
+            ExplicitlyConfirmed = false, ReviewDigest = "" };
+        command = command with { ReviewDigest = Tx.ReviewDigest(command) };
+        CharacterSr5HealingCancellationQuote? cancellation = null;
+        if (action == Sr5RecoveryAction.Cancel)
+        {
+            Assert.IsTrue(Rules.TryCreateCancellationQuote(activity.Quote, activity.Started is null ? activity.Reservation : null,
+                activity.Started, request.GameTimeUtc, out var value));
+            cancellation = value;
+        }
+        return new(command, activity, activity.Completion, cancellation);
+    }
+
+    private static WorkspaceStoredDocument ApplyCapacityReview(WorkspaceStoredDocument saved, Sr5RecoveryReview review)
+    {
+        var next = Tx.Apply(saved, review, review.Command with { ExplicitlyConfirmed = true });
+        return saved with { Document = next.Document, ContentRevision = next.Operation.RecordedRevision, SavedRevision = next.Operation.RecordedRevision };
+    }
+
+    private static WorkspaceStoredDocument AppendSyntheticReservation(WorkspaceStoredDocument saved, Sr5RecoveryReview review)
+        => AppendCapacityFixture(saved, review.Command, review.Activity, saved.ContentRevision);
+
+    private static WorkspaceStoredDocument AppendSyntheticCancellation(WorkspaceStoredDocument saved)
+    {
+        var review = CapacityContinuation(saved, Sr5RecoveryAction.Cancel);
+        var cancellation = review.Cancellation!;
+        Assert.IsTrue(Rules.TryCreateCancellationCommand(cancellation, review.Command.Request.OperationId,
+            cancellation.CancellationQuoteDigest, cancellation.SubjectDigest, true, out var command));
+        Assert.IsTrue(Rules.TryCreateCancellationReceipt(cancellation, command, saved.ContentRevision + 1,
+            review.Activity.Quote.CalendarRevision + 1, review.Activity.Quote.DamageBoxesBefore, out var receipt));
+        return AppendCapacityFixture(saved, review.Command, review.Activity with
+            { Phase = Sr5RecoveryPhase.Cancelled, Cancellation = cancellation, Cancelled = receipt }, saved.ContentRevision + 1);
+    }
+
+    private static WorkspaceStoredDocument AppendCapacityFixture(WorkspaceStoredDocument saved, Sr5RecoveryCommand command,
+        Sr5RecoveryActivity activity, long revision)
+    {
+        command = command with { ExplicitlyConfirmed = true };
+        var history = saved.Document.AuxiliaryState.Sr5NaturalRecovery!.Operations;
+        var operation = new Sr5RecoveryOperation(command, Tx.Digest(command), activity, revision,
+            Tx.Hash(saved.Document.Content), history[^1].Digest, "");
+        operation = operation with { Digest = Tx.OperationDigest(operation) };
+        return saved with { ContentRevision = revision, SavedRevision = revision, Document = saved.Document with
+            { State = saved.Document.State with
+                { AuxiliaryState = saved.Document.AuxiliaryState with { Sr5NaturalRecovery = new([.. history, operation]) } } } };
+    }
 
     [TestMethod]
     [DataRow("immutable")]

@@ -99,9 +99,13 @@ public sealed partial class DurableSessionPlayService
         Conflict(Digest(current.Canonical) == Digest(review.Canonical) && Digest(current.Recovery) == Digest(review.Recovery), "recovery-canonical-review-stale");
         Conflict(MatchesOrigin5082(origin.Authority, ValidateContinuation(tx, current.Canonical.Authority, current.Canonical)),
             "canonical-base-or-runtime-changed");
+        // Freeze the intent, including its timestamp, before validating the exact
+        // journal write. An ordinary refusal must precede any canonical plan.
+        var intent = new SessionNaturalRecoveryIntent(review, command, DateTimeOffset.UtcNow);
+        tx.ValidateNaturalRecovery(intent);
         SessionNaturalRecoveryStored? prepared = null;
-        var admission = new SessionNaturalRecoveryCommit(new(review, command, DateTimeOffset.UtcNow),
-            intent => prepared = tx.PrepareNaturalRecovery(intent), receipt => {
+        var admission = new SessionNaturalRecoveryCommit(intent,
+            publishedIntent => prepared = tx.PrepareNaturalRecovery(publishedIntent), receipt => {
                 Conflict(prepared is not null, "recovery-intent-not-published");
                 tx.AcknowledgeNaturalRecovery(prepared!, receipt);
             });

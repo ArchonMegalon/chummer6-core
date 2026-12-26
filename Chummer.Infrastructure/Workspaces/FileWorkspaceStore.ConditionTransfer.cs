@@ -174,7 +174,7 @@ public sealed partial class FileWorkspaceStore
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-after-admission-unavailable"));
         SessionPlayEncoding.Conflict(receipt.EnvironmentDigest == SessionPlayEncoding.Digest(new { capture.IntegrityDigest, capture.EffectivePolicyDigest,
             execution.ExecutionProfile, execution.ExecutionProfileFingerprint }), "condition-transfer-after-environment-changed");
-        current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+        current.RetainEditCapture(capture);
         var snapshot = new WorkspaceContinuationSnapshot(expected.Owner.NormalizedValue,
             new(saved.Id, document, saved.LastUpdatedUtc, receipt.RecordedRevision, receipt.RecordedRevision), []);
         var environmentAfter = WorkspacePrivateRuleSourceClosure.DescribeCurrentEnvironment(snapshot, capture,

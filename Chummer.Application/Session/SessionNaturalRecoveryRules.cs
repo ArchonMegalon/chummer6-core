@@ -9,6 +9,9 @@ namespace Chummer.Application.Session;
 public static class SessionNaturalRecoveryRules
 {
     public const int MaximumOperations = 256;
+    public static bool HasOperationCapacity(int count, Sr5RecoveryAction action)
+        => Enum.IsDefined(action) && count >= 0
+            && count <= MaximumOperations - CharacterSr5NaturalRecoveryTransaction.RemainingOperations(action);
     public static void ValidateNoEffect(SessionNaturalRecoveryNoEffect result, SessionNaturalRecoveryIntent intent)
     {
         Conflict(intent.Command.Request.Action == Sr5RecoveryAction.Reserve

@@ -59,6 +59,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
             string? slot = ReadContinuationSlotUnderLease(path);
             if (saved.LocalHistory?.IncarnationId != command.Binding.IncarnationId || slot != command.Binding.SlotGeneration)
                 return new(CharacterCareerGearSaleOutcome.Conflict, Error: "gear_sale_incarnation_changed");
+            // Never reserve a conflicting original while recovery owns the runner.
+            if (HasPendingNaturalRecoveryMutation(path, current?.Record ?? ReadPrivateRecord(path)))
+                return new(CharacterCareerGearSaleOutcome.Unavailable, Error: "natural_recovery_pending");
             var history = saved.Document.AuxiliaryState.CharacterCareerGearSaleReceipts ?? [];
             if (history.Count >= CharacterCareerGearSaleTransaction.MaximumReceipts
                 || history.Any(r => r.Outcome == CharacterCareerGearSaleOutcome.Pending))
@@ -188,7 +191,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearSaleAtomicC
                         actualCurrent.Capture, _retainedCharacterQueries!, proposedAfter, cancellationToken);
                     if (readmission.AfterCapture is not { } afterCapture || readmission.AfterExecution is not { } afterExecution
                         || readmission.Blockers.Count != 0) throw new IOException("gear_sale_after_current_admission_unavailable");
-                    actualCurrent.Recovery.RetainAdmittedCapture(new(afterCapture, _retainedCharacterQueries!), afterCapture.IntegrityDigest);
+                    actualCurrent.RetainEditCapture(afterCapture);
                     record = BuildCurrentRecord(proposedAfter, actualCurrent.Record.RetainedRuleSources!,
                         actualCurrent.Recovery.SnapshotReferences(), afterCapture, afterExecution);
                 }

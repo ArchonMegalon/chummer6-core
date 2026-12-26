@@ -35,12 +35,16 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoverySto
         bool written = false;
         try
         {
-            using WorkspaceOperationLease lease = AcquireWorkspaceOperation(owner, path);
+            // Read the original result and any staged roll under the same lease
+            // before ordinary cleanup can change or obscure that evidence.
+            using WorkspaceOperationLease lease = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved) return new(Sr5RecoveryOutcome.Unavailable);
             var prior = Tx.Lookup(owner, saved, command.Request.OperationId, Tx.Digest(command));
             if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
-            if (HasRecoveryContinuationPlan5472(path, command.Request.OperationId)) return new(Sr5RecoveryOutcome.Conflict);
+            if (RecoveryContinuationBlocksWrite(path, command.Request.OperationId,
+                    saved.Document.AuxiliaryState.Sr5NaturalRecovery, hasSessionJournal: false))
+                return new(Sr5RecoveryOutcome.Conflict);
             token.ThrowIfCancellationRequested();
             // Use a fresh source scope for each readback. A cached operation scope
             // must not hide a source change between the review and target replace.
@@ -63,6 +67,10 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoverySto
                 // same leased, fsynced replacement; no second character save exists.
                 var record = BuildPersistedRecord(document, operation.RecordedRevision, operation.RecordedRevision,
                     saved.LocalHistory!, delegatedLedger, saved.DelegatedGmHistorySegmentStarts);
+                using var admission = new NaturalRecoveryWriteAdmission(this, path, record, null,
+                    saved with { Document = document, ContentRevision = operation.RecordedRevision,
+                        SavedRevision = operation.RecordedRevision }, null,
+                    reuseFrozenEvaluation: false, reuseFrozenPreparationEvaluation: false);
                 WriteRecordAtomically(path, record, WorkspaceWriteDisposition.ReplaceExisting, beforeTargetReplace: () =>
                 {
                     token.ThrowIfCancellationRequested();

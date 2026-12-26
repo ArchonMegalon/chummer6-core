@@ -297,7 +297,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerLifestyleCurren
             if (!CareerLifestyleCurrentWriteGuardsInstalled) throw new InvalidOperationException("lifestyle_current_write_admission_unavailable");
             readmission = PrepareLifestyleReadmission(current, proposed, token);
             var capture = readmission.AfterCapture!;
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var snapshot = new WorkspaceContinuationSnapshot(current.Record.RetainedRuleSources!.OwnerId,
                 new(saved.Id, replacement, saved.LastUpdatedUtc, revision, revision), ledger.Select(entry => entry.Receipt).ToArray())
                 { DelegatedGmHistorySegmentStarts = saved.DelegatedGmHistorySegmentStarts.ToArray() };
