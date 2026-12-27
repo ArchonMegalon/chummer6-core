@@ -210,7 +210,11 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         f.StageAmend();
         string path = Path.Combine(f.Sources, "data", "settings-all-sources.xml");
         var settings = XDocument.Load(path);
-        settings.Descendants("karmaattribute").Single().Value = multiplier.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // The shared data contains a separate cost table per build method.
+        var priority = settings.Descendants("setting").Single(row =>
+            row.Element("id")?.Value == CharacterCreationBootstrapProfiles.PrioritySettingsProfileId);
+        priority.Elements("karmacost").Elements("karmaattribute").Single().Value =
+            multiplier.ToString(System.Globalization.CultureInfo.InvariantCulture);
         settings.Save(path);
     }
 

@@ -421,7 +421,7 @@ public sealed partial class FileWorkspaceStore
             {
                 if (_source is not { } source || _read is not { } read || !ReferenceEquals(read.ConditionLoan, this))
                     throw RetainedRuleSourceRejected();
-                try { return source.BorrowConditionBeforeCapture(reader, reference, bytes); }
+                try { return source.BorrowConditionBeforeCapture(reader, reference, bytes, includeHistory: true); }
                 catch
                 {
                     read.Dispose();
@@ -453,9 +453,10 @@ public sealed partial class FileWorkspaceStore
                 && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null;
 
         // Only the claimed SR5 condition writer receives this transaction's
-        // BEFORE recovery. A nested reader must also hold the exact active loan.
+        // selected BEFORE capture. Only the exact active nested read loan may
+        // borrow history: publication can add AFTER to this recovery's cache.
         private CharacterCreationRuleSourceCapture? BorrowConditionBeforeCapture(RetainedRuleSourceWorkspace writer,
-            CharacterCreationRetainedRuleSourceReference reference, byte[] freshlyReadBytes)
+            CharacterCreationRetainedRuleSourceReference reference, byte[] freshlyReadBytes, bool includeHistory = false)
         {
             EnsureActive();
             _cancellation.ThrowIfCancellationRequested();
@@ -473,7 +474,8 @@ public sealed partial class FileWorkspaceStore
                 return null;
             if (_displayCaptureDigest != reference.CaptureDigest)
             {
-                if (!CanReuseConditionHistory() || !_portableReads.TryGetValue(reference.CaptureDigest, out var previous))
+                if (!includeHistory || !CanReuseConditionHistory()
+                    || !_portableReads.TryGetValue(reference.CaptureDigest, out var previous))
                     return null;
                 if (previous.Reference == reference
                     && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(

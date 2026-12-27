@@ -59,11 +59,13 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         return (digest, archive, manifest.GetProperty("References").GetArrayLength());
     }
 
-    private static (int Admissions, int WriterImports) ConditionCapture9234_ObserveWriter(Action operation,
+    private static (int Admissions, int WriterImports, int NestedImports) ConditionCapture9234_ObserveWriter(Action operation,
         Action? beforeWriterAdmission = null)
     {
         int thread = Environment.CurrentManagedThreadId;
-        int admissions = 0, imports = 0;
+        int admissions = 0, imports = 0, nestedImports = 0;
+        Activity? nested = null;
+        bool nestedStopped = false;
         Activity? writer = null;
         bool writerStopped = false;
         using var listener = new ActivityListener
@@ -74,17 +76,26 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
             {
                 if (Environment.CurrentManagedThreadId != thread) return;
                 // The first two admissions are the outer observation and its nested read.
-                // Count imports only inside the independent writer's source admission.
-                if (activity.OperationName == "record-rule-sources" && ++admissions == 3)
+                // Observe their imports separately from the independent writer.
+                if (activity.OperationName == "record-rule-sources")
                 {
-                    writer = activity;
-                    beforeWriterAdmission?.Invoke();
+                    admissions++;
+                    if (admissions == 2) nested = activity;
+                    if (admissions == 3)
+                    {
+                        writer = activity;
+                        beforeWriterAdmission?.Invoke();
+                    }
                 }
+                if (activity.OperationName == "record-capture-import" && nested is not null && !nestedStopped)
+                    nestedImports++;
                 if (activity.OperationName == "record-capture-import" && writer is not null && !writerStopped)
                     imports++;
             },
             ActivityStopped = activity =>
             {
+                if (Environment.CurrentManagedThreadId == thread && ReferenceEquals(activity, nested))
+                    nestedStopped = true;
                 if (Environment.CurrentManagedThreadId == thread && ReferenceEquals(activity, writer))
                     writerStopped = true;
             }
@@ -93,7 +104,7 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         operation();
         Assert.IsNotNull(writer, "The commit must reach its independent writer source admission.");
         Assert.IsTrue(writerStopped);
-        return (admissions, imports);
+        return (admissions, imports, nestedImports);
     }
 
     [TestMethod]
@@ -144,6 +155,8 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
                 Assert.IsNotNull(result.Receipt);
                 receipt = result.Receipt;
                 Assert.AreEqual(3, counts.Admissions, "The independent writer must retain its own admission.");
+                Assert.AreEqual(0, counts.NestedImports,
+                    "The active nested read must still borrow selected BEFORE and bounded genuine prior history.");
                 Assert.AreEqual(source.References, counts.WriterImports,
                     "Only selected BEFORE may be borrowed; AFTER and unrelated historical captures must still import.");
             }

@@ -240,10 +240,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 Assert.AreEqual(fault == "cancellation", cancellation.IsCancellationRequested);
                 Assert.IsTrue(counts.Imports.Count >= 3, "Outer, nested and claimed writer admissions must all run.");
                 Assert.AreEqual(archiveCount, counts.Imports[0]);
-                Assert.IsTrue(counts.Imports.Skip(1).All(count => count == 0),
-                    "All already decoded retained inputs must be compared exactly without another archive import.");
-                Assert.AreEqual(archiveCount + 1, counts.TotalImports,
-                    "Only the newly published AFTER capture adds an import outside the original recovery.");
+                Assert.AreEqual(0, counts.Imports[1], "The nested observation may borrow the verified read set.");
+                Assert.AreEqual(archiveCount + 1, counts.TotalsBeforeAdmission[2],
+                    "Publication must independently reopen the new capture before writer admission.");
+                Assert.AreEqual(archiveCount, counts.Imports[2],
+                    "Only selected BEFORE may be borrowed. The writer must import AFTER and all older history.");
+                // A failed publication performs a new read to resolve the original.
+                // Its imports are independent of the three admissions above.
                 if (fault is "current" or "history")
                 {
                     Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
@@ -308,16 +311,19 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var observed = store.ReadNaturalRecovery(owners, lease, context.WorkspaceId, context.Resolver,
             (saved, sources, _, _) => (Saved: saved, Monitor: CharacterCurrentConditionMonitorQuery.Project(saved, sources)));
         Assert.IsTrue(observed.Monitor.SourceDerivedEditAvailable);
-        return new(context.WorkspaceId, observed.Saved.ContentRevision, Guid.NewGuid(), new WorkspaceConditionCorrection(
+        var action = new WorkspaceConditionCorrection(
             physical, physical ? observed.Monitor.PhysicalFilled : observed.Monitor.StunFilled,
-            physical ? observed.Monitor.PhysicalTrack : observed.Monitor.StunTrack, boxes,
-            observed.Monitor.SourceAuthorityDigest!, true));
+            physical ? checked(observed.Monitor.PhysicalTrack + observed.Monitor.PhysicalOverflow)
+                : observed.Monitor.StunTrack, boxes, observed.Monitor.SourceAuthorityDigest!, Confirmed: true);
+        return new(context.WorkspaceId, observed.Saved.ContentRevision,
+            WorkspaceWizardTransaction.OperationIdentity(context.WorkspaceId, observed.Saved.ContentRevision, action), action);
     }
 
     private sealed class ConditionReadReuseImports : IDisposable
     {
         private readonly ActivityListener _listener;
         internal List<int> Imports { get; } = [];
+        internal List<int> TotalsBeforeAdmission { get; } = [];
         internal int TotalImports { get; private set; }
 
         internal ConditionReadReuseImports(Action? beforeNestedAdmission = null, Action? afterFirstImport = null)
@@ -336,6 +342,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     {
                         admission = activity;
                         index = Imports.Count;
+                        TotalsBeforeAdmission.Add(TotalImports);
                         Imports.Add(0);
                         if (Imports.Count == 2) beforeNestedAdmission?.Invoke();
                     }
