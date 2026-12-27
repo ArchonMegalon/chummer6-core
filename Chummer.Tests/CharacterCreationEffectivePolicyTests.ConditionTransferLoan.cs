@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Chummer.Application.Owners;
 using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
@@ -170,6 +171,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             var intent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
                 context.WorkspaceId.Value, "condition-transfer-returning-final-after");
             var committed = PersistedBytes925(context);
+            string originalsPath = path + ".condition-originals.v1.json";
+            string originalsKey = Path.GetRelativePath(Path.Combine(context.Directory, "workspaces"), originalsPath);
+            byte[]? reservedOriginals = null;
             bool changesFile = fault is not ("owner" or "proposed-record");
             string changedPath = fault.EndsWith("-source", StringComparison.Ordinal)
                 ? LeasedProjectionSource(context, prepared, current: fault == "current-source") : path;
@@ -182,7 +186,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             int published = 0, evaluationsAfterFlush = 0, mutations = 0;
             int flushed = publication.Flushed, replaced = publication.Replaced;
             bool afterFlush = false;
-            publication.AfterFlush = () => afterFlush = true;
+            publication.AfterFlush = () =>
+            {
+                Assert.IsNotNull(reservedOriginals);
+                CollectionAssert.AreEqual(reservedOriginals, File.ReadAllBytes(originalsPath));
+                afterFlush = true;
+            };
             using var evaluations = new ConditionTransferLoanEvaluations(afterEvaluation: () =>
             {
                 // Return normally from the last typed AFTER evaluation, after the
@@ -206,7 +215,21 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 }
                 ++mutations;
             });
-            var admission = new SessionConditionTransferCommit(intent, _ => ++published);
+            var admission = new SessionConditionTransferCommit(intent, value =>
+            {
+                ++published;
+                CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(intent, SessionPlayEncoding.Json),
+                    JsonSerializer.SerializeToUtf8Bytes(value, SessionPlayEncoding.Json), "The journal must receive the exact pending intent once.");
+                reservedOriginals = File.ReadAllBytes(originalsPath);
+                var active = typeof(FileWorkspaceStore).GetField("_conditionTransferAdmission", BindingFlags.Static | BindingFlags.NonPublic)!
+                    .GetValue(null)!;
+                var receipt = (SessionConditionTransferCanonicalReceipt)active.GetType()
+                    .GetProperty("Receipt", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(active)!;
+                string recordDigest = (string)active.GetType().GetField("_recordDigest", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(active)!;
+                AssertConditionTransferLoanPendingOriginal(committed[originalsKey], reservedOriginals,
+                    priorReceipt, intent, receipt, recordDigest);
+            });
             try
             {
                 if (fault == "owner")
@@ -241,17 +264,44 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     File.SetLastWriteTimeUtc(changedPath, originalTime);
                 }
             }
-            var after = PersistedBytes925(context);
-            foreach (var pair in committed) CollectionAssert.AreEqual(pair.Value, after[pair.Key], pair.Key);
-            Assert.IsFalse(after.Keys.Any(key => Path.GetFileName(key).Contains(".tmp.", StringComparison.Ordinal)));
-            Assert.AreEqual(SessionPlayEncoding.Digest(priorReceipt), SessionPlayEncoding.Digest(
-                canonical.Lookup(stamp.Owner, context.WorkspaceId.Value, priorIntent.Review.OperationId)));
+            // Reservation appends history before staging; a refused replacement must
+            // retain that exact pending original alongside the unchanged prior original.
+            Assert.IsNotNull(reservedOriginals);
+            var expected = committed.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            expected[originalsKey] = reservedOriginals;
+            AssertPersistedBytes925(context, expected);
+            Assert.IsFalse(expected.Keys.Any(key => Path.GetFileName(key).Contains(".tmp.", StringComparison.Ordinal)));
+            int evaluated = evaluations.Count;
+            var writeTimes = expected.Keys.ToDictionary(key => key,
+                key => File.GetLastWriteTimeUtc(Path.Combine(context.Directory, "workspaces", key)), StringComparer.Ordinal);
+            void AssertNoReplayEffects()
+            {
+                AssertPersistedBytes925(context, expected);
+                foreach (var pair in writeTimes)
+                    Assert.AreEqual(pair.Value, File.GetLastWriteTimeUtc(Path.Combine(context.Directory, "workspaces", pair.Key)), pair.Key);
+                Assert.AreEqual(evaluated, evaluations.Count, "Lookup and refused replay must not evaluate current environments.");
+                Assert.AreEqual(1, published, "Lookup and refused replay must not invoke another journal callback.");
+                Assert.AreEqual(1, mutations);
+                Assert.AreEqual(3, evaluationsAfterFlush);
+                Assert.AreEqual(flushed + 1, publication.Flushed, "Lookup and refused replay must not stage another write.");
+                Assert.AreEqual(replaced, publication.Replaced);
+            }
+            CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(priorReceipt, SessionPlayEncoding.Json),
+                JsonSerializer.SerializeToUtf8Bytes(canonical.Lookup(stamp.Owner, context.WorkspaceId.Value,
+                    priorIntent.Review.OperationId), SessionPlayEncoding.Json));
+            AssertNoReplayEffects();
             Assert.AreEqual("condition_original_requires_reconciliation",
                 Assert.Throws<IOException>(() => canonical.Lookup(stamp.Owner, context.WorkspaceId.Value,
                     intent.Review.OperationId)).Message);
-            Assert.AreEqual(flushed + 1, publication.Flushed, "Lookups must not replay either intent.");
-            Assert.AreEqual(replaced, publication.Replaced);
-            AssertPersistedBytes925(context, after);
+            AssertNoReplayEffects();
+            var priorReplay = new SessionConditionTransferCommit(priorIntent, _ => ++published);
+            Assert.AreEqual("condition-transfer-original-needs-recovery",
+                Assert.Throws<SessionPlayException>(() => canonical.Commit(stamp.Owner, context.WorkspaceId.Value, priorReplay)).Message);
+            AssertNoReplayEffects();
+            var replay = new SessionConditionTransferCommit(intent, _ => ++published);
+            Assert.AreEqual("condition_original_requires_reconciliation",
+                Assert.Throws<IOException>(() => canonical.Commit(stamp.Owner, context.WorkspaceId.Value, replay)).Message);
+            AssertNoReplayEffects();
         }
         Assert.AreEqual(0, prepared.Owners.ActiveLeases);
     }
@@ -468,6 +518,41 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             AssertPersistedBytes925(context, committed);
         }
         Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    private static void AssertConditionTransferLoanPendingOriginal(byte[] priorBytes, byte[] reservedBytes,
+        SessionConditionTransferCanonicalReceipt priorReceipt, SessionConditionTransferIntent intent,
+        SessionConditionTransferCanonicalReceipt receipt, string recordDigest)
+    {
+        using var prior = JsonDocument.Parse(priorBytes);
+        using var reserved = JsonDocument.Parse(reservedBytes);
+        var priorEntries = prior.RootElement.GetProperty("Entries");
+        var reservedEntries = reserved.RootElement.GetProperty("Entries");
+        Assert.AreEqual(1, priorEntries.GetArrayLength());
+        Assert.AreEqual(2, reservedEntries.GetArrayLength(), "Exactly one pending original must be appended.");
+        Assert.AreEqual(JsonSerializer.Serialize(priorReceipt, SessionPlayEncoding.Json),
+            priorEntries[0].GetProperty("Receipt").GetRawText());
+        Assert.AreEqual(priorEntries[0].GetRawText(), reservedEntries[0].GetRawText(),
+            "The prior original, including its authority and reservation state, must retain its exact JSON bytes.");
+        SessionConditionTransferRules.ValidateReceipt(receipt, intent);
+        Assert.AreEqual(priorReceipt.Digest, receipt.PreviousReceiptDigest);
+        Assert.AreEqual(intent.Review.Canonical.ContentRevision + 1, receipt.RecordedRevision);
+        var authority = reservedEntries[1].GetProperty("Authority").Deserialize<SessionPlayAuthority>(SessionPlayEncoding.Json);
+        Assert.IsNotNull(authority);
+        var acknowledgement = new SessionConditionTransferReceipt(receipt, authority, "");
+        SessionConditionTransferRules.ValidateAcknowledgement(
+            acknowledgement with { Digest = SessionPlayEncoding.Digest(acknowledgement) }, intent);
+
+        // Derive the entire expected sidecar from its prior bytes and the admitted
+        // receipt/record binding. Only this pending entry and the archive seal change.
+        var expected = JsonNode.Parse(priorBytes)!.AsObject();
+        expected["Entries"]!.AsArray().Add(JsonSerializer.SerializeToNode(new {
+            Receipt = receipt, Authority = authority, RecordDigest = recordDigest, Committed = false
+        }, SessionPlayEncoding.Json));
+        expected["Digest"] = "";
+        expected["Digest"] = SessionPlayEncoding.Digest(expected);
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(expected, SessionPlayEncoding.Json), reservedBytes,
+            "Preserve all prior history and metadata, plus the exact pending original; do not waive sidecar bytes.");
     }
 
     private static SessionConditionTransferIntent ConditionTransferLoanIntent(SessionConditionTransferBinding binding,
