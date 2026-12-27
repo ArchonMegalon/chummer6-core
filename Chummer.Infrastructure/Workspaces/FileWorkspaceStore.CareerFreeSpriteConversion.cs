@@ -86,7 +86,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerFreeSpriteConve
                         _retainedCharacterQueries!, proposed, token);
                     if (readmission.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution
                         || readmission.Blockers.Count != 0) throw new IOException("free_sprite_conversion_proposed_environment_unavailable");
-                    current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+                    current.RetainEditCapture(capture);
                     var continuation = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
                         new(id, proposed.Document, proposed.LastUpdatedUtc, proposed.ContentRevision, proposed.SavedRevision), []);
                     record = record with

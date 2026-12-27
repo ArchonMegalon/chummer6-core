@@ -52,6 +52,10 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             string? slot = ReadContinuationSlotUnderLease(path);
             if (saved.LocalHistory?.IncarnationId != command.Binding.IncarnationId || slot != command.Binding.SlotGeneration)
                 return new(CharacterCareerGearEquipmentOutcome.Conflict, Error: "gear_incarnation_changed");
+            // A pending Gear original would in turn prevent Complete or Cancel.
+            // Check under the operation lease after replay lookup, before reserving.
+            if (HasPendingNaturalRecoveryMutation(path, current?.Record ?? ReadPrivateRecord(path)))
+                return new(CharacterCareerGearEquipmentOutcome.Unavailable, Error: "natural_recovery_pending");
             var history = saved.Document.AuxiliaryState.CharacterCareerGearEquipmentReceipts ?? [];
             if (history.Count >= CharacterCareerGearEquipmentTransaction.MaximumReceipts
                 || history.Any(r => r.Outcome == CharacterCareerGearEquipmentOutcome.Pending))
@@ -182,7 +186,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
                         actualCurrent.Capture, _retainedCharacterQueries!, proposedAfter, cancellationToken);
                     if (readmission.AfterCapture is not { } afterCapture || readmission.AfterExecution is not { } afterExecution
                         || readmission.Blockers.Count != 0) throw new IOException("gear_after_current_admission_unavailable");
-                    actualCurrent.Recovery.RetainAdmittedCapture(new(afterCapture, _retainedCharacterQueries!), afterCapture.IntegrityDigest);
+                    actualCurrent.RetainEditCapture(afterCapture);
                     record = BuildCurrentRecord(proposedAfter, actualCurrent.Record.RetainedRuleSources!,
                         actualCurrent.Recovery.SnapshotReferences(), afterCapture, afterExecution);
                 }
@@ -272,6 +276,15 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             Record = record; Stored = stored; Recovery = recovery; Capture = capture; Execution = execution;
             _recordDigest = CharacterCreationFinalizationDigest.Compute(record); _slot = FileWorkspaceStore.ReadContinuationSlotUnderLease(path);
         }
+        // A rejected edit must not leave a new, unreferenced capture on disk.
+        // The atomic writer independently checks the exact record at commit.
+        internal void RetainEditCapture(CharacterCreationRuleSourceCapture capture)
+        {
+            if (_store.HasPendingNaturalRecoveryMutation(_path, Record))
+                throw new IOException("Resolve natural recovery before editing this runner.");
+            Recovery.RetainAdmittedCapture(new(capture, _store._retainedCharacterQueries!), capture.IntegrityDigest);
+        }
+
         internal void ValidateStorageFence(string? expectedRecordDigest = null)
         {
             if (!_ownerStamp.IsValid || _ownerLease.Stamp != _ownerStamp || _ownerContext.Capture() != _ownerStamp

@@ -1314,7 +1314,7 @@ public sealed partial class InitialEdgeTests
             Sr5RecoveryAction.Reserve, track,
             new DateTimeOffset(2078, 3, 21, 0, 0, 0, TimeSpan.Zero), new DateTimeOffset(2078, 3, 21, 0, 0, 0, TimeSpan.Zero));
         internal ReservationSession Open(string? fault = null) => new(this, ++generation, fault);
-        internal SessionNaturalRecoveryReview InterruptReserve()
+        internal SessionNaturalRecoveryReview InterruptReserve(int priorTerminalCount = 0)
         {
             using var live = Open();
             var review = live.Review(Request());
@@ -1323,7 +1323,11 @@ public sealed partial class InitialEdgeTests
             Assert.IsTrue(Fault.Fired, "The fault must follow the actual plan and journal intent publication.");
             plannedRunner = Fault.TemporaryBytes!;
             Assert.IsTrue(File.Exists(ArchivePath));
-            Assert.IsFalse(Stored().Single().IsTerminal);
+            var stored = Stored();
+            Assert.HasCount(priorTerminalCount + 1, stored);
+            var pending = stored.Single(row => !row.IsTerminal);
+            Assert.AreEqual(review.Digest, pending.Intent.Review.Digest);
+            Assert.AreEqual(stored[^1].Ordinal, pending.Ordinal);
             return review;
         }
         internal string RetainAcknowledgementTemporary(SessionNaturalRecoveryReview review)
@@ -1530,6 +1534,8 @@ public sealed partial class InitialEdgeTests
             public void CreateOrigin(SessionPlayOrigin origin) => inner.CreateOrigin(origin);
             public SessionPlayStoredOperation Prepare(SessionPlayOperation intent) => inner.Prepare(intent);
             public void Complete(SessionPlayStoredOperation operation, SessionPlayOperationResult result) => inner.Complete(operation, result);
+            public void ValidateNaturalRecovery(SessionNaturalRecoveryIntent intent)
+                => inner.ValidateNaturalRecovery(intent);
             public SessionNaturalRecoveryStored PrepareNaturalRecovery(SessionNaturalRecoveryIntent intent)
                 => inner.PrepareNaturalRecovery(intent);
             public void AcknowledgeNaturalRecovery(SessionNaturalRecoveryStored original, SessionNaturalRecoveryReceipt receipt)

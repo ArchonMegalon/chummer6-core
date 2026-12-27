@@ -114,7 +114,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCompletionDra
                 return conflict;
             current.ValidateFinalFence();
             cancellationToken.ThrowIfCancellationRequested();
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var snapshot = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
                 new(id, replacement, after.LastUpdatedUtc, after.ContentRevision, after.SavedRevision), []);
             var environment = WorkspacePrivateRuleSourceClosure.DescribeCurrentEnvironment(snapshot, capture,

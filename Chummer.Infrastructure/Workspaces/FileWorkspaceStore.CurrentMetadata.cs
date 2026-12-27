@@ -31,7 +31,9 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentMetadataStoreC
             if (!read.Success || read.Value is not { } saved) return Refused(read.Outcome);
             if (expectedContentRevision <= 0 || saved.ContentRevision != expectedContentRevision
                 || saved.ContentRevision == long.MaxValue) return Refused(WorkspaceOperationOutcome.Conflict);
-            string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
+            var original = ReadPrivateRecord(path);
+            if (HasPendingNaturalRecoveryMutation(path, original)) return Refused(WorkspaceOperationOutcome.Conflict);
+            string before = CharacterCreationFinalizationDigest.Compute(original);
             string? slot = ReadContinuationSlotUnderLease(path);
             var envelope = saved.Document.PayloadEnvelope;
             var codec = unboundCodecs.Resolve(envelope.RulesetId);
@@ -65,7 +67,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentMetadataStoreC
                     || readmission.Blockers.Count != 0) return Refused();
                 if (!IsValidAuxiliaryState(id, proposed.ContentRevision, replacement.AuxiliaryState, current.Recovery))
                     return Refused();
-                current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+                current.RetainEditCapture(capture);
                 var continuation = new WorkspaceContinuationSnapshot(expectedOwner.Owner.NormalizedValue,
                     new(id, proposed.Document, proposed.LastUpdatedUtc, proposed.ContentRevision, proposed.SavedRevision), []);
                 record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion,

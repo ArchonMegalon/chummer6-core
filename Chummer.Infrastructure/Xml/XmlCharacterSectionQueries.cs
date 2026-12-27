@@ -54,7 +54,10 @@ public sealed class XmlCharacterSectionQueries : ICharacterSectionQueries
             : string.Equals(sectionId?.Trim(), "sheetderived", StringComparison.OrdinalIgnoreCase)
             ? (_statsQueries as ICharacterSheetDerivedQueries)?.ParseSheetDerived(observation)
                 ?? CharacterSheetDerivedSection.Unavailable("The workspace-bound sheet read authority is unavailable.")
-            : ParseSection(sectionId!, new CharacterDocument(observation.Document.Content));
+            : ParseSection(sectionId!, new CharacterDocument(observation.Document.Content)
+            {
+                ProjectionRulesetId = observation.Document.RulesetId
+            });
 
     public object ParseSection(string sectionId, CharacterDocument document)
     {

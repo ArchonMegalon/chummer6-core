@@ -149,6 +149,13 @@ public sealed partial class FileWorkspaceStore
 
             RequireIncomingOriginHistory(admission, decoded, previous?.AuthenticatedHistory);
 
+            // The final writer also checks the recovery evidence. A restore
+            // changes incarnation, so refuse before publishing retained rule
+            // files or a rule-update original under the replacement identity.
+            if (HasPendingNaturalRecoveryMutation(path, previous))
+                return new(WorkspaceContinuationRestoreOutcome.Unavailable,
+                    Blockers: ["restore-outcome-requires-recovery"]);
+
             // Retain original operation proofs across later reviewed revisions. Never prune a proof on save.
             var priorReceipts = previous?.RetainedRuleSources?.RestoreReceipts ?? [];
             var priorEvidence = previous?.RetainedRuleSources?.RestoreEvidence ?? [];

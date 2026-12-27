@@ -213,7 +213,7 @@ public sealed partial class FileWorkspaceStore
             readmission = current.Execution.ReadmitProposedCurrentEnvironmentForTransaction(saved, current.Capture, _retainedCharacterQueries!, after, token);
             if (readmission.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution || readmission.Blockers.Count != 0)
                 return new(CharacterCareerGearPurchaseOutcome.Unavailable, Error: "gear_proposed_environment_unavailable");
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var continuation = new WorkspaceContinuationSnapshot(lease.Stamp.Owner.NormalizedValue,
                 new(saved.Id, document, after.LastUpdatedUtc, after.ContentRevision, after.SavedRevision), []);
             record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion,

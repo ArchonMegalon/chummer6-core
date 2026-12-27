@@ -96,6 +96,11 @@ public interface ISessionPlayTransaction : ISessionPlayReader
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-store-unavailable"));
     void AcknowledgeConditionTransfer(SessionConditionTransferStored original, SessionConditionTransferReceipt receipt)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-store-unavailable"));
+    // Validate the exact prospective journal publication under this transaction,
+    // without publishing bytes or marking a write attempt. Unsupported stores fail
+    // closed before canonical dispatch; PrepareNaturalRecovery repeats all guards.
+    void ValidateNaturalRecovery(SessionNaturalRecoveryIntent intent)
+        => throw new SessionPlayException(SessionPlayFailures.Unavailable("natural-recovery-store-unavailable"));
     SessionNaturalRecoveryStored PrepareNaturalRecovery(SessionNaturalRecoveryIntent intent)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("natural-recovery-store-unavailable"));
     void AcknowledgeNaturalRecovery(SessionNaturalRecoveryStored original, SessionNaturalRecoveryReceipt receipt)

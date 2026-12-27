@@ -217,7 +217,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerReputationCurre
                     _retainedCharacterQueries!, proposed, cancellationToken);
                 if (readmission.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution
                     || readmission.Blockers.Count != 0) throw new IOException("reputation_proposed_environment_unavailable");
-                current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+                current.RetainEditCapture(capture);
                 var continuation = new WorkspaceContinuationSnapshot(stamp.Owner.NormalizedValue,
                     new(id, proposed.Document, proposed.LastUpdatedUtc, proposed.ContentRevision, proposed.SavedRevision), []);
                 record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion,

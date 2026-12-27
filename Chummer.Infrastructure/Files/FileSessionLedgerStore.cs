@@ -255,56 +255,16 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
             return ScopeExists(scope) ? Directory.EnumerateFiles(scope, pattern) : [];
         }
 
-        private void Write<T>(string file, T payload, long reserve, bool completesPending, bool replaceOrigin = false)
+        private void Write<T>(string file, T payload, long reserve, bool completesPending, bool replaceOrigin = false,
+            JournalAllowance? recoveryAfter = null)
         {
             EnsureActive();
             Conflict(writable, "journal-read-only-inspection");
             // Sticky even when serialization, flush or rename throws. A failed write is
             // not evidence of no publication; only a later durable read can reconcile it.
             writeAttempted = true;
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Record<T>(Schema, Digest(payload), payload), Json);
-            Require(bytes.Length <= SessionPlayLimits.MaxRecordBytes, "journal-record-capacity-reached");
-            var all = Files(root).Take(16385).ToArray();
-            long pending = all.Count(f => f.EndsWith(".intent.json", StringComparison.Ordinal)
-                && !File.Exists(f.Replace(".intent.json", ".result.json", StringComparison.Ordinal)));
-            if (all.Length + 1 + pending + (reserve > 0 ? (int)(reserve / SessionPlayLimits.MaxRecordBytes) : 0) - (completesPending ? 1 : 0) > 16384)
-                throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-file-capacity-reached"));
-            long ownPending = ScopeFiles("*.intent.json").Count(f =>
-                !File.Exists(f.Replace(".intent.json", ".result.json", StringComparison.Ordinal)));
-            long transferPending = all.Count(f => f.EndsWith(".transfer-intent.json", StringComparison.Ordinal)
-                && !File.Exists(f.Replace(".transfer-intent.json", ".transfer-ack.json", StringComparison.Ordinal)));
-            long ownTransferPending = ScopeFiles("*.transfer-intent.json").Count(f =>
-                !File.Exists(f.Replace(".transfer-intent.json", ".transfer-ack.json", StringComparison.Ordinal)));
-            int recoveryPending = RecoveryReservations(all);
-            int ownRecoveryPending = RecoveryReservations(ScopeFiles());
-            int FocusReservations(IEnumerable<string> names) => names.Where(f => f.EndsWith(".focus-intent.json", StringComparison.Ordinal)
-                && !File.Exists(f.Replace(".focus-intent.json", ".focus-ack.json", StringComparison.Ordinal)))
-                .Sum(f => File.Exists(f.Replace(".focus-intent.json", ".focus-retire.json", StringComparison.Ordinal)) ? 1 : 2);
-            int focusPending = FocusReservations(all), ownFocusPending = FocusReservations(ScopeFiles());
-            bool focusRetire = file.EndsWith(".focus-retire.json", StringComparison.Ordinal);
-            bool focusAck = file.EndsWith(".focus-ack.json", StringComparison.Ordinal);
-            int focusReleased = focusRetire ? 1 : focusAck
-                ? (File.Exists(Path.Combine(scope, file.Replace(".focus-ack.json", ".focus-retire.json", StringComparison.Ordinal))) ? 1 : 2) : 0;
-            pending += recoveryPending + focusPending; ownPending += ownRecoveryPending + ownFocusPending;
-            bool recoveryAck = file.EndsWith(".recovery-fence.json", StringComparison.Ordinal) || file.EndsWith(".recovery-ack.json", StringComparison.Ordinal)
-                || file.EndsWith(".recovery-no-effect.json", StringComparison.Ordinal);
-            bool transferAck = file.EndsWith(".transfer-ack.json", StringComparison.Ordinal);
-            if (all.Length + pending + transferPending + 1 + (reserve > 0 ? (int)(reserve / SessionPlayLimits.MaxRecordBytes) : 0) - (completesPending || transferAck || recoveryAck ? 1 : 0) - focusReleased > 16384)
-                throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-file-capacity-reached"));
-            pending += transferPending; ownPending += ownTransferPending;
-            long released = (completesPending || transferAck || recoveryAck ? SessionPlayLimits.MaxRecordBytes : 0L)
-                + (long)focusReleased * SessionPlayLimits.MaxRecordBytes;
-            long bytesUsed = all.Sum(f => new FileInfo(f).Length);
-            long scopeBytes = ScopeFiles().Sum(f => new FileInfo(f).Length);
-            if (bytesUsed + bytes.Length + pending * SessionPlayLimits.MaxRecordBytes + reserve - released > SessionPlayLimits.MaxStoreBytes
-                || scopeBytes + bytes.Length + ownPending * SessionPlayLimits.MaxRecordBytes + reserve - released > SessionPlayLimits.MaxCharacterBytes)
-                throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-storage-capacity-reached"));
+            var bytes = ValidateWrite(file, payload, reserve, completesPending, replaceOrigin, recoveryAfter);
             string target = Path.Combine(scope, file);
-            EnsureNoLinks(target);
-            if (replaceOrigin)
-                Conflict(file == "origin.json" && File.Exists(target), "journal-origin-missing");
-            else
-                Conflict(!File.Exists(target), "journal-record-already-exists");
             if (!ScopeExists(scope))
             {
                 EnsureCharacterCapacity(root);
@@ -315,6 +275,67 @@ public sealed partial class FileSessionLedgerStore : ISessionPlayStore
             using (var stream = OpenPrivateFile(temp, FileMode.CreateNew))
             { stream.Write(bytes); stream.Flush(flushToDisk: true); }
             File.Move(temp, target, overwrite: replaceOrigin);
+        }
+
+        // Shared by nonpublishing recovery admission and every real write. The
+        // writer repeats these checks and keeps its sticky write-attempt fence.
+        private byte[] ValidateWrite<T>(string file, T payload, long reserve, bool completesPending, bool replaceOrigin = false,
+            JournalAllowance? recoveryAfter = null)
+        {
+            EnsureActive();
+            Conflict(writable, "journal-read-only-inspection");
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new Record<T>(Schema, Digest(payload), payload), Json);
+            Require(bytes.Length <= SessionPlayLimits.MaxRecordBytes, "journal-record-capacity-reached");
+            var all = Files(root).Take(MaximumJournalFiles + 1).ToArray();
+            long pending = all.Count(f => f.EndsWith(".intent.json", StringComparison.Ordinal)
+                && !File.Exists(f.Replace(".intent.json", ".result.json", StringComparison.Ordinal)));
+            if (!JournalFilesFit(all.Length, pending + reserve / SessionPlayLimits.MaxRecordBytes - (completesPending ? 1 : 0)))
+                throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-file-capacity-reached"));
+            long ownPending = ScopeFiles("*.intent.json").Count(f =>
+                !File.Exists(f.Replace(".intent.json", ".result.json", StringComparison.Ordinal)));
+            long transferPending = all.Count(f => f.EndsWith(".transfer-intent.json", StringComparison.Ordinal)
+                && !File.Exists(f.Replace(".transfer-intent.json", ".transfer-ack.json", StringComparison.Ordinal)));
+            long ownTransferPending = ScopeFiles("*.transfer-intent.json").Count(f =>
+                !File.Exists(f.Replace(".transfer-intent.json", ".transfer-ack.json", StringComparison.Ordinal)));
+            var recoveries = RecoveryReservations(all);
+            JournalAllowance recovery = default;
+            foreach (var allowance in recoveries.Values) recovery += allowance;
+            var ownRecovery = recoveries.GetValueOrDefault(scope);
+            if (recoveryAfter is { } nextRecovery)
+            {
+                // Substitute this scope's validated prospective state only. Other
+                // characters and uncertain publications retain their full allowance.
+                recovery = recovery - ownRecovery + nextRecovery;
+                ownRecovery = nextRecovery;
+            }
+            int FocusReservations(IEnumerable<string> names) => names.Where(f => f.EndsWith(".focus-intent.json", StringComparison.Ordinal)
+                && !File.Exists(f.Replace(".focus-intent.json", ".focus-ack.json", StringComparison.Ordinal)))
+                .Sum(f => File.Exists(f.Replace(".focus-intent.json", ".focus-retire.json", StringComparison.Ordinal)) ? 1 : 2);
+            int focusPending = FocusReservations(all), ownFocusPending = FocusReservations(ScopeFiles());
+            bool focusRetire = file.EndsWith(".focus-retire.json", StringComparison.Ordinal);
+            bool focusAck = file.EndsWith(".focus-ack.json", StringComparison.Ordinal);
+            int focusReleased = focusRetire ? 1 : focusAck
+                ? (File.Exists(Path.Combine(scope, file.Replace(".focus-ack.json", ".focus-retire.json", StringComparison.Ordinal))) ? 1 : 2) : 0;
+            pending += focusPending; ownPending += ownFocusPending;
+            bool transferAck = file.EndsWith(".transfer-ack.json", StringComparison.Ordinal);
+            if (!JournalFilesFit(all.Length, pending + transferPending + reserve / SessionPlayLimits.MaxRecordBytes
+                - (completesPending || transferAck ? 1 : 0) - focusReleased + recovery.Files))
+                throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-file-capacity-reached"));
+            pending += transferPending; ownPending += ownTransferPending;
+            long released = (completesPending || transferAck ? SessionPlayLimits.MaxRecordBytes : 0L)
+                + (long)focusReleased * SessionPlayLimits.MaxRecordBytes;
+            long bytesUsed = all.Sum(f => new FileInfo(f).Length);
+            long scopeBytes = ScopeFiles().Sum(f => new FileInfo(f).Length);
+            if (!JournalBytesFit(bytesUsed, bytes.Length, pending * SessionPlayLimits.MaxRecordBytes + reserve - released + recovery.Bytes, SessionPlayLimits.MaxStoreBytes)
+                || !JournalBytesFit(scopeBytes, bytes.Length, ownPending * SessionPlayLimits.MaxRecordBytes + reserve - released + ownRecovery.Bytes, SessionPlayLimits.MaxCharacterBytes))
+                throw new SessionPlayException(SessionPlayFailures.Unavailable("journal-storage-capacity-reached"));
+            string target = Path.Combine(scope, file);
+            EnsureNoLinks(target);
+            if (replaceOrigin)
+                Conflict(file == "origin.json" && File.Exists(target), "journal-origin-missing");
+            else
+                Conflict(!File.Exists(target), "journal-record-already-exists");
+            return bytes;
         }
     }
     private static void EnsureCharacterCapacity(string root)

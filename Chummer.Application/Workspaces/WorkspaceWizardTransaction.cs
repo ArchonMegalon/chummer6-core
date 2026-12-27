@@ -108,7 +108,10 @@ public static class WorkspaceWizardTransaction
         {
             var request = new WorkspaceWizardRequest(before.Id, before.ContentRevision, receipt.OperationId, action);
             if (RequestDigest(request) != receipt.CommandDigest) continue;
-            var proposed = Build(before, request, owner, sources, out var expectedReceipt);
+            // Validate an already committed calendar receipt using its original
+            // semantics. The new-edit recovery gate must not invalidate history.
+            var proposed = BuildCore(before, request, owner, sources, null, null, out var expectedReceipt,
+                null, reconstructCalendarReceipt: true);
             return expectedReceipt == receipt && Hash(proposed.State) == Hash(after.Document.State);
         }
         return false;
@@ -143,10 +146,25 @@ public static class WorkspaceWizardTransaction
         string owner, ICharacterSourceDataResolver retainedSources,
         ICharacterMetadataCommands? metadataCommands, ICharacterFileQueries? characterQueries,
         out WorkspaceWizardReceipt receipt, CharacterConditionMonitorSection? currentCondition = null)
+        => BuildCore(saved, r, owner, retainedSources, metadataCommands, characterQueries, out receipt,
+            currentCondition, reconstructCalendarReceipt: false);
+
+    private static WorkspaceDocument BuildCore(WorkspaceStoredDocument saved, WorkspaceWizardRequest r,
+        string owner, ICharacterSourceDataResolver retainedSources,
+        ICharacterMetadataCommands? metadataCommands, ICharacterFileQueries? characterQueries,
+        out WorkspaceWizardReceipt receipt, CharacterConditionMonitorSection? currentCondition, bool reconstructCalendarReceipt)
     {
         if (!Valid(r) || r.WorkspaceId != saved.Id || r.ExpectedContentRevision != saved.ContentRevision
             || saved.Document.Format != WorkspaceDocumentFormat.NativeXml || saved.Document.RulesetId != "sr5")
             throw new InvalidOperationException("The typed wizard target changed.");
+        // Every wizard receipt changes recovery's auxiliary authority. Even a
+        // calendar notes edit would strand an admitted interval, including Cancel.
+        // Keep the original operation replay path available; refuse new mutations.
+        if (!reconstructCalendarReceipt && saved.Document.AuxiliaryState.Sr5NaturalRecovery is { } recovery
+            && (!CharacterSr5NaturalRecoveryTransaction.IsValidHistory(saved)
+                || CharacterSr5NaturalRecoveryTransaction.Activities(recovery)
+                    .Any(a => a.Phase is not (Sr5RecoveryPhase.Completed or Sr5RecoveryPhase.Cancelled))))
+            throw new InvalidOperationException("Finish or cancel natural recovery before editing this character. An unresolved recovery roll must be recovered first.");
         if (WorkspaceDrugDoseLifecycle.IsAction(r.Action))
             return WorkspaceDrugDoseLifecycle.Build(saved, r, new(owner), out receipt);
         var xml = saved.Document.Content;

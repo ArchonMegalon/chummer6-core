@@ -208,7 +208,9 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 using var current = environment;
                 var prior = Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command));
                 if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
-                if (HasRecoveryContinuationPlan5472(path, command.Request.OperationId)) return new(Sr5RecoveryOutcome.Conflict);
+                if (RecoveryContinuationBlocksWrite(path, command.Request.OperationId,
+                        saved.Document.AuxiliaryState.Sr5NaturalRecovery, hasSessionJournal: continuation is not null))
+                    return new(Sr5RecoveryOutcome.Conflict);
                 if (HasPendingGearEquipment(saved)) return new(Sr5RecoveryOutcome.Unavailable);
                 token.ThrowIfCancellationRequested();
                 Sr5RecoveryReview Review(bool readObservationValidated = false)
@@ -364,9 +366,13 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             => ValidateFence(record, _reuseFrozenPreparationEvaluation);
         internal void ValidateFinalFence(PersistedWorkspaceRecord record)
             => ValidateFence(record, _reuseFrozenEvaluation);
-        private void ValidateFence(PersistedWorkspaceRecord record, bool reuseFrozenEvaluation)
+        internal void ValidateRecord(PersistedWorkspaceRecord record)
         {
             if (CharacterCreationFinalizationDigest.Compute(record) != _recordDigest) throw new IOException("recovery_exact_record_changed");
+        }
+        private void ValidateFence(PersistedWorkspaceRecord record, bool reuseFrozenEvaluation)
+        {
+            ValidateRecord(record);
             if (Current is null) return;
             Current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation);
             if (_readmission?.AfterCapture is not { } capture || _readmission.AfterExecution is not { } execution

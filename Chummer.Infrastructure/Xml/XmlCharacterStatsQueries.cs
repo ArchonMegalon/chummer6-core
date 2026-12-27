@@ -16,9 +16,29 @@ public sealed class XmlCharacterStatsQueries : ICharacterStatsQueries, ICharacte
         (_characterSectionService as ICharacterSheetDerivedQueries)?.ParseSheetDerived(observation)
         ?? CharacterSheetDerivedSection.Unavailable("The workspace-bound sheet read authority is unavailable.");
 
-    public CharacterAttributesSection ParseAttributes(CharacterDocument document) => _characterSectionService.ParseAttributes(document.Content);
+    public CharacterAttributesSection ParseAttributes(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterStatsQueries queries)
+            return queries.ParseAttributes(document);
 
-    public CharacterAttributeDetailsSection ParseAttributeDetails(CharacterDocument document) => _characterSectionService.ParseAttributeDetails(document.Content);
+        RequireUnboundProjection(document);
+        return _characterSectionService.ParseAttributes(document.Content);
+    }
+
+    public CharacterAttributeDetailsSection ParseAttributeDetails(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterStatsQueries queries)
+            return queries.ParseAttributeDetails(document);
+
+        RequireUnboundProjection(document);
+        return _characterSectionService.ParseAttributeDetails(document.Content);
+    }
+
+    private static void RequireUnboundProjection(CharacterDocument document)
+    {
+        if (document.ProjectionRulesetId is not null)
+            throw new InvalidOperationException("The edition-aware attribute projection is unavailable.");
+    }
 
     public CharacterLimitModifiersSection ParseLimitModifiers(CharacterDocument document) => _characterSectionService.ParseLimitModifiers(document.Content);
 

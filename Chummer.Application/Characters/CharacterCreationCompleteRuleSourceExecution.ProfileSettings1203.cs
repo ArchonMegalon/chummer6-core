@@ -169,24 +169,74 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             }
         }
 
-        // Every call serializes the entire CURRENT graph and hashes those bytes.
-        // A digest can be reused only after an actual fresh SHA-256 match with
-        // previously validated JSON, using the same hash trust boundary as the
-        // existing canonical comparison. No caller-advertised hash is trusted.
-        // Retain at most 16 small hash pairs, never mutable graphs or large JSON.
-        // The caller owns this helper's scope and serializes access.
+        // A producer receipt can outlive the review. Keep large byte buffers
+        // on this synchronous call stack only. Nested operations use the cold
+        // path to bound memory and keep their callers' snapshots private.
+        [ThreadStatic] private static ComparisonWindow? currentWindow;
+
+        internal static IDisposable BeginComparisonWindow() =>
+            currentWindow = new ComparisonWindow(currentWindow);
+
+        private sealed class ComparisonWindow(ComparisonWindow? parent) : IDisposable
+        {
+            private readonly List<(CanonicalSnapshot8544 Snapshot, byte[] Bytes)> entries = new(2);
+            private int remaining = 18 * 1024 * 1024;
+            private bool closed;
+
+            internal byte[]? Expected(CanonicalSnapshot8544 snapshot)
+            {
+                foreach (var entry in entries)
+                    if (ReferenceEquals(snapshot, entry.Snapshot)) return entry.Bytes;
+                return null;
+            }
+
+            internal void Remember(CanonicalSnapshot8544 snapshot, ReadOnlySpan<byte> validated)
+            {
+                // Only a second, freshly verified use justifies a private copy.
+                if (parent is not null || closed || entries.Count >= 2
+                    || validated.Length is < 1024 * 1024 or > 16 * 1024 * 1024
+                    || validated.Length > remaining || Expected(snapshot) is not null) return;
+                entries.Add((snapshot, validated.ToArray()));
+                remaining -= validated.Length;
+            }
+
+            public void Dispose()
+            {
+                if (closed) return;
+                if (!ReferenceEquals(currentWindow, this))
+                    throw new InvalidOperationException("Profile comparison scopes must close on the original thread in reverse order.");
+                closed = true;
+                currentWindow = parent;
+                foreach (var entry in entries) Array.Clear(entry.Bytes);
+                entries.Clear();
+            }
+        }
+
+        // Always serialize the entire current graph. Exact equality with the
+        // validated bytes avoids another large capture and hash. On any change,
+        // process the same fresh serialization through the original digest path.
         internal string CanonicalDigest8544<T>(T value)
         {
             ObjectDisposedException.ThrowIf(disposed, this);
             canonicalSnapshots8544.TryGetValue(typeof(T), out var previous);
-            using var currentJson = new FreshJsonComparisonStream(null);
+            var window = currentWindow;
+            using var currentJson = new FreshJsonComparisonStream(previous is null ? null : window?.Expected(previous));
             SerializeFresh(currentJson, value);
+            if (currentJson.IsExactMatch)
+            {
+                RecordDigestCosts8544(previous!.ByteLength, true);
+                return previous.Digest;
+            }
             ReadOnlyMemory<byte> capturedJson = currentJson.GetCapturedJson();
             byte[] actualHash = System.Security.Cryptography.SHA256.HashData(capturedJson.Span);
             bool matches = previous is not null && previous.ByteLength == capturedJson.Length
                 && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(previous.JsonHash, actualHash);
             RecordDigestCosts8544(capturedJson.Length, matches);
-            if (matches) return previous!.Digest;
+            if (matches)
+            {
+                window?.Remember(previous!, capturedJson.Span);
+                return previous!.Digest;
+            }
 
             using var document = JsonDocument.Parse(capturedJson);
             string digest = CharacterCreationFinalizationDigest.Compute(document.RootElement);

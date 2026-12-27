@@ -3,9 +3,12 @@ using System;
 using System.IO;
 using System.Text;
 using System.Xml.Linq;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
+using Chummer.Rulesets.Sr4;
 using Chummer.Rulesets.Sr5;
+using Chummer.Rulesets.Sr6;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
@@ -54,12 +57,13 @@ public sealed class Sr5WorkspaceCodecTests
     [TestMethod]
     public void Build_download_does_not_replace_unrepresentable_characters()
     {
-        Sr5WorkspaceCodec codec = new(null!, null!, null!);
-        WorkspacePayloadEnvelope envelope = Envelope(
-            "<?xml version='1.0' encoding='us-ascii'?><character><name>東京</name></character>");
-
-        Assert.ThrowsExactly<EncoderFallbackException>(() => codec.BuildDownload(
-            new CharacterWorkspaceId("encoding-regression"), envelope, WorkspaceDocumentFormat.NativeXml));
+        const string xml = "<?xml version='1.0' encoding='us-ascii'?><character><name>東京</name></character>";
+        foreach (var (codec, _) in NativeCodecs())
+        {
+            var envelope = codec.WrapImport(codec.RulesetId, new WorkspaceImportDocument(xml, codec.RulesetId));
+            Assert.ThrowsExactly<EncoderFallbackException>(() => codec.BuildDownload(
+                new CharacterWorkspaceId("encoding-regression"), envelope, WorkspaceDocumentFormat.NativeXml));
+        }
     }
 
     [TestMethod]
@@ -70,14 +74,26 @@ public sealed class Sr5WorkspaceCodecTests
 
     private static void AssertDownloadRoundTrip(string input)
     {
-        Sr5WorkspaceCodec codec = new(null!, null!, null!);
+        foreach (var (codec, suffix) in NativeCodecs())
+            AssertDownloadRoundTrip(codec, suffix, input);
+    }
+
+    private static (IRulesetWorkspaceCodec Codec, string Suffix)[] NativeCodecs() =>
+    [
+        (new Sr5WorkspaceCodec(null!, null!, null!), ".chum5"),
+        (new Sr4WorkspaceCodec(null!, null!, null!), ".chum4"),
+        (new Sr6WorkspaceCodec(null!, null!, null!), ".chum6")
+    ];
+
+    private static void AssertDownloadRoundTrip(IRulesetWorkspaceCodec codec, string suffix, string input)
+    {
         WorkspacePayloadEnvelope envelope = codec.WrapImport(
-            RulesetDefaults.Sr5, new WorkspaceImportDocument(input, RulesetDefaults.Sr5));
+            codec.RulesetId, new WorkspaceImportDocument(input, codec.RulesetId));
         string expected = input.TrimStart('\uFEFF');
         CharacterWorkspaceId id = new("encoding-regression");
         WorkspaceDownloadReceipt receipt = codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.NativeXml);
         byte[] bytes = Convert.FromBase64String(receipt.ContentBase64);
-        string path = Path.Combine(Path.GetTempPath(), $"sr5-download-{Guid.NewGuid():N}.chum5");
+        string path = Path.Combine(Path.GetTempPath(), $"native-download-{Guid.NewGuid():N}{suffix}");
         try
         {
             File.WriteAllBytes(path, bytes);
@@ -95,12 +111,12 @@ public sealed class Sr5WorkspaceCodecTests
             }
 
             WorkspacePayloadEnvelope imported = codec.WrapImport(
-                RulesetDefaults.Sr5, new WorkspaceImportDocument(reopenedText, RulesetDefaults.Sr5));
+                codec.RulesetId, new WorkspaceImportDocument(reopenedText, codec.RulesetId));
             Assert.AreEqual(expected, imported.Payload);
             Assert.AreEqual(expected, envelope.Payload);
             Assert.AreEqual(expected.Length, receipt.DocumentLength);
-            Assert.AreEqual("encoding-regression.chum5", receipt.FileName);
-            Assert.AreEqual(RulesetDefaults.Sr5, receipt.RulesetId);
+            Assert.AreEqual("encoding-regression" + suffix, receipt.FileName);
+            Assert.AreEqual(codec.RulesetId, receipt.RulesetId);
             Assert.AreEqual(WorkspaceDocumentFormat.NativeXml, receipt.Format);
             Assert.AreEqual(id, receipt.Id);
 
@@ -115,6 +131,4 @@ public sealed class Sr5WorkspaceCodecTests
         }
     }
 
-    private static WorkspacePayloadEnvelope Envelope(string xml)
-        => new(RulesetDefaults.Sr5, Sr5WorkspaceCodec.SchemaVersion, Sr5WorkspaceCodec.Sr5PayloadKind, xml);
 }

@@ -273,7 +273,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             if (after.AfterCapture is not { } capture || after.AfterExecution is not { } execution || after.Blockers.Count != 0
                 || !IsValidAuxiliaryState(id, proposed.ContentRevision, proposed.Document.AuxiliaryState, current.Recovery))
                 return LifeModuleRefused();
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var snapshot = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
                 new(id, proposed.Document, proposed.LastUpdatedUtc, proposed.ContentRevision, proposed.SavedRevision), []);
             var environment = WorkspacePrivateRuleSourceClosure.DescribeCurrentEnvironment(snapshot, capture,

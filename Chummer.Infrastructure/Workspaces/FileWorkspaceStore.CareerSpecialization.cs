@@ -59,6 +59,9 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
             string? slot = ReadContinuationSlotUnderLease(path);
             if (saved.LocalHistory?.IncarnationId != command.Binding.IncarnationId || slot != command.Binding.SlotGeneration)
                 return new(CharacterCareerSpecializationOutcome.Conflict, Error: "specialization_incarnation_changed");
+            // A pending specialization original would itself prevent completion or cancellation of the interval.
+            if (HasPendingNaturalRecoveryMutation(path, current?.Record ?? ReadPrivateRecord(path)))
+                return new(CharacterCareerSpecializationOutcome.Unavailable, Error: "natural_recovery_pending");
             var history = saved.Document.AuxiliaryState.CharacterCareerSpecializationReceipts ?? [];
             if (history.Count >= CharacterCareerSpecializationTransaction.MaximumReceipts
                 || history.Any(r => r.Outcome == CharacterCareerSpecializationOutcome.Pending))
@@ -188,7 +191,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerSpecializationA
                         actualCurrent.Capture, _retainedCharacterQueries!, proposedAfter, cancellationToken);
                     if (readmission.AfterCapture is not { } afterCapture || readmission.AfterExecution is not { } afterExecution
                         || readmission.Blockers.Count != 0) throw new IOException("specialization_after_current_admission_unavailable");
-                    actualCurrent.Recovery.RetainAdmittedCapture(new(afterCapture, _retainedCharacterQueries!), afterCapture.IntegrityDigest);
+                    actualCurrent.RetainEditCapture(afterCapture);
                     record = BuildCurrentRecord(proposedAfter, actualCurrent.Record.RetainedRuleSources!,
                         actualCurrent.Recovery.SnapshotReferences(), afterCapture, afterExecution);
                 }

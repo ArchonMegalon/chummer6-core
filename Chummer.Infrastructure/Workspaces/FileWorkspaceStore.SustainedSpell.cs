@@ -250,7 +250,7 @@ public sealed partial class FileWorkspaceStore
                 _retainedCharacterQueries!, after, token);
             if (readmission.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution
                 || readmission.Blockers.Count != 0) return new(CharacterSustainedSpellOutcome.Unavailable);
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var snapshot = new WorkspaceContinuationSnapshot(owner.Owner.NormalizedValue,
                 new(id, after.Document, after.LastUpdatedUtc, after.ContentRevision, after.SavedRevision), []);
             var description = WorkspacePrivateRuleSourceClosure.DescribeCurrentEnvironment(snapshot, capture,

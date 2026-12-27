@@ -60,8 +60,13 @@ public static class WorkspaceRulesetDetection
         string xml, long maximumCharacters)
         => ReadXmlMetadata(xml, maximumCharacters, readLabels: true);
 
+    // Native imports and exported envelopes may carry an older character without an edition field.
+    // An ambiguous or invalid field must never fall back to the selected ruleset.
+    internal static string? ReadCharacterXmlEdition(string xml)
+        => ReadXmlMetadata(xml, MaximumXmlCharacters, readLabels: false, requireCharacter: true).RulesetId;
+
     private static (string? RulesetId, string Name, string Alias) ReadXmlMetadata(
-        string xml, long maximumCharacters, bool readLabels)
+        string xml, long maximumCharacters, bool readLabels, bool requireCharacter = false)
     {
         if (maximumCharacters <= 0) throw new ArgumentOutOfRangeException(nameof(maximumCharacters));
         if (string.IsNullOrWhiteSpace(xml)) throw new XmlException();
@@ -74,13 +79,13 @@ public static class WorkspaceRulesetDetection
         });
         reader.MoveToContent();
         bool isCharacter = reader.Name == "character";
-        // Portable import validation also detects a standalone edition leaf.
+        // General detection also accepts a standalone edition leaf.
         if (reader.NamespaceURI.Length != 0
-            || (!isCharacter && (readLabels || reader.Name is not ("edition" or "gameedition"))))
+            || (!isCharacter && (readLabels || requireCharacter || reader.Name is not ("edition" or "gameedition"))))
             throw new XmlException();
 
-        string? rulesetId = null, name = null, alias = null;
-        HashSet<string> editionFields = new(StringComparer.Ordinal);
+        string? name = null, alias = null;
+        CharacterXmlEditionResolver editionResolver = new();
         while (!reader.EOF)
         {
             if (reader.NodeType == XmlNodeType.Element && reader.NamespaceURI.Length == 0
@@ -88,11 +93,8 @@ public static class WorkspaceRulesetDetection
             {
                 if (reader.Name is "edition" or "gameedition")
                 {
-                    if (!editionFields.Add(reader.Name)) throw new XmlException();
                     // This rejects nested elements instead of flattening their text.
-                    string? edition = NormalizeXmlEdition(reader.ReadElementContentAsString());
-                    if (edition is null || (rulesetId is not null && rulesetId != edition)) throw new XmlException();
-                    rulesetId = edition;
+                    editionResolver.Add(reader.Name, reader.ReadElementContentAsString());
                     continue;
                 }
 
@@ -110,18 +112,8 @@ public static class WorkspaceRulesetDetection
         }
 
         // Consume the entire document before accepting any edition or labels.
-        return (rulesetId, name ?? string.Empty, alias ?? string.Empty);
+        return (editionResolver.RulesetId, name ?? string.Empty, alias ?? string.Empty);
     }
-
-    private static string? NormalizeXmlEdition(string edition)
-        => edition.Trim().ToUpperInvariant() switch
-        {
-            "SR4" or "SR4A" or "SHADOWRUN 4" or "SHADOWRUN 4A" or "SHADOWRUN 4TH EDITION"
-                or "SHADOWRUN FOURTH EDITION" => RulesetDefaults.Sr4,
-            "5" or "SR5" or "SHADOWRUN 5" or "SHADOWRUN 5TH EDITION" => RulesetDefaults.Sr5,
-            "SR6" or "SHADOWRUN 6" or "SHADOWRUN 6TH EDITION" => RulesetDefaults.Sr6,
-            _ => null
-        };
 
     private static bool MatchesRulesetPayloadKind(string payloadKind, string rulesetId)
     {

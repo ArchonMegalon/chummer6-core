@@ -15,6 +15,8 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         if (consumer != CharacterCreationSettingConsumer.None || setting.Key != CharacterCreationObservedSetting.Opaque
             || setting.State != CharacterCreationSettingObservationState.Opaque || setting.ValueDigest is not null
             || policy.SettingObservations is not { } observations
+            || !CharacterCreationCompletionDraftTransaction.MayMatchProfileSettingCandidate(
+                source, setting.SourceValueDigest, ProfileSettingCandidateKind.EssenceControl)
             || !TryReadProfileSettingCandidate3320(source, out var profile)) return false;
         if (!CharacterCreationEssenceSettingDefinitions.TryRead(profile!, out var typed)
             || typed!.Settings.Count(row => row.SourceValueDigest == setting.SourceValueDigest) != 1) return false;

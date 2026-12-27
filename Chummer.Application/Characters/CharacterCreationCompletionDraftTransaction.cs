@@ -135,6 +135,18 @@ public static class CharacterCreationCompletionDraftTransaction
             && observed.Settings.SequenceEqual(expected.Settings);
     }
 
+    // Exact source text can disqualify a candidate, but cannot admit a setting.
+    // Only the current synchronous operation owns this bounded negative index.
+    internal static bool MayMatchProfileSettingCandidate(CharacterCreationMysticAdeptPowerPointPolicy? source,
+        string? digest, CharacterCreationCompleteRuleSourceExecution.ProfileSettingCandidateKind kind)
+        => currentValidation?.ProfileSettingCandidates.MayMatch(source, digest, kind) ?? true;
+
+    // Private deterministic test self-report. Never logged or used for admission.
+    internal static void RecordProfileSettingCandidateParse()
+    {
+        if (currentValidation is { } operation) operation.ProfileSettingCandidateParses++;
+    }
+
     private sealed class HistoryValidationOperation(HistoryValidationOperation? previous) : IDisposable
     {
         // Only canonical identities of fully replayed prefixes, never payloads,
@@ -150,6 +162,8 @@ public static class CharacterCreationCompletionDraftTransaction
         internal readonly Dictionary<(string Profile, string Inputs, string Xml, CharacterRetainedSettingsFile? File),
             CharacterCreationMysticAdeptPowerPointPolicy> SettingsPolicies = new();
         internal int SettingsPolicyCharacters;
+        internal readonly CharacterCreationCompleteRuleSourceExecution.ProfileSettingNegativeIndex ProfileSettingCandidates = new();
+        internal int ProfileSettingCandidateParses;
         internal int ReplayDepth;
         private bool disposed;
 
@@ -163,6 +177,8 @@ public static class CharacterCreationCompletionDraftTransaction
             SettingsObservationCharacters = 0;
             SettingsPolicies.Clear();
             SettingsPolicyCharacters = 0;
+            ProfileSettingCandidates.Clear();
+            ProfileSettingCandidateParses = 0;
             currentValidation = previous;
         }
     }

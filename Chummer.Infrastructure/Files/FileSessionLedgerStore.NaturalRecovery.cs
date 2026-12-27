@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Chummer.Application.Characters;
 using Chummer.Application.Session;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
@@ -27,7 +28,8 @@ public sealed partial class FileSessionLedgerStore
                 SessionNaturalRecoveryRules.ValidateReview(intent.Review,
                     owner == OwnerScope.LocalSingleUser.NormalizedValue ? OwnerScope.LocalSingleUser : new OwnerScope(owner), character);
                 Conflict(origin is not null && Digest(origin) == intent.Review.OriginDigest && origin.OverlayId == intent.Review.OverlayId
-                    && ids.Add(intent.Command.Request.OperationId) && intent.Command == intent.Review.Recovery.Command with { ExplicitlyConfirmed = true }, "recovery-origin-divergence");
+                    && ids.Add(intent.Command.Request.OperationId) && intent.Command == intent.Review.Recovery.Command with { ExplicitlyConfirmed = true }
+                    && CharacterSr5NaturalRecoveryTransaction.ValidCommand(intent.Command), "recovery-origin-divergence");
                 var fence = Read<SessionNaturalRecoveryReceipt>(prefix + ".recovery-fence.json");
                 var receipt = Read<SessionNaturalRecoveryReceipt>(prefix + ".recovery-ack.json");
                 var noEffect = Read<SessionNaturalRecoveryNoEffect>(prefix + ".recovery-no-effect.json");
@@ -53,7 +55,19 @@ public sealed partial class FileSessionLedgerStore
             }
             return list;
         }
+        public void ValidateNaturalRecovery(SessionNaturalRecoveryIntent intent)
+        {
+            var prospective = ValidateNaturalRecoveryIntent(intent);
+            _ = ValidateWrite(prospective.File, intent, 0, false, recoveryAfter: prospective.Allowance);
+        }
         public SessionNaturalRecoveryStored PrepareNaturalRecovery(SessionNaturalRecoveryIntent intent)
+        {
+            var prospective = ValidateNaturalRecoveryIntent(intent);
+            Write(prospective.File, intent, 0, false, recoveryAfter: prospective.Allowance);
+            return prospective.Stored;
+        }
+        private (SessionNaturalRecoveryStored Stored, string File, JournalAllowance Allowance)
+            ValidateNaturalRecoveryIntent(SessionNaturalRecoveryIntent intent)
         {
             Conflict(ReadFocusContinuations7490().All(x => x.Receipt is not null
                 && x.Intent.ExpectedReceipt.Command.Request.OperationId.ToString("D") != intent.Command.Request.OperationId.ToString("D")),
@@ -62,30 +76,39 @@ public sealed partial class FileSessionLedgerStore
             Conflict(list.All(x => x.IsTerminal && x.Intent.Command.Request.OperationId != intent.Command.Request.OperationId)
                 && ReadConditionTransfers().All(x => x.Receipt is not null && x.Intent.Review.OperationId != id)
                 && ReadOperations().All(x => x.Result is not null && x.Intent.OperationId != id), "recovery-pending-or-duplicate");
-            Require(list.Count < SessionNaturalRecoveryRules.MaximumOperations, "recovery-capacity-reached");
+            Require(SessionNaturalRecoveryRules.HasOperationCapacity(list.Count, intent.Command.Request.Action),
+                "recovery-capacity-reached");
             SessionNaturalRecoveryRules.ValidateReview(intent.Review,
                 owner == OwnerScope.LocalSingleUser.NormalizedValue ? OwnerScope.LocalSingleUser : new OwnerScope(owner), character);
-            Conflict(Digest(ReadOrigin()) == intent.Review.OriginDigest, "recovery-origin-divergence");
-            Require(JsonSerializer.SerializeToUtf8Bytes(intent, Json).Length * 3L + 8192 < SessionPlayLimits.MaxRecordBytes, "recovery-result-capacity");
+            // Recovery always has an existing origin/scope. Its preflight never
+            // needs to allocate or reclaim a character directory.
+            var origin = ReadOrigin();
+            Conflict(origin is not null && Digest(origin) == intent.Review.OriginDigest, "recovery-origin-divergence");
+            Conflict(intent.Command == intent.Review.Recovery.Command with { ExplicitlyConfirmed = true }
+                && CharacterSr5NaturalRecoveryTransaction.ValidCommand(intent.Command), "recovery-origin-divergence");
+            Require(JsonSerializer.SerializeToUtf8Bytes(intent, Json).Length <= MaximumRecoveryIntentPayloadBytes, "recovery-result-capacity");
             var stored = new SessionNaturalRecoveryStored(list.Count + 1L, intent, null, null);
-            Write(stored.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + ".recovery-intent.json", intent,
-                SessionPlayLimits.MaxRecordBytes * (intent.Command.Request.Action == Sr5RecoveryAction.Roll ? 2L : 1L), false);
-            return stored;
+            return (stored, stored.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + ".recovery-intent.json",
+                NaturalRecoveryAllowance(list.Append(stored).ToArray()));
         }
         public void AcknowledgeNaturalRecovery(SessionNaturalRecoveryStored original, SessionNaturalRecoveryReceipt receipt)
         {
-            var current = ReadNaturalRecoveries().SingleOrDefault(x => x.Ordinal == original.Ordinal);
+            var rows = ReadNaturalRecoveries();
+            var current = rows.SingleOrDefault(x => x.Ordinal == original.Ordinal);
             Conflict(current is not null && current.NoEffect is null && Digest(current.Intent) == Digest(original.Intent), "recovery-ack-divergence");
             SessionNaturalRecoveryRules.ValidateReceipt(receipt, original.Intent);
             bool fence = receipt.Operation.Activity.Phase == Sr5RecoveryPhase.RollUnresolved;
             var prior = fence ? current!.Unresolved : current!.Receipt;
             if (prior is not null) { Conflict(Digest(prior) == Digest(receipt), "recovery-original-result-changed"); return; }
             Conflict(current!.Receipt is null, "recovery-already-acknowledged");
-            Write(original.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + (fence ? ".recovery-fence.json" : ".recovery-ack.json"), receipt, 0, false);
+            var acknowledged = fence ? current! with { Unresolved = receipt } : current! with { Receipt = receipt };
+            Write(original.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + (fence ? ".recovery-fence.json" : ".recovery-ack.json"), receipt, 0, false,
+                recoveryAfter: NaturalRecoveryAllowance(rows.Select(x => x.Ordinal == original.Ordinal ? acknowledged : x).ToArray()));
         }
         public void ResolveNaturalRecoveryNoEffect(SessionNaturalRecoveryStored original, SessionNaturalRecoveryNoEffect result)
         {
-            var current = ReadNaturalRecoveries().SingleOrDefault(x => x.Ordinal == original.Ordinal);
+            var rows = ReadNaturalRecoveries();
+            var current = rows.SingleOrDefault(x => x.Ordinal == original.Ordinal);
             Conflict(current is not null && Digest(current.Intent) == Digest(original.Intent)
                 && current.Receipt is null && current.Unresolved is null, "recovery-no-effect-divergence");
             SessionNaturalRecoveryRules.ValidateNoEffect(result, original.Intent);
@@ -95,32 +118,29 @@ public sealed partial class FileSessionLedgerStore
                 return;
             }
             Conflict(CanProveNoWriteAttempted, "recovery-journal-publication-unresolved");
-            Write(original.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + ".recovery-no-effect.json", result, 0, false);
+            Write(original.Ordinal.ToString("D6", CultureInfo.InvariantCulture) + ".recovery-no-effect.json", result, 0, false,
+                recoveryAfter: NaturalRecoveryAllowance(rows.Select(x => x.Ordinal == original.Ordinal ? x with { NoEffect = result } : x).ToArray()));
             Conflict(Digest(ReadNaturalRecoveries().Single(x => x.Ordinal == original.Ordinal).NoEffect) == Digest(result),
                 "recovery-no-effect-readback-changed");
         }
-        private static int RecoveryReservations(IEnumerable<string> files)
-            => files.Where(f => f.EndsWith(".recovery-intent.json", StringComparison.Ordinal)).Sum(f => {
-                // Reservation shape is determined from the immutable intent, never a filename guess.
-                using var stream = File.OpenRead(f);
-                var record = JsonSerializer.Deserialize<Record<SessionNaturalRecoveryIntent>>(stream, Json);
-                Conflict(record is not null && record.Digest == Digest(record.Payload), "recovery-reservation-corrupt");
-                bool acknowledged = File.Exists(f.Replace(".recovery-intent.json", ".recovery-ack.json", StringComparison.Ordinal));
-                string noEffectPath = f.Replace(".recovery-intent.json", ".recovery-no-effect.json", StringComparison.Ordinal);
-                bool noEffect = File.Exists(noEffectPath);
-                if (noEffect)
-                {
-                    using var terminalStream = File.OpenRead(noEffectPath);
-                    var terminal = JsonSerializer.Deserialize<Record<SessionNaturalRecoveryNoEffect>>(terminalStream, Json);
-                    Conflict(terminal is not null && terminal.Schema == Schema && terminal.Digest == Digest(terminal.Payload)
-                        && !acknowledged && !File.Exists(f.Replace(".recovery-intent.json", ".recovery-fence.json", StringComparison.Ordinal)),
-                        "recovery-no-effect-divergence");
-                    SessionNaturalRecoveryRules.ValidateNoEffect(terminal!.Payload, record!.Payload);
-                }
-                int remaining = acknowledged || noEffect ? 0 : 1;
-                if (!acknowledged && record!.Payload.Command.Request.Action == Sr5RecoveryAction.Roll
-                    && !File.Exists(f.Replace(".recovery-intent.json", ".recovery-fence.json", StringComparison.Ordinal))) remaining++;
-                return remaining;
-            });
+        private Dictionary<string, JournalAllowance> RecoveryReservations(IEnumerable<string> files)
+        {
+            var reservations = new Dictionary<string, JournalAllowance>(StringComparer.Ordinal);
+            foreach (string directory in files.Where(f => f.EndsWith(".recovery-intent.json", StringComparison.Ordinal))
+                .Select(f => Path.GetDirectoryName(f)!).Distinct(StringComparer.Ordinal))
+            {
+                // Reopen every affected scope through the normal envelope, identity,
+                // sequence and receipt validators. An ack filename alone frees nothing.
+                using var reader = new Transaction(root, directory, "", "", writable: false);
+                var origin = reader.Read<SessionPlayOrigin>("origin.json");
+                Conflict(origin is not null, "recovery-origin-divergence");
+                var binding = origin!.Authority.Binding;
+                string expected = Path.Combine(root, Hash(JsonSerializer.Serialize(new[] { binding.OwnerId, binding.Version.CharacterId }, Json)));
+                Conflict(directory == expected, "recovery-scope-divergence");
+                using var validated = new Transaction(root, directory, binding.OwnerId, binding.Version.CharacterId, writable: false);
+                reservations.Add(directory, NaturalRecoveryAllowance(validated.ReadNaturalRecoveries()));
+            }
+            return reservations;
+        }
     }
 }

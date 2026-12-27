@@ -28,6 +28,17 @@ def xml(rows):
     return stream.getvalue()
 
 
+class RootAutomationTests(unittest.TestCase):
+    def test_build_scripts_do_not_repair_source_or_load_shared_credentials(self):
+        for path in Path(__file__).resolve().parents[1].glob("*.sh"):
+            if path.is_symlink():
+                self.fail(f"Root automation must not redirect to another checkout: {path.name}")
+            script = path.read_text(encoding="utf-8")
+            self.assertNotIn("/docker/EA/.env", script, path.name)
+            self.assertNotRegex(script, r"(?i)stub out .*interfaces|\bgit\s+push\b", path.name)
+            self.assertFalse("--yes" in script and "aider" in script.lower(), path.name)
+
+
 class PlatformTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

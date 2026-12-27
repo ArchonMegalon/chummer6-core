@@ -50,7 +50,8 @@ internal static partial class CareerAttributeAdvanceEditorProjector
 {
     internal sealed record AttributeFacts(
         CharacterCareerAttributeAdvanceQuote Quote,
-        int CalculatedTotalValue);
+        int CalculatedTotalValue,
+        IReadOnlyList<XElement> BurnedEdgeImprovements);
 
     private sealed record ImprovementFacts(
         XElement Element,
@@ -103,9 +104,19 @@ internal static partial class CareerAttributeAdvanceEditorProjector
         string? settingsCatalogJson,
         bool requireSavedTotalValueMatch,
         ICharacterSourceDataResolver? sourceDataResolver = null)
+        => ProjectFacts(xml, settingsCatalogJson, requireSavedTotalValueMatch, out _, sourceDataResolver);
+
+    internal static (
+        IReadOnlyList<AttributeFacts> Attributes,
+        int OmittedAttributeCount) ProjectFacts(
+        string xml,
+        string? settingsCatalogJson,
+        bool requireSavedTotalValueMatch,
+        out XDocument document,
+        ICharacterSourceDataResolver? sourceDataResolver = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(xml);
-        XDocument document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
+        document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace);
         XElement root = CareerActiveSkillAdvanceEditorProjector.RequireCharacterRoot(document);
         bool created = CareerActiveSkillAdvanceEditorProjector.ReadRequiredBool(root, "created");
         if (!created)
@@ -241,7 +252,11 @@ internal static partial class CareerAttributeAdvanceEditorProjector
                     settingsXmlDigest,
                     rules,
                     rawRuleState,
-                    attributeImprovements10691,
+                    // The biological MAG enable marker does not affect EDG.
+                    // Keep original saved elements for validated burn custody,
+                    // even when the other attributes use a filtered clone.
+                    identity.Kind == CharacterCareerAttributeKind.Edge
+                        ? improvements : attributeImprovements10691,
                     requireSavedTotalValueMatch,
                     out AttributeFacts facts))
             {
@@ -500,7 +515,9 @@ internal static partial class CareerAttributeAdvanceEditorProjector
                 return false;
             }
 
-            facts = new AttributeFacts(quote, calculatedTotalValue);
+            facts = new AttributeFacts(quote, calculatedTotalValue,
+                relevant.Where(static candidate => candidate.Source == "BurnedEdge")
+                    .Select(static candidate => candidate.Element).ToArray());
             return true;
         }
         catch (OverflowException)
@@ -648,10 +665,8 @@ internal static partial class CareerAttributeAdvanceEditorProjector
             bool enabled = ReadOptionalBool(improvement, "enabled", true);
             bool addToRating = ReadOptionalBool(improvement, "addtorating", false);
             string condition = ReadOptionalText(improvement, "condition", string.Empty);
-            bool careerActive = enabled
-                && !addToRating
-                && (condition.Length == 0
-                    || string.Equals(condition, "career", StringComparison.Ordinal));
+            bool careerActive = CharacterCareerAttributeAdvanceRules.IsCareerActiveImprovement(
+                enabled, addToRating, condition);
             bool targetExact = string.Equals(target, abbreviation, StringComparison.Ordinal);
             bool targetBase = string.Equals(
                 target,

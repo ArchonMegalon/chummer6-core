@@ -492,6 +492,74 @@ public class WorkspaceServiceTests
         Assert.AreEqual(receipt.ContentBase64, reexported.ContentBase64);
     }
 
+    [TestMethod]
+    public void Portable_envelope_errors_are_format_failures_before_storage()
+    {
+        WorkspaceService service = CreatePortableRoundTripService();
+        const string ruleset = "sr5";
+        WorkspaceImportResult original = service.Import(new(PortableRoundTripXml(ruleset), ruleset));
+        WorkspaceDocumentSnapshot before = service.GetWorkspace(original.Id).Value!;
+        string json = Encoding.UTF8.GetString(Convert.FromBase64String(service.Export(original.Id).Value!.ContentBase64));
+        var bundle = JsonNode.Parse(json)!.AsObject();
+        var native = bundle[nameof(DataExportBundle.NativeWorkspace)]!.AsObject();
+
+        void Reject(string text)
+        {
+            Assert.ThrowsExactly<FormatException>(() =>
+                service.Import(new(text, ruleset, WorkspaceDocumentFormat.Json)));
+            Assert.HasCount(1, service.List());
+            Assert.AreEqual(before, service.GetWorkspace(original.Id).Value);
+        }
+
+        Reject("{\"NativeWorkspace\":null," + json[1..]);
+        native[nameof(WorkspacePayloadEnvelope.Payload)] = "<character><gameedition>SR6</gameedition></character>";
+        Reject(bundle.ToJsonString());
+        native[nameof(WorkspacePayloadEnvelope.SchemaVersion)] = "unexpected";
+        Reject(bundle.ToJsonString());
+    }
+
+    [DataTestMethod]
+    [DataRow("sr4", "SR4A")]
+    [DataRow("sr5", "Shadowrun 5th Edition")]
+    [DataRow("sr6", "Shadowrun 6")]
+    public void Portable_envelope_requires_every_structural_edition_to_match(string ruleset, string alternate)
+    {
+        WorkspaceService service = CreatePortableRoundTripService();
+        string xml = PortableRoundTripXml(ruleset);
+        string marker = $"<gameedition>{ruleset.ToUpperInvariant()}</gameedition>";
+        string invalid = ruleset == "sr6" ? "SR5" : "SR6";
+        string good = $"<edition>{alternate}</edition>";
+        var original = service.Import(new(xml, ruleset));
+        var before = service.GetWorkspace(original.Id).Value!;
+        var bundle = JsonNode.Parse(Convert.FromBase64String(service.Export(original.Id).Value!.ContentBase64))!.AsObject();
+        var native = bundle[nameof(DataExportBundle.NativeWorkspace)]!.AsObject();
+        WorkspaceImportResult Import(string payload)
+        {
+            native[nameof(WorkspacePayloadEnvelope.Payload)] = payload;
+            return service.Import(new(bundle.ToJsonString(), ruleset, WorkspaceDocumentFormat.Json));
+        }
+
+        foreach (string fields in new[]
+        {
+            $"<edition>{invalid}</edition>", marker + $"<edition>{invalid}</edition>",
+            good + good, "<edition/>", "<edition>unknown</edition>",
+            $"<edition><name>{alternate}</name></edition>", $"<gameedition><id>{alternate}</id></gameedition>"
+        })
+            Assert.ThrowsExactly<FormatException>(() => Import(xml.Replace(marker, fields, StringComparison.Ordinal)));
+        Assert.ThrowsExactly<FormatException>(() => Import(marker));
+        Assert.ThrowsExactly<FormatException>(() => Import("<!DOCTYPE character>" + xml));
+        Assert.HasCount(1, service.List());
+        Assert.AreEqual(before, service.GetWorkspace(original.Id).Value);
+
+        foreach (string fields in new[] { good, good + marker, marker + $"<notes><edition>{invalid}</edition></notes>" })
+        {
+            string payload = xml.Replace(marker, fields, StringComparison.Ordinal);
+            WorkspaceImportResult imported = Import(payload);
+            Assert.AreEqual(ruleset, imported.RulesetId);
+            Assert.AreEqual(payload, service.GetWorkspace(imported.Id).Value!.Document.Content);
+        }
+    }
+
     [DataTestMethod]
     [DataRow("sr4")]
     [DataRow("sr5")]
@@ -586,8 +654,152 @@ public class WorkspaceServiceTests
         Assert.AreEqual("sr6", imported.RulesetId);
     }
 
-    private static WorkspaceService CreatePortableRoundTripService() => CreateWorkspaceService(
-        new InMemoryWorkspaceStore(),
+    [DataTestMethod]
+    [DataRow("sr4", "Shadowrun Fourth Edition")]
+    [DataRow("sr5", "5")]
+    [DataRow("sr6", "Shadowrun 6th Edition")]
+    public void Native_xml_import_preserves_supported_editions_in_fresh_service_roundtrips(string ruleset, string alternate)
+    {
+        string marker = $"<gameedition>{ruleset.ToUpperInvariant()}</gameedition>";
+        string alias = $"<edition> {alternate} </edition>";
+        string foreign = ruleset == "sr6" ? "SR5" : "SR6";
+        string[] fields =
+        [
+            "", // Explicit rulesets still support older markerless characters.
+            alias,
+            marker + alias,
+            alias + marker,
+            marker + $"<!-- <edition>{foreign}</edition> --><notes><edition>{foreign}</edition></notes>"
+                + $"<vendor:edition xmlns:vendor=\"urn:test:source\">{foreign}</vendor:edition>"
+        ];
+        foreach (string editions in fields)
+        {
+            string xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+                + PortableRoundTripXml(ruleset).Replace(marker, editions, StringComparison.Ordinal)
+                    .Replace("\n", "\r\n", StringComparison.Ordinal);
+            string[] selections = editions.Length == 0 ? [ruleset] : [ruleset, ""];
+            foreach (string selection in selections)
+            {
+                WorkspaceService source = CreatePortableRoundTripService();
+                WorkspaceImportResult original = source.Import(new(xml, selection));
+                Assert.AreEqual(ruleset, original.RulesetId);
+                Assert.AreEqual(xml, source.GetWorkspace(original.Id).Value!.Document.Content);
+                CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(xml),
+                    Convert.FromBase64String(source.Download(original.Id).Value!.ContentBase64));
+
+                WorkspaceExportReceipt exported = source.Export(original.Id).Value!;
+                WorkspaceService fresh = CreatePortableRoundTripService();
+                WorkspaceImportResult restored = fresh.Import(WorkspaceImportDocument.FromUtf8Bytes(
+                    Convert.FromBase64String(exported.ContentBase64), "", exported.Format));
+                WorkspaceDocumentSnapshot snapshot = fresh.GetWorkspace(restored.Id).Value!;
+                Assert.AreEqual(ruleset, restored.RulesetId);
+                Assert.AreEqual(WorkspaceDocumentFormat.NativeXml, snapshot.Document.Format);
+                Assert.AreEqual(xml, snapshot.Document.Content);
+                Assert.AreEqual(exported.ContentBase64, fresh.Export(restored.Id).Value!.ContentBase64);
+            }
+        }
+    }
+
+    [DataTestMethod]
+    [DataRow("sr4", false)]
+    [DataRow("sr5", false)]
+    [DataRow("sr6", false)]
+    [DataRow("sr4", true)]
+    [DataRow("sr5", true)]
+    [DataRow("sr6", true)]
+    public void Native_xml_import_rejects_invalid_editions_without_storage(string ruleset, bool scoped)
+    {
+        TrackingWorkspaceStore store = new();
+        WorkspaceService service = CreatePortableRoundTripService(store);
+        OwnerScope owner = new("native-edition-owner@example.com");
+        WorkspaceImportResult Import(string payload) => scoped
+            ? service.Import(owner, new(payload, ruleset))
+            : service.Import(new(payload, ruleset));
+        string xml = PortableRoundTripXml(ruleset);
+        WorkspaceImportResult original = Import(xml);
+        Assert.IsTrue((scoped
+            ? service.Save(owner, original.Id, original.ContentRevision)
+            : service.Save(original.Id, original.ContentRevision)).Success);
+        WorkspaceDocumentSnapshot ReadOriginal() => (scoped
+            ? service.GetWorkspace(owner, original.Id)
+            : service.GetWorkspace(original.Id)).Value!;
+        WorkspaceDocumentSnapshot before = ReadOriginal();
+        string marker = $"<gameedition>{ruleset.ToUpperInvariant()}</gameedition>";
+        string edition = $"<edition>{ruleset.ToUpperInvariant()}</edition>";
+        string foreign = ruleset == "sr6" ? "SR5" : "SR6";
+        string[] invalidFields =
+        [
+            $"<gameedition>{foreign}</gameedition>",
+            $"<edition>{foreign}</edition>",
+            marker + $"<edition>{foreign}</edition>",
+            $"<edition>{foreign}</edition>" + marker,
+            edition + $"<gameedition>{foreign}</gameedition>",
+            marker + marker,
+            edition + edition,
+            "<gameedition/>",
+            "<edition> </edition>",
+            "<gameedition>unsupported-private-edition</gameedition>",
+            "<edition>unsupported-private-edition</edition>",
+            marker + "<edition>unsupported-private-edition</edition>",
+            $"<edition><name>{ruleset}</name></edition>",
+            $"<gameedition><id>{ruleset}</id></gameedition>"
+        ];
+        string[] invalidPayloads =
+        [
+            .. invalidFields.Select(fields => xml.Replace(marker, fields, StringComparison.Ordinal)),
+            marker,
+            "<!DOCTYPE character>" + xml,
+            xml + "<character />",
+            xml.Replace("<character>", "<character xmlns=\"urn:foreign\">", StringComparison.Ordinal)
+        ];
+        foreach (string payload in invalidPayloads)
+        {
+            FormatException failure = Assert.ThrowsExactly<FormatException>(() => Import(payload));
+            Assert.IsFalse(failure.Message.Contains("unsupported-private-edition", StringComparison.Ordinal));
+            Assert.AreEqual(1, store.CreateCallCount, "Refused native XML must never reach either store creation overload.");
+            Assert.HasCount(1, scoped ? service.List(owner) : service.List());
+            Assert.AreEqual(before, ReadOriginal(), "Refused imports must preserve content and saved revisions.");
+        }
+    }
+
+    [DataTestMethod]
+    [DataRow(WorkspaceDocumentFormat.NativeXml, "custom opaque payload")]
+    [DataRow(WorkspaceDocumentFormat.NativeXml, "<custom><edition>unsupported</edition></custom>")]
+    [DataRow(WorkspaceDocumentFormat.NativeXml, "<character><edition>SR5</edition></character>")]
+    [DataRow(WorkspaceDocumentFormat.Json, "{\"edition\":\"unsupported\",\"name\":\"Codec Runner\"}")]
+    public void Native_edition_validation_preserves_custom_codec_payload_contracts(WorkspaceDocumentFormat format, string payload)
+    {
+        TrackingWorkspaceStore store = new();
+        RecordingWorkspaceCodec codec = new();
+        WorkspaceService service = new(store, new RulesetWorkspaceCodecResolver([codec]), new WorkspaceImportRulesetDetector());
+
+        WorkspaceImportResult imported = service.Import(new(payload, "sr6", format));
+
+        Assert.AreEqual(1, store.CreateCallCount);
+        Assert.AreEqual("sr6", imported.RulesetId);
+        Assert.AreEqual(payload, codec.LastSummaryEnvelope!.Payload);
+        WorkspaceDocument document = service.GetWorkspace(imported.Id).Value!.Document;
+        Assert.AreEqual(codec.PayloadKind, document.PayloadKind);
+        Assert.AreEqual(format, document.Format);
+        Assert.AreEqual(payload, document.Content);
+    }
+
+    [TestMethod]
+    public void Native_edition_validation_preserves_bootstrap_authority_before_storage()
+    {
+        TrackingWorkspaceStore store = new();
+        WorkspaceService service = CreatePortableRoundTripService(store);
+        string xml = PortableRoundTripXml("sr6").Replace("</character>", "<creationbootstrap /></character>", StringComparison.Ordinal);
+
+        InvalidOperationException failure = Assert.ThrowsExactly<InvalidOperationException>(
+            () => service.Import(new(xml, "sr5")));
+
+        StringAssert.Contains(failure.Message, "typed, resolver-bound atomic creation service");
+        Assert.AreEqual(0, store.CreateCallCount);
+    }
+
+    private static WorkspaceService CreatePortableRoundTripService(IWorkspaceStore? store = null) => CreateWorkspaceService(
+        store ?? new InMemoryWorkspaceStore(),
         new XmlCharacterFileQueries(new CharacterFileService()),
         new XmlCharacterSectionQueries(new CharacterSectionService()),
         new XmlCharacterMetadataCommands(new CharacterFileService()),
@@ -1048,6 +1260,109 @@ public class WorkspaceServiceTests
         Assert.AreEqual(7, codec.LastDownloadEnvelope.SchemaVersion);
         Assert.AreEqual("sr6/custom-payload", codec.LastDownloadEnvelope.PayloadKind);
         Assert.AreEqual(16, result.Value.DocumentLength);
+    }
+
+    [TestMethod]
+    [DataRow("Contact", true, true)]
+    [DataRow("contact", true, false)]
+    [DataRow(" CONTACT ", true, true)]
+    [DataRow("", true, false)]
+    [DataRow("", false, true)]
+    public void Sr5_export_contacts_match_live_sections_and_preserve_native_xml(
+        string contactType, bool includeType, bool linked)
+    {
+        const string contactId = "e75564a5-62c2-42de-9f2d-54f8d268b701";
+        string typeField = includeType ? $"<type>{contactType}</type>" : string.Empty;
+        string linkFields = linked ? """
+            <file>private/runner.chum5</file><relative>../runner.chum5</relative>
+            <chummercomplete><linkedcharacter><name>Linked Fixer</name><displayname>Runner snapshot</displayname>
+              <metatype>Elf</metatype><gender>Female</gender><age>32</age>
+            </linkedcharacter></chummercomplete>
+            """ : string.Empty;
+        string contacts = $$"""
+            <contacts>
+              <contact>{{typeField}}<guid>{{contactId}}</guid><name>Saved Fixer</name><role>Fixer</role>
+                <location>Seattle</location><connection>4</connection><loyalty>3</loyalty>
+                <notes>Private &amp; stable</notes><extra>Custom handle</extra>
+                <metatype>Human</metatype><sex>Male</sex><age>40</age><contacttype>Shadow Service</contacttype>
+                <preferredpayment>Favors</preferredpayment><hobbiesvice>Chess</hobbiesvice>
+                <personallife>Family</personallife><groupname>Street network</groupname>
+                <group>False</group><free>True</free><family>True</family><blackmail>False</blackmail>
+                {{linkFields}}
+                <vendor:opaque xmlns:vendor="urn:test:contacts">keep native relationship state</vendor:opaque>
+              </contact>
+              <contact><type>eNeMy</type><guid>enemy-id</guid><name>Enemy</name><notes>Enemy-only notes</notes></contact>
+              <contact><type> pEt </type><guid>pet-id</guid><name>Pet</name><notes>Pet-only notes</notes></contact>
+              <contact><type>Unknown</type><guid>unknown-id</guid><name>Unknown relationship</name></contact>
+            </contacts>
+            """;
+        string xml = PortableRoundTripXml(RulesetDefaults.Sr5)
+            .Replace("</character>", contacts + "</character>", StringComparison.Ordinal);
+        var sections = new CharacterSectionService();
+        CharacterContactsSection expected = sections.ParseContacts(xml);
+        Assert.AreEqual(1, expected.Count);
+        WorkspaceService service = CreatePortableRoundTripService();
+        WorkspaceImportResult imported = service.Import(new WorkspaceImportDocument(xml, RulesetDefaults.Sr5));
+        WorkspaceDocumentSnapshot before = service.GetWorkspace(imported.Id).Value!;
+
+        CommandResult<WorkspaceExportReceipt> result = service.Export(imported.Id);
+
+        Assert.IsTrue(result.Success);
+        Assert.IsNotNull(result.Value);
+        DataExportBundle bundle = JsonSerializer.Deserialize<DataExportBundle>(
+            Convert.FromBase64String(result.Value.ContentBase64))!;
+        Assert.IsNotNull(bundle.Contacts);
+        Assert.AreEqual(1, bundle.Contacts.Count);
+        Assert.HasCount(1, bundle.Contacts.Contacts);
+        CharacterContactSummary contact = bundle.Contacts.Contacts.Single();
+        Assert.AreEqual(expected.Contacts.Single(), contact);
+        Assert.AreEqual(contactId, contact.Guid);
+        Assert.AreEqual("Private & stable", contact.Notes);
+        Assert.AreEqual("Custom handle", contact.CustomName);
+        Assert.AreEqual(4, contact.Connection);
+        Assert.AreEqual(3, contact.Loyalty);
+        Assert.AreEqual(linked ? "Linked Fixer" : "Saved Fixer", contact.Name);
+        Assert.AreEqual(linked ? "Elf" : "Human", contact.Metatype);
+        Assert.AreEqual(linked ? "Female" : "Male", contact.Gender);
+        Assert.AreEqual(linked ? "32" : "40", contact.Age);
+        Assert.IsNotNull(contact.LinkedCharacter);
+        Assert.AreEqual(linked, contact.LinkedCharacter.IsLinked);
+        Assert.AreEqual(linked, contact.LinkedCharacter.IdentityResolved);
+        Assert.AreEqual(linked ? "Runner snapshot" : string.Empty, contact.LinkedCharacter.DisplayName);
+        Assert.AreEqual(linked ? "private/runner.chum5" : string.Empty, contact.LinkedCharacter.FileName);
+        Assert.AreEqual(linked ? "../runner.chum5" : string.Empty, contact.LinkedCharacter.RelativeFileName);
+        if (linked)
+        {
+            Assert.IsFalse(contact.IdentityEditable);
+        }
+
+        Assert.IsNotNull(bundle.NativeWorkspace);
+        Assert.AreEqual(before.Document.PayloadEnvelope, bundle.NativeWorkspace);
+        Assert.AreEqual(xml, bundle.NativeWorkspace.Payload);
+        WorkspaceDocumentSnapshot after = service.GetWorkspace(imported.Id).Value!;
+        Assert.AreEqual(before.Document.PayloadEnvelope, after.Document.PayloadEnvelope);
+        Assert.AreEqual(before.ContentRevision, after.ContentRevision);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("<contacts/>")]
+    [DataRow("<contacts><contact><type>Enemy</type><name>Enemy</name></contact><contact><type>Pet</type><name>Pet</name></contact></contacts>")]
+    public void Sr5_export_has_an_empty_contacts_section_without_contact_records(string contacts)
+    {
+        string xml = PortableRoundTripXml(RulesetDefaults.Sr5)
+            .Replace("</character>", contacts + "</character>", StringComparison.Ordinal);
+        Sr5WorkspaceCodec codec = new(
+            new XmlCharacterFileQueries(new CharacterFileService()),
+            new XmlCharacterSectionQueries(new CharacterSectionService()),
+            new XmlCharacterMetadataCommands(new CharacterFileService()));
+
+        DataExportBundle bundle = codec.BuildExportBundle(
+            new WorkspacePayloadEnvelope(RulesetDefaults.Sr5, Sr5WorkspaceCodec.SchemaVersion, Sr5WorkspaceCodec.Sr5PayloadKind, xml));
+
+        Assert.IsNotNull(bundle.Contacts);
+        Assert.AreEqual(0, bundle.Contacts.Count);
+        Assert.HasCount(0, bundle.Contacts.Contacts);
     }
 
     [TestMethod]

@@ -212,7 +212,7 @@ public sealed partial class FileWorkspaceStore : ICharacterAfterRunRewardCurrent
             if (readmission.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution
                 || readmission.Blockers.Count != 0)
                 return new(CharacterAfterRunRewardOutcome.Unavailable, Error: "reward_proposed_environment_unavailable");
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var snapshot = new WorkspaceContinuationSnapshot(stamp.Owner.NormalizedValue,
                 new(saved.Id, document, proposed.LastUpdatedUtc, proposed.ContentRevision, proposed.SavedRevision), []);
             record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion,

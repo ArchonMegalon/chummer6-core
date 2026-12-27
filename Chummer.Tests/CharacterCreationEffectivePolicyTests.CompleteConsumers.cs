@@ -142,6 +142,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var retainedRequest = Complete6237_Request(inputs);
         var retainedSpells = retainedRequest.Selections.MagicSelections.Spells.ToList();
         Assert.IsTrue(retainedSpells.Count > 0);
+        var retainedSpell = retainedSpells[0];
         retainedRequest = retainedRequest with { Selections = retainedRequest.Selections with
             { MagicSelections = retainedRequest.Selections.MagicSelections with { Spells = retainedSpells } } };
         var execution = prepared.Execution.Resolve(inputs, retainedRequest, default);
@@ -160,7 +161,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             evaluations++;
             return CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request);
         }
-        execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        var first = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
         execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
         Assert.AreEqual(1, evaluations);
         if (mutateRequest) retainedSpells.RemoveAt(0);
@@ -172,6 +173,40 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(supplied, JsonSerializer.Serialize(new { inputs, request }));
         execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
         Assert.AreEqual(2, evaluations);
+
+        if (mutateRequest) retainedSpells.Insert(0, retainedSpell);
+        else (sources[0], sources[1]) = (sources[1], sources[0]);
+        var restored = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
+        Assert.AreEqual(3, evaluations, "Restoring the original graph must not borrow the latest snapshot.");
+        Assert.AreEqual(JsonSerializer.Serialize(first), JsonSerializer.Serialize(restored));
+
+        CharacterCreationCompleteAssessment EvaluateRetained()
+        {
+            evaluations++;
+            return CharacterCreationCompleteAssessmentService.FromFullAuthority(execution.Inputs, retainedRequest);
+        }
+        var aliased = execution.FullAuthorityDiagnostic(execution.Inputs, retainedRequest, EvaluateRetained);
+        Assert.AreEqual(3, evaluations, "The execution's exact graphs may reuse an equivalent stable snapshot.");
+        Assert.AreEqual(JsonSerializer.Serialize(restored), JsonSerializer.Serialize(aliased));
+        if (mutateRequest) retainedSpells.RemoveAt(0);
+        else (sources[0], sources[1]) = (sources[1], sources[0]);
+        var changed = execution.FullAuthorityDiagnostic(execution.Inputs, retainedRequest, EvaluateRetained);
+        Assert.AreEqual(4, evaluations, "Aliased arguments still need fresh graph checks on each access.");
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(
+            execution.Inputs, retainedRequest)), JsonSerializer.Serialize(changed));
+        execution.FullAuthorityDiagnostic(execution.Inputs, retainedRequest, EvaluateRetained);
+        Assert.AreEqual(4, evaluations);
+
+        if (mutateRequest) retainedSpells.Insert(0, retainedSpell);
+        else (sources[0], sources[1]) = (sources[1], sources[0]);
+        var restoredAliased = execution.FullAuthorityDiagnostic(execution.Inputs, retainedRequest, EvaluateRetained);
+        Assert.AreEqual(5, evaluations, "Restored aliased graphs must replace the mutated snapshot.");
+        Assert.AreEqual(JsonSerializer.Serialize(aliased), JsonSerializer.Serialize(restoredAliased));
+        execution.FullAuthorityDiagnostic(execution.Inputs, retainedRequest, EvaluateRetained);
+        Assert.AreEqual(5, evaluations);
+        Assert.AreEqual(snapshot, execution.Inputs.SnapshotDigest);
+        Assert.AreEqual(policy, execution.Inputs.EffectivePolicy.PolicyDigest);
+        Assert.AreEqual(supplied, JsonSerializer.Serialize(new { inputs, request }));
     }
 
     [TestMethod]
@@ -186,9 +221,15 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var prepared = PrepareSourcebooks800(context);
         var spells = prepared.Inputs.Magic.Selections.Spells.ToList();
         Assert.IsTrue(spells.Count > 0);
+        var spell = spells[0];
         var inputs = prepared.Inputs with
             { Magic = prepared.Inputs.Magic with { Selections = prepared.Inputs.Magic.Selections with { Spells = spells } } };
         var request = Complete6237_Request(inputs);
+        var retainedSpells = request.Selections.MagicSelections.Spells.ToList();
+        Assert.IsTrue(retainedSpells.Count > 0);
+        var retainedSpell = retainedSpells[0];
+        request = request with { Selections = request.Selections with
+            { MagicSelections = request.Selections.MagicSelections with { Spells = retainedSpells } } };
         var execution = prepared.Execution.Resolve(inputs, request, default);
         Assert.IsNotNull(execution);
         var sources = execution.Inputs.EffectivePolicy!.Sources as IList<CharacterCreationPolicySource>;
@@ -221,6 +262,52 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(prepared.Inputs.SnapshotDigest, inputs.SnapshotDigest);
         Assert.AreEqual(prepared.Inputs.SnapshotDigest, execution.Inputs.SnapshotDigest);
         Assert.AreEqual(requestBefore, JsonSerializer.Serialize(request));
+
+        if (mutateExecution) (sources[0], sources[1]) = (sources[1], sources[0]);
+        else spells.Insert(0, spell);
+        string retainedBefore = JsonSerializer.Serialize(execution.Inputs);
+        void MutateRetained()
+        {
+            if (mutateExecution) (sources[0], sources[1]) = (sources[1], sources[0]);
+            else retainedSpells.RemoveAt(0);
+        }
+        void RestoreRetained()
+        {
+            if (mutateExecution) (sources[0], sources[1]) = (sources[1], sources[0]);
+            else retainedSpells.Insert(0, retainedSpell);
+        }
+        bool mutateDuringEvaluation = true;
+        CharacterCreationCompleteAssessment EvaluateRetained()
+        {
+            evaluations++;
+            if (mutateDuringEvaluation && !afterEvaluation) MutateRetained();
+            var result = CharacterCreationCompleteAssessmentService.FromFullAuthority(execution.Inputs, request);
+            if (mutateDuringEvaluation && afterEvaluation) MutateRetained();
+            mutateDuringEvaluation = false;
+            return result;
+        }
+        execution.FullAuthorityDiagnostic(execution.Inputs, request, EvaluateRetained);
+        Assert.AreEqual(3, evaluations);
+        var stableAliased = execution.FullAuthorityDiagnostic(execution.Inputs, request, EvaluateRetained);
+        Assert.AreEqual(4, evaluations, "Mutation during evaluation must not cache under the resulting aliased graph.");
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(
+            execution.Inputs, request)), JsonSerializer.Serialize(stableAliased));
+        execution.FullAuthorityDiagnostic(execution.Inputs, request, EvaluateRetained);
+        Assert.AreEqual(4, evaluations);
+
+        RestoreRetained();
+        mutateDuringEvaluation = true;
+        execution.FullAuthorityDiagnostic(execution.Inputs, request, EvaluateRetained);
+        Assert.AreEqual(5, evaluations);
+        RestoreRetained();
+        var restoredAliased = execution.FullAuthorityDiagnostic(execution.Inputs, request, EvaluateRetained);
+        Assert.AreEqual(6, evaluations, "Mutation during evaluation must not cache under the restored original graph.");
+        Assert.AreEqual(JsonSerializer.Serialize(CharacterCreationCompleteAssessmentService.FromFullAuthority(
+            execution.Inputs, request)), JsonSerializer.Serialize(restoredAliased));
+        execution.FullAuthorityDiagnostic(execution.Inputs, request, EvaluateRetained);
+        Assert.AreEqual(6, evaluations);
+        Assert.AreEqual(retainedBefore, JsonSerializer.Serialize(execution.Inputs));
+        Assert.AreEqual(requestBefore, JsonSerializer.Serialize(request));
     }
 
     [TestMethod]
@@ -236,29 +323,34 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsNotNull(execution);
         using var canonicalReuse = Complete6237_BeginReplayCanonicalReuse(replay);
         int evaluations = 0;
-        CharacterCreationCompleteAssessment Evaluate()
+        foreach (var currentInputs in new[] { inputs, execution.Inputs })
         {
-            evaluations++;
-            return CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request);
+            CharacterCreationCompleteAssessment Evaluate()
+            {
+                evaluations++;
+                return CharacterCreationCompleteAssessmentService.FromFullAuthority(currentInputs, request);
+            }
+            var first = execution.FullAuthorityDiagnostic(currentInputs, request, Evaluate);
+            string expected = JsonSerializer.Serialize(first);
+            var firstRows = first.Obligations as IList<CharacterCreationCompleteObligation>;
+            Assert.IsNotNull(firstRows);
+            Assert.IsTrue(firstRows.Count > 1);
+            firstRows[0] = firstRows[0] with { AuthorityDigest = "mutated-returned-obligation" };
+            Assert.AreNotEqual(expected, JsonSerializer.Serialize(first));
+            var second = execution.FullAuthorityDiagnostic(currentInputs, request, Evaluate);
+            Assert.AreEqual(expected, JsonSerializer.Serialize(second));
+            Assert.AreNotSame(first.Obligations, second.Obligations);
+            var secondRows = second.Obligations as IList<CharacterCreationCompleteObligation>;
+            Assert.IsNotNull(secondRows);
+            secondRows[0] = secondRows[0] with { AuthorityDigest = "mutated-restored-obligation" };
+            Assert.AreNotEqual(expected, JsonSerializer.Serialize(second));
+            var third = execution.FullAuthorityDiagnostic(currentInputs, request, Evaluate);
+            Assert.AreEqual(expected, JsonSerializer.Serialize(third));
+            Assert.AreNotSame(second.Obligations, third.Obligations);
+            Assert.AreEqual(1, evaluations, "Fresh returns and restored hits, including aliased arguments, must be detached.");
+            Assert.AreEqual(CharacterCreationCompletePhase.Authority, third.Phase);
+            Assert.IsFalse(third.SatisfiesComplete);
         }
-        var first = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
-        string expected = JsonSerializer.Serialize(first);
-        var firstRows = first.Obligations as IList<CharacterCreationCompleteObligation>;
-        Assert.IsNotNull(firstRows);
-        Assert.IsTrue(firstRows.Count > 1);
-        firstRows[0] = firstRows[1];
-        var second = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
-        Assert.AreEqual(expected, JsonSerializer.Serialize(second));
-        Assert.AreNotSame(first.Obligations, second.Obligations);
-        var secondRows = second.Obligations as IList<CharacterCreationCompleteObligation>;
-        Assert.IsNotNull(secondRows);
-        secondRows[0] = secondRows[1];
-        var third = execution.FullAuthorityDiagnostic(inputs, request, Evaluate);
-        Assert.AreEqual(expected, JsonSerializer.Serialize(third));
-        Assert.AreNotSame(second.Obligations, third.Obligations);
-        Assert.AreEqual(1, evaluations, "Both the first return and deserialized cache hits must be detached.");
-        Assert.AreEqual(CharacterCreationCompletePhase.Authority, third.Phase);
-        Assert.IsFalse(third.SatisfiesComplete);
     }
 
     private static ReadyContext Complete6237_Context()

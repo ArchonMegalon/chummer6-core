@@ -951,6 +951,7 @@ public sealed partial class FileWorkspaceStore :
         // do not carry this original across source recovery or publication callbacks.
         var careerOriginal = disposition == WorkspaceWriteDisposition.ReplaceExisting
             ? ReadPrivateRecord(normalizedPath) : null;
+        ValidateNaturalRecoveryMutation(normalizedPath, careerOriginal, record);
         ValidateImplantCommerceWrite(careerOriginal, record, admittedImplantCommerceReceipt);
         ValidateSpiritFetteringWrite(careerOriginal, record, admittedSpiritFetteringReceipt);
         ValidateFreeSpriteConversionWrite(careerOriginal, record, admittedFreeSpriteConversionReceipt);
@@ -967,13 +968,49 @@ public sealed partial class FileWorkspaceStore :
         // Historical validation always uses the private committed observation.
         // Live Apply authority is checked by the caller's precommit callback.
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
-        if (!TryMaterializeRecord(record, out var candidate, out var candidateRevision, out _, out _)
-            || !CharacterCreationCompletionTransaction.IsValidCurrentDocument(candidate, candidateRevision, authorityRecovery)
-            || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(candidate, candidateRevision)
-            || (recovery is not null || campaignTagged) && !WorkspaceAuxiliaryStateIntegrity.IsValidShape(
-                record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
-                    : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId, candidateRevision, candidate.AuxiliaryState, authorityRecovery, cancellation))
+        if (!TryMaterializeRecord(record, out var candidate, out var candidateRevision, out _, out _))
             throw new IOException("Completion result does not match its archived identity.");
+        bool validateShape = recovery is not null || campaignTagged;
+        // Only a later native V4 completion can share this call's archive
+        // projection with its current identity check. The combined validator
+        // also binds the exact document, archive and receipt; nothing is cached.
+        bool validateTogether = validateShape && disposition == WorkspaceWriteDisposition.ReplaceExisting
+            && candidate.RulesetId == "sr5"
+            && candidate.AuxiliaryState is
+            {
+                CharacterCreationFinalizationArchive.CompletionAuthority.Schema: CharacterCreationCompletionAuthority.SchemaV4,
+                CharacterCreationFinalizationReceipts: { Count: 1 } completionReceipts,
+                CharacterCreationCompletionDrafts: null,
+                CharacterCreationFoundationDraft: null,
+                CharacterCreationPrerequisiteDraft: null,
+                CharacterCreationAttributesDraft: null,
+                CharacterCreationSkillsDraft: null,
+                CharacterCreationMagicResonanceDraft: null,
+                CharacterCreationQualitiesDraft: null,
+                CharacterCreationResourcesDraft: null,
+                CharacterCreationGearDraft: null,
+                CharacterCreationContactsDraft: null,
+                CharacterCreationLifestylesDraft: null,
+                CharacterCreationLoadoutDraft: null,
+                CharacterCreationAugmentationDraft: null,
+                Sr6CreationFinalizationArchive: null
+            }
+            && completionReceipts[0]?.Receipt is { CompletionAuthorityDigest: not null } completionReceipt
+            && candidateRevision > completionReceipt.ContentRevision;
+        if ((!validateTogether && !CharacterCreationCompletionTransaction.IsValidCurrentDocument(candidate, candidateRevision, authorityRecovery))
+            || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(candidate, candidateRevision))
+            throw new IOException("Completion result does not match its archived identity.");
+        if (validateShape)
+        {
+            var workspaceId = record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
+                : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId;
+            if (!(validateTogether
+                    ? WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
+                        workspaceId, candidateRevision, candidate, authorityRecovery, cancellation)
+                    : WorkspaceAuxiliaryStateIntegrity.IsValidShape(
+                        workspaceId, candidateRevision, candidate.AuxiliaryState, authorityRecovery, cancellation)))
+                throw new IOException("Completion result does not match its archived identity.");
+        }
         using var completionObservation = completionReadback is null
             || disposition != WorkspaceWriteDisposition.ReplaceExisting || beforeTargetReplace is null ? null
             : CharacterCreationCompletionTransaction.ObserveCompletionWrite(this, completionCampaign, authorityRecovery, candidate);
@@ -3347,12 +3384,23 @@ public sealed partial class FileWorkspaceStore :
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
     }
 
+    static partial void GuardPendingRecoveryTempCleanup(string path)
+    {
+        RequirePendingRecoveryTempCleanup(path);
+    }
+
     private static void RemoveStaleTempFiles(string path)
     {
         string directory = Path.GetDirectoryName(path)!;
         string pattern = Path.GetFileName(path) + TempFileMarker + "*";
-        foreach (string tempPath in Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly)
-                     .OrderBy(candidate => candidate, PathComparer))
+        string[] temporaries = Directory.EnumerateFiles(directory, pattern, SearchOption.TopDirectoryOnly)
+            .OrderBy(candidate => candidate, PathComparer).ToArray();
+        if (temporaries.Length == 0) return;
+        // Classify the whole publication before deleting even the first file.
+        // The caller already holds the workspace lease, including display reads
+        // and auxiliary writers that bypass acquisition-time cleanup.
+        GuardPendingRecoveryTempCleanup(path);
+        foreach (string tempPath in temporaries)
         {
             ThrowIfLinkOrReparsePoint(tempPath, "workspace temporary file");
             File.Delete(tempPath);

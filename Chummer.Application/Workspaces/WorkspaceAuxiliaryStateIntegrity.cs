@@ -37,8 +37,14 @@ public static class WorkspaceAuxiliaryStateIntegrity
     // exact document. Nested draft history keeps its own shape-only checks.
     public static bool IsValidShapeAndCurrentCompletion(CharacterWorkspaceId workspaceId,
         long currentContentRevision, WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery)
+        => IsValidShapeAndCurrentCompletion(workspaceId, currentContentRevision, document, recovery,
+            CancellationToken.None);
+
+    public static bool IsValidShapeAndCurrentCompletion(CharacterWorkspaceId workspaceId,
+        long currentContentRevision, WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery,
+        CancellationToken cancellationToken)
         => ValidateShape(workspaceId, currentContentRevision, document.AuxiliaryState, recovery,
-            CancellationToken.None, null, document);
+            cancellationToken, null, document);
 
     private static bool ValidateShape(CharacterWorkspaceId workspaceId, long currentContentRevision,
         WorkspaceDocumentAuxiliaryState state, ICharacterCreationRuleSourceRecovery? recovery,

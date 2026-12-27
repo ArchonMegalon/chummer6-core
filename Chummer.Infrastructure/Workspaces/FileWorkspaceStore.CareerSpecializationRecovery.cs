@@ -172,7 +172,7 @@ public sealed partial class FileWorkspaceStore
                 _retainedCharacterQueries!, after, cancellationToken);
             if (readmission.AfterCapture is not { } capture || readmission.AfterExecution is not { } execution || readmission.Blockers.Count != 0)
                 return new(CharacterCareerSpecializationOutcome.Unavailable, Error: "specialization_after_current_admission_unavailable");
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var snapshot = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
                 new(saved.Id, document, saved.LastUpdatedUtc, saved.ContentRevision, saved.SavedRevision), []);
             record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion,

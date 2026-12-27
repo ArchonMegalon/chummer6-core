@@ -4,8 +4,6 @@ using Chummer.Contracts.Api;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
-using System.Text;
-using System.Xml;
 using System.Xml.Linq;
 
 namespace Chummer.Rulesets.Sr5;
@@ -52,7 +50,18 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
 
     public object ParseSection(string sectionId, WorkspacePayloadEnvelope envelope)
     {
-        return _characterSectionQueries.ParseSection(sectionId, new CharacterDocument(ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml)));
+        string? rulesetId = RulesetDefaults.NormalizeOptional(envelope.RulesetId);
+        if ((string.Equals(sectionId?.Trim(), "attributes", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(sectionId?.Trim(), "attributedetails", StringComparison.OrdinalIgnoreCase))
+            && rulesetId is not null && rulesetId != RulesetId)
+        {
+            throw new System.Xml.XmlException("The attribute projection envelope conflicts with the SR5 codec.");
+        }
+
+        return _characterSectionQueries.ParseSection(sectionId!, new CharacterDocument(ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml))
+        {
+            ProjectionRulesetId = rulesetId ?? RulesetId
+        });
     }
 
     public object ParseSection(string sectionId, WorkspaceStoredDocument observation)
@@ -97,10 +106,7 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
         WorkspaceDocumentFormat format)
     {
         string xml = ToXmlContent(envelope.Payload, format);
-        Encoding encoding = GetDownloadEncoding(xml);
-        byte[] contentBytes = encoding.CodePage == Encoding.UTF8.CodePage
-            ? encoding.GetBytes(xml)
-            : [.. encoding.GetPreamble(), .. encoding.GetBytes(xml)];
+        byte[] contentBytes = NativeWorkspaceXml.EncodeForDownload(xml);
         string contentBase64 = Convert.ToBase64String(contentBytes);
         string fileName = format switch
         {
@@ -117,27 +123,10 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
             RulesetId: RulesetDefaults.NormalizeOptional(envelope.RulesetId) ?? RulesetDefaults.Sr5);
     }
 
-    private static Encoding GetDownloadEncoding(string xml)
-    {
-        // Preserve the XML text, including its declaration, rather than reserializing it.
-        if (!xml.StartsWith("<?xml", StringComparison.Ordinal)
-            || xml.Length <= 5 || !char.IsWhiteSpace(xml[5]))
-        {
-            return new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-        }
-
-        using XmlReader reader = XmlReader.Create(new StringReader(xml));
-        reader.Read();
-        return Encoding.GetEncoding(
-            reader.GetAttribute("encoding") ?? "utf-8",
-            EncoderFallback.ExceptionFallback,
-            DecoderFallback.ExceptionFallback);
-    }
-
     public DataExportBundle BuildExportBundle(WorkspacePayloadEnvelope envelope)
     {
         string xml = ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml);
-        if (TryBuildSinglePassExportBundle(xml, out DataExportBundle? bundle) && bundle is not null)
+        if (TryBuildSinglePassExportBundle(xml, envelope, out DataExportBundle? bundle) && bundle is not null)
         {
             return bundle with
             {
@@ -157,7 +146,8 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
             Lifestyles: TryParseExportSection<CharacterLifestylesSection>("lifestyles", envelope));
     }
 
-    private static bool TryBuildSinglePassExportBundle(string xml, out DataExportBundle? bundle)
+    private bool TryBuildSinglePassExportBundle(
+        string xml, WorkspacePayloadEnvelope envelope, out DataExportBundle? bundle)
     {
         try
         {
@@ -180,11 +170,12 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
                 Summary: summary,
                 Profile: profile,
                 Progress: progress,
-                Attributes: BuildAttributesSection(character),
+                Attributes: TryParseExportSection<CharacterAttributesSection>("attributes", envelope),
                 Skills: BuildSkillsSection(character),
                 Inventory: BuildInventorySection(character),
                 Qualities: BuildQualitiesSection(character),
-                Contacts: BuildContactsSection(character));
+                // Preserve relationship filtering, linked identity and edit authority.
+                Contacts: TryParseExportSection<CharacterContactsSection>("contacts", envelope));
             return true;
         }
         catch
@@ -253,21 +244,6 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
             ResEnabled: ParseBool(ReadValue(character, "resenabled")),
             DepEnabled: ParseBool(ReadValue(character, "depenabled")));
 
-    private static CharacterAttributesSection BuildAttributesSection(XElement character)
-    {
-        CharacterAttributeSummary[] attributes = character
-            .Element("attributes")?
-            .Elements("attribute")
-            .Select(attribute => new CharacterAttributeSummary(
-                Name: ReadValue(attribute, "name"),
-                BaseValue: ParseInt(ReadValue(attribute, "base")),
-                TotalValue: ParseInt(ReadValue(attribute, "totalvalue"))))
-            .ToArray()
-            ?? [];
-
-        return new CharacterAttributesSection(attributes.Length, attributes);
-    }
-
     private static CharacterSkillsSection BuildSkillsSection(XElement character)
     {
         CharacterSkillSummary[] skills = character
@@ -331,23 +307,6 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
             ?? [];
 
         return new CharacterQualitiesSection(qualities.Length, qualities);
-    }
-
-    private static CharacterContactsSection BuildContactsSection(XElement character)
-    {
-        CharacterContactSummary[] contacts = character
-            .Element("contacts")?
-            .Elements("contact")
-            .Select(contact => new CharacterContactSummary(
-                Name: ReadValue(contact, "name"),
-                Role: ReadValue(contact, "role"),
-                Location: ReadValue(contact, "location"),
-                Connection: ParseInt(ReadValue(contact, "connection")),
-                Loyalty: ParseInt(ReadValue(contact, "loyalty"))))
-            .ToArray()
-            ?? [];
-
-        return new CharacterContactsSection(contacts.Length, contacts);
     }
 
     private TSection? TryParseExportSection<TSection>(string sectionId, WorkspacePayloadEnvelope envelope)

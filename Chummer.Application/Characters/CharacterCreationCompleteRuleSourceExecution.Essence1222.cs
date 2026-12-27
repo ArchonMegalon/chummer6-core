@@ -93,6 +93,8 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         if (consumer != CharacterCreationSettingConsumer.None || setting.Key != CharacterCreationObservedSetting.Opaque
             || setting.State != CharacterCreationSettingObservationState.Opaque || setting.ValueDigest is not null
             || policy.SettingObservations is not { } observations
+            || !CharacterCreationCompletionDraftTransaction.MayMatchProfileSettingCandidate(
+                source, setting.SourceValueDigest, ProfileSettingCandidateKind.EssenceFormat)
             || !TryReadProfileSettingCandidate3320(source, out var profile)) return false;
         var leaves = profile!.Elements().Where(row => row.Name.LocalName == "essenceformat").ToArray();
         if (leaves is not [var leaf] || leaf.Name != "essenceformat" || leaf.HasAttributes

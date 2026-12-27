@@ -38,7 +38,13 @@ public enum CharacterDocumentFormat
 
 public sealed record CharacterDocument(
     string Content,
-    CharacterDocumentFormat Format = CharacterDocumentFormat.Chum5Xml);
+    CharacterDocumentFormat Format = CharacterDocumentFormat.Chum5Xml)
+{
+    // Read-only edition context from the containing workspace. This is not a
+    // character field or mutation authority and must not enter portable archives.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ProjectionRulesetId { get; init; }
+}
 
 [Obsolete("Use CharacterDocument instead.")]
 public sealed record CharacterXmlDocument(

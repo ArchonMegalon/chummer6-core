@@ -110,7 +110,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             if (!preview && command is null) { CheckRead(); return prior; }
             if (saved.ContentRevision != request.ExpectedContentRevision || saved.SavedRevision != saved.ContentRevision)
                 return WizardRefused("Save or reopen the exact reviewed runner revision before this action.");
-            string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
+            var original = ReadPrivateRecord(path);
+            if (request.Action is not WorkspaceDrugDoseInspect && HasPendingNaturalRecoveryMutation(path, original))
+                return WizardRefused("Resolve natural recovery before editing this runner.");
+            string before = CharacterCreationFinalizationDigest.Compute(original);
             string? slot = ReadContinuationSlotUnderLease(path);
             string binding = WorkspaceWizardTransaction.Hash(new { before, slot, expected, request,
                 current.Capture.IntegrityDigest, current.Execution.ExecutionProfile, current.Execution.ExecutionProfileFingerprint,
@@ -173,7 +176,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             if (!IsValidAuxiliaryState(saved.Id, proposed.ContentRevision, replacement.AuxiliaryState, current.Recovery)) return WizardRefused();
             var record = BuildPersistedRecord(replacement, proposed.ContentRevision, proposed.SavedRevision,
                 saved.LocalHistory!, ledger, saved.DelegatedGmHistorySegmentStarts);
-            current.Recovery.RetainAdmittedCapture(new(capture, _retainedCharacterQueries!), capture.IntegrityDigest);
+            current.RetainEditCapture(capture);
             var continuation = new WorkspaceContinuationSnapshot(expected.Owner.NormalizedValue,
                 new(saved.Id, proposed.Document, proposed.LastUpdatedUtc, proposed.ContentRevision, proposed.SavedRevision), []);
             record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion,
@@ -238,7 +241,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             => codec.ParseSection("conditionmonitor", observation) as CharacterConditionMonitorSection
                 ?? throw new InvalidOperationException("Current condition authority is unavailable.");
         var monitor = ReadCondition(saved);
-        string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
+        var original = ReadPrivateRecord(path);
+        if (HasPendingNaturalRecoveryMutation(path, original))
+            return WizardRefused("Resolve natural recovery before editing this runner.");
+        string before = CharacterCreationFinalizationDigest.Compute(original);
         string? slot = ReadContinuationSlotUnderLease(path);
         string binding = WorkspaceWizardTransaction.Hash(new { before, slot, expected, request, monitor,
             Runtime = typeof(WorkspaceWizardTransaction).Module.ModuleVersionId });

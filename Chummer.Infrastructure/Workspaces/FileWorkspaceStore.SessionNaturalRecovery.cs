@@ -159,9 +159,7 @@ public sealed partial class FileWorkspaceStore
             throw new IOException("recovery_no_effect_divergence");
         var next = plan.NoEffect is not null ? archive : SealRecoveryContinuations5472(archive.Entries.Select(x => ReferenceEquals(x, plan)
             ? x with { NoEffect = result } : x).ToArray());
-        byte[] nextBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(next, SessionPlayEncoding.Json);
-        if (nextBytes.Length > 16 * 1024 * 1024)
-            throw new IOException("recovery_original_capacity");
+        byte[] nextBytes = EncodeOriginalArchive5472(next, 16 * 1024 * 1024);
         byte[]? resumableBytes = original.NoEffect is not null && plan.NoEffect is null ? nextBytes : null;
         string? retained = RequireRecoveryPublicationAbsent(path, resumableBytes);
         RecoveryOwner(owners, lease, stamp);
@@ -169,24 +167,32 @@ public sealed partial class FileWorkspaceStore
         RecoveryOwner(owners, lease, stamp);
         if (plan.NoEffect is null)
         {
-            // Both leases still exclude publishers. Recheck before consuming only this exact
-            // acknowledgement temporary; the normal writer must not clean up other evidence.
-            if (ReadRecoveryContinuationArchive5472(path).Digest != archive.Digest
-                || RequireRecoveryPublicationAbsent(path, resumableBytes) != retained)
-                throw new IOException("recovery_no_effect_divergence");
-            if (retained is not null) DeleteRegularFileIfPresent(retained, "Recovery no-effect acknowledgement temporary");
-            RequireRecoveryPublicationAbsent(path);
-            WriteOriginalArchive5472(path + RecoveryContinuationSuffix5472, next, 16 * 1024 * 1024);
+            ConsumeRecoveryAcknowledgementTemporary(path, archive, resumableBytes, retained);
+            WriteEncodedOriginalArchive5472(path + RecoveryContinuationSuffix5472, nextBytes);
             if (ReadRecoveryContinuationArchive5472(path).Digest != next.Digest)
                 throw new IOException("recovery_no_effect_readback_changed");
         }
         RecoveryOwner(owners, lease, stamp);
     }
 
+    private void ConsumeRecoveryAcknowledgementTemporary(string path, RecoveryContinuationArchive5472 before,
+        byte[]? expected, string? retained)
+    {
+        // Under both leases, consume only the one verified, recoverable copy.
+        // A crash before replacement leaves the original and durable journal
+        // intact. The normal writer always serializes the trusted next state.
+        if (ReadRecoveryContinuationArchive5472(path).Digest != before.Digest
+            || RequireRecoveryPublicationAbsent(path, expected) != retained)
+            throw new IOException("recovery_acknowledgement_divergence");
+        if (retained is not null)
+            DeleteRegularFileIfPresent(retained, "Recovery acknowledgement temporary");
+        RequireRecoveryPublicationAbsent(path);
+    }
+
     private string? RequireRecoveryPublicationAbsent(string path, byte[]? expectedAcknowledgement = null)
     {
         string directory = Path.GetDirectoryName(path)!;
-        // Only a durable journal NoEffect may identify one exact archive acknowledgement.
+        // Only a durable journal result may identify one exact archive acknowledgement.
         // Every other temporary/sidecar and rule-update publication remains evidence.
         var temporaries = Directory.EnumerateFileSystemEntries(directory, Path.GetFileName(path) + "*")
             .Where(x => Path.GetFileName(x).Contains(TempFileMarker, StringComparison.Ordinal)).ToArray();
@@ -201,7 +207,7 @@ public sealed partial class FileWorkspaceStore
             string suffix = retained[prefix.Length..];
             if (!Guid.TryParseExact(suffix, "N", out var publication) || publication == Guid.Empty || publication.ToString("N") != suffix)
                 throw new IOException("recovery_workspace_publication_unresolved");
-            ThrowIfLinkOrReparsePoint(retained, "Recovery no-effect acknowledgement temporary");
+            ThrowIfLinkOrReparsePoint(retained, "Recovery acknowledgement temporary");
             if ((File.GetAttributes(retained) & (FileAttributes.Directory | FileAttributes.ReadOnly)) != 0
                 || new FileInfo(retained).Length != expectedAcknowledgement.Length)
                 throw new IOException("recovery_workspace_publication_unresolved");
