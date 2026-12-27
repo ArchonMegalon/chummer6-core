@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
+using Chummer.Application.Characters;
 using Chummer.Application.Owners;
 using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
@@ -179,6 +180,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             string workspaceRoot = Path.Combine(context.Directory, "workspaces");
             string originalsPath = path + ".condition-originals.v1.json";
             string originalsKey = Path.GetRelativePath(workspaceRoot, originalsPath);
+            string activeSources = Path.GetDirectoryName(LeasedProjectionSource(context, prepared, current: true))!;
+            CharacterCurrentRuleEnvironmentReadmissionResult? reservedAdmission = null;
             byte[]? reservedOriginals = null;
             SessionConditionTransferCanonicalReceipt? reservedReceipt = null;
             string? reservedRecordDigest = null;
@@ -237,6 +240,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     .GetValue(active)!;
                 reservedReceipt = receipt;
                 reservedRecordDigest = recordDigest;
+                reservedAdmission = (CharacterCurrentRuleEnvironmentReadmissionResult)active.GetType()
+                    .GetField("_readmission", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(active)!;
             });
             try
             {
@@ -281,6 +286,24 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 priorReceipt, intent, reservedReceipt, reservedRecordDigest);
             var expected = committed.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
             expected[originalsKey] = reservedOriginals;
+            // RetainEditCapture publishes the immutable proposed input before
+            // reserving the original. Derive its only valid path and bytes from
+            // the admission, never from files left behind by the failed write.
+            Assert.IsNotNull(reservedAdmission);
+            var capture = reservedAdmission.AfterCapture;
+            var execution = reservedAdmission.AfterExecution;
+            Assert.IsNotNull(capture);
+            Assert.IsNotNull(execution);
+            byte[] proposedBytes = capture.ExportPrivateInputs();
+            string digest = "sha256:" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(proposedBytes)).ToLowerInvariant();
+            Assert.AreEqual(digest, capture.IntegrityDigest);
+            Assert.AreEqual(reservedReceipt.EnvironmentDigest, SessionPlayEncoding.Digest(new {
+                capture.IntegrityDigest, capture.EffectivePolicyDigest, execution.ExecutionProfile, execution.ExecutionProfileFingerprint }));
+            string proposedKey = Path.GetRelativePath(workspaceRoot, Path.Combine(activeSources, digest["sha256:".Length..] + ".bin"));
+            if (expected.TryGetValue(proposedKey, out byte[]? existing))
+                AssertConditionTransferLoanBytes(existing, proposedBytes, proposedKey);
+            else
+                expected.Add(proposedKey, proposedBytes);
             AssertConditionTransferLoanPersistedBytes(workspaceRoot, expected);
             Assert.IsFalse(expected.Keys.Any(key => Path.GetFileName(key).Contains(".tmp.", StringComparison.Ordinal)));
             int evaluated = evaluations.Count;
@@ -591,7 +614,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         // byte through CollectionAssert; compare spans one file at a time instead.
         var actualPaths = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
             .Select(path => Path.GetRelativePath(root, path)).OrderBy(path => path, StringComparer.Ordinal).ToArray();
-        CollectionAssert.AreEqual(expected.Keys.OrderBy(path => path, StringComparer.Ordinal).ToArray(), actualPaths);
+        CollectionAssert.AreEqual(expected.Keys.OrderBy(path => path, StringComparer.Ordinal).ToArray(), actualPaths,
+            $"Missing {expected.Keys.Except(actualPaths, StringComparer.Ordinal).Count()}, unexpected {actualPaths.Except(expected.Keys, StringComparer.Ordinal).Count()}.");
         foreach (var pair in expected)
             AssertConditionTransferLoanBytes(pair.Value, File.ReadAllBytes(Path.Combine(root, pair.Key)), pair.Key);
     }
