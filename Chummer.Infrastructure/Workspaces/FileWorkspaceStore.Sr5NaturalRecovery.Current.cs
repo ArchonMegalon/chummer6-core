@@ -38,7 +38,8 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
     private WorkspaceStoredDocument ReadRecoveryUnderLease(string path, CharacterWorkspaceId id,
         IOwnerContextLeaseAccessor owners, IOwnerContextLease lease, OwnerContextStamp stamp,
         out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger, out GearCurrentEnvironment? current,
-        bool completeReadObservation = false, Sr5RecoveryAction? preparing = null)
+        bool completeReadObservation = false, Sr5RecoveryAction? preparing = null,
+        LeasedCompletionProjection? completionProjection = null, CancellationToken cancellationToken = default)
     {
         RecoveryOwner(owners, lease, stamp);
         var record = ReadPrivateRecord(path);
@@ -49,14 +50,18 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         // The rest workflow can reuse the immutable document evaluation inside
         // this first leased read. Screens and Reserve's opening preparation may
         // lend the decoded capture only to that read's immediate nested admission.
-        // The read scope ends before review, application and fresh publication.
+        // That current-evaluation scope ends before review, application and fresh
+        // publication; the explicitly lent completion calculation proves no admission.
         bool preparingRest = preparing is Sr5RecoveryAction.Reserve or Sr5RecoveryAction.Start
             or Sr5RecoveryAction.Roll or Sr5RecoveryAction.Complete;
         var read = completeReadObservation || (preparingRest && CanReuseRecoveryObservation)
             ? ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
                 deferFreeSpriteReadObservation: false, out ledger, out current, completeReadObservation: true,
-                lendCurrentRecoveryCapture: completeReadObservation || preparing == Sr5RecoveryAction.Reserve)
-            : ReadGearWorkspaceUnderLease(stamp.Owner, id, path, owners, lease, stamp, out ledger, out current);
+                lendCurrentRecoveryCapture: completeReadObservation || preparing == Sr5RecoveryAction.Reserve,
+                completionProjection: completionProjection, cancellationToken: cancellationToken)
+            : ReadGearWorkspaceCoreUnderLease(stamp.Owner, id, path, owners, lease, stamp,
+                deferFreeSpriteReadObservation: false, out ledger, out current,
+                completionProjection: completionProjection, cancellationToken: cancellationToken);
         if (read.Success && read.Value is { } saved && Tx.IsValidHistory(saved)) return saved;
         current?.Dispose(); current = null;
         throw new IOException("recovery_current_source_admission_unavailable");
@@ -103,8 +108,9 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         var stamp = lease.Stamp; RecoveryOwner(owners, lease, stamp);
         string path = TryGetPath(stamp.Owner, workspace) ?? throw new IOException("recovery_workspace_unavailable");
         using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
+        using var completionProjection = new LeasedCompletionProjection(this, owners, stamp, lease, workspace, path);
         var saved = ReadRecoveryUnderLease(path, workspace, owners, lease, stamp, out _, out var environment,
-            completeReadObservation: true);
+            completeReadObservation: true, completionProjection: completionProjection);
         using var current = environment;
         if (HasPendingGearEquipment(saved)) throw new IOException("recovery_pending_equipment");
         using var scope = current is null ? (sources as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope() : null;
@@ -200,11 +206,13 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             RecoveryOwner(owners, lease, stamp);
             var id = command.Request.WorkspaceId;
             string path = TryGetPath(stamp.Owner, id) ?? throw new IOException("recovery_workspace_unavailable");
-            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(stamp.Owner, path, recoverStaleTempFiles: false,
+                cancellationToken: token);
+            using var completionProjection = new LeasedCompletionProjection(this, owners, stamp, lease, id, path);
             (WorkspaceDocument Document, Sr5RecoveryOperation Operation) next;
             {
                 var saved = ReadRecoveryUnderLease(path, id, owners, lease, stamp, out var ledger, out var environment,
-                    preparing: command.Request.Action);
+                    preparing: command.Request.Action, completionProjection: completionProjection, cancellationToken: token);
                 using var current = environment;
                 var prior = Tx.Lookup(stamp.Owner, saved, command.Request.OperationId, Tx.Digest(command));
                 if (prior.Outcome != Sr5RecoveryOutcome.NotFound) return prior;
@@ -255,7 +263,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 var published = PublishRecovery(path, owners, lease, stamp, saved, ledger, current, next.Document, next.Operation, token, () =>
                 {
                     if (Review().Command != review.Command) throw new IOException("recovery_review_changed");
-                }, continuation, project);
+                }, continuation, project, completionProjection);
                 next = (published, next.Operation);
                 if (continuation is not null)
                     continuation.Acknowledge(ReadRecoveryContinuationUnderLease5472(path, owners, lease, continuation.Intent, next.Operation, project!));
@@ -273,13 +281,16 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         OwnerContextStamp stamp, WorkspaceStoredDocument saved, IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger,
         GearCurrentEnvironment? current, WorkspaceDocument document, Sr5RecoveryOperation operation,
         CancellationToken token, Action validateSource, SessionNaturalRecoveryCommit? continuation = null,
-        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority>? project = null)
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority>? project = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         document = SessionConditionTransferRules.WithNaturalRecoveryCondition(saved.Document, document, operation);
         using var conditionAdmission = operation.Command.Request.Action == Sr5RecoveryAction.Complete
             ? AdmitNaturalRecoveryCondition5460(path, saved, document, operation) : null;
-        if (!IsValidAuxiliaryState(saved.Id, operation.RecordedRevision, document.AuxiliaryState, current?.Recovery))
-            throw new IOException("recovery_auxiliary_invalid");
+        using (var projection = current is null ? null : completionProjection?.Bind(current.Record, document, current.Recovery, token))
+            if (!IsValidAuxiliaryState(saved.Id, operation.RecordedRevision, document.AuxiliaryState,
+                (ICharacterCreationRuleSourceRecovery?)projection ?? current?.Recovery))
+                throw new IOException("recovery_auxiliary_invalid");
         string before = CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path));
         string? reservationPreimage = continuation is not null && operation.Command.Request.Action == Sr5RecoveryAction.Reserve
             ? RecoveryReservationPreimageDigest(path) : null;
@@ -300,6 +311,10 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         CharacterCurrentRuleEnvironmentReadmissionResult? readmission = null;
         if (current is not null)
         {
+            // Record copies have no creation-history proof. Validate the proposed
+            // history against the same leased recovery before fresh readmission.
+            using (var projection = completionProjection?.Bind(current.Record, proposed.Document, current.Recovery, token))
+                proposed = proposed.WithValidatedCreationReceiptHistory((ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery);
             readmission = reuseFrozenEvaluation
                 ? current.Execution.ReadmitProposedCurrentEnvironmentForTransaction(saved, current.Capture,
                     _retainedCharacterQueries!, proposed, token)
@@ -317,12 +332,16 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                         capture, execution.ExecutionProfile, execution.ExecutionProfileFingerprint, []) } };
         }
         using var admission = new NaturalRecoveryWriteAdmission(this, path, record, current, proposed, readmission,
-            reuseFrozenEvaluation, reuseFrozenPreparationEvaluation: operation.Command.Request.Action is Sr5RecoveryAction.Roll or Sr5RecoveryAction.Complete);
+            reuseFrozenEvaluation, reuseFrozenPreparationEvaluation: operation.Command.Request.Action is Sr5RecoveryAction.Roll or Sr5RecoveryAction.Complete,
+            cancellationToken: token);
         // All readmission/capacity checks precede intent. The publication plan and
         // workspace record contain the same complete original roll receipt.
         validateSource(); admission.ValidateFinalFence(record);
         using var publication = continuation is null ? null : new RecoveryPublication5472(this, path, record, publishedRecord =>
         {
+            // Once the exact plan is durable, keep its intent publication paired
+            // with it; cancellation must not strand a plan between those writes.
+            admission.ThrowIfCancellationRequested();
             PreserveRecoveryContinuationPlan5472(path, continuation, operation, publishedRecord, reservationPreimage, proposed, readmission, project!);
             continuation.PublishIntent();
         });
@@ -333,7 +352,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
                 || before != CharacterCreationFinalizationDigest.Compute(ReadPrivateRecord(path)))
                 throw new IOException("recovery_record_changed");
             validateSource(); admission.ValidateFinalFence(record);
-        });
+        }, cancellation: token, completionProjection: completionProjection);
         return document;
     }
 
@@ -349,13 +368,15 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
         private readonly CharacterCurrentRuleEnvironmentReadmissionResult? _readmission;
         private readonly bool _reuseFrozenEvaluation;
         private readonly bool _reuseFrozenPreparationEvaluation;
+        private readonly CancellationToken _cancellationToken;
         internal NaturalRecoveryWriteAdmission(FileWorkspaceStore store, string path, PersistedWorkspaceRecord record,
             GearCurrentEnvironment? current, WorkspaceStoredDocument after, CharacterCurrentRuleEnvironmentReadmissionResult? readmission,
-            bool reuseFrozenEvaluation, bool reuseFrozenPreparationEvaluation)
+            bool reuseFrozenEvaluation, bool reuseFrozenPreparationEvaluation, CancellationToken cancellationToken)
         {
             Store = store; Path = System.IO.Path.GetFullPath(path); Current = current; _after = after; _readmission = readmission;
             _reuseFrozenEvaluation = reuseFrozenEvaluation;
             _reuseFrozenPreparationEvaluation = reuseFrozenEvaluation || reuseFrozenPreparationEvaluation;
+            _cancellationToken = cancellationToken;
             _recordDigest = CharacterCreationFinalizationDigest.Compute(record);
             _previous = _naturalRecoveryAdmission; _naturalRecoveryAdmission = this;
         }
@@ -366,20 +387,23 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoveryCur
             => ValidateFence(record, _reuseFrozenPreparationEvaluation);
         internal void ValidateFinalFence(PersistedWorkspaceRecord record)
             => ValidateFence(record, _reuseFrozenEvaluation);
+        internal void ThrowIfCancellationRequested() => _cancellationToken.ThrowIfCancellationRequested();
         internal void ValidateRecord(PersistedWorkspaceRecord record)
         {
             if (CharacterCreationFinalizationDigest.Compute(record) != _recordDigest) throw new IOException("recovery_exact_record_changed");
         }
         private void ValidateFence(PersistedWorkspaceRecord record, bool reuseFrozenEvaluation)
         {
+            ThrowIfCancellationRequested();
             ValidateRecord(record);
             if (Current is null) return;
-            Current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation);
+            Current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation, cancellationToken: _cancellationToken);
             if (_readmission?.AfterCapture is not { } capture || _readmission.AfterExecution is not { } execution
                 || !(reuseFrozenEvaluation
-                    ? execution.RevalidateFrozenTransaction(_after, capture, Store._retainedCharacterQueries!)
-                    : execution.Revalidate(_after, capture, Store._retainedCharacterQueries!)))
+                    ? execution.RevalidateFrozenTransaction(_after, capture, Store._retainedCharacterQueries!, _cancellationToken)
+                    : execution.Revalidate(_after, capture, Store._retainedCharacterQueries!, _cancellationToken)))
                 throw new IOException("recovery_proposed_environment_changed");
+            ThrowIfCancellationRequested();
         }
         public void Dispose() => _naturalRecoveryAdmission = _previous;
     }

@@ -749,10 +749,12 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         // Nested weapons/mods/accessories require their own current consumer. An empty
         // top-level inventory cannot conceal mounted or granted objects elsewhere.
         // Native Armor.Save also writes an <armor> rating scalar directly under
-        // each owner. It and a source-proved CritterPower armor bonus are not
+        // each owner. Validated stock vehicles also carry an armor scalar.
+        // These and a source-proved CritterPower armor bonus are not
         // nested inventory owners; all other occurrences still are.
         RequireTalents1949(root.Descendants(kind)
             .Where(node => importedOwners5696?.IsCurrentCritterArmorBonus5925(root, node) != true)
+            .Where(node => importedOwners5696?.IsCurrentStockVehicleArmor11124(root, node) != true)
             .Where(node => !mountedDroneWeapons11123.Contains(node))
             .Where(node => !(node.Name == "armor" && droneCapacityTargets11124.Contains(node)))
             .Where(node => weaponsDomain

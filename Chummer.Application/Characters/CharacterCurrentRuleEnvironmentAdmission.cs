@@ -651,10 +651,11 @@ public sealed partial class CharacterCurrentRuleEnvironmentExecution
         if (!CharacterCurrentRuleEnvironmentConsumers.TryAvailablePurchaseEntry(catalog, identity.SourceId, out string key)) return null;
         using var scope = (repeated.resolution.Resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
         var source = (scope ?? repeated.resolution.Resolver).TryCreateContext(current.Document.Content);
-        if (source is null || !CharacterCurrentRuleEnvironmentConsumers.CanQuoteCurrentOrdinaryQuality1965(repeated.context, source, identity)
+        if (source is null || !CharacterCurrentRuleEnvironmentConsumers.CanQuoteCurrentOrdinaryQuality1965(
+                repeated.context, source, identity, operation, out int? selectedArms)
             || !source.TryResolveCareerQualitySettings(out var settings, out _)
             || !source.TryResolveCareerQualitySource(identity.SourceId, out var item) || item is null
-            || !CharacterCareerQualityGraph.TryProject(current.Document.Content, item, identity, operation, null, out var graph,
+            || !CharacterCareerQualityGraph.TryProject(current.Document.Content, item, identity, operation, selectedArms, out var graph,
                 importedCareerEffects5698: CurrentCharacterRuleSourceSemantics.IsOwnedPriorityCareerProfile9569(
                     repeated.context.SemanticsProfile, repeated.context.SemanticsFingerprint))
             || graph is null || !CharacterCareerQualityRules.TryCalculateOrdinaryCurrentPrice(operation, graph.Definition,

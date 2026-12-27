@@ -25,8 +25,6 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         CharacterCreationQualitiesAuthority? qualities = null;
         string settings = string.Empty;
         CharacterCareerQualitySettings? qualitySettings = null;
-        int? qualityArmCount = null;
-        bool qualityAnatomyAttempted = false;
         if (current.Stage == CharacterCurrentRuleStage.Creation)
         {
             if (input.Domain == CharacterCurrentRuleDomain.Gear)
@@ -149,20 +147,22 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 {
                     // Resolve only the supported anatomy expression, with the same
                     // source/owner closure used by the native Career compiler.
-                    if (!qualityAnatomyAttempted && xml.Element("nolevels") is null
+                    int? qualityArmCount = null;
+                    int copies = 0;
+                    if (xml.Element("nolevels") is null
                         && xml.Element("limit") is { HasAttributes: false, HasElements: false } limit
                         && string.Equals(limit.Value, "{arm} - 1", StringComparison.Ordinal))
                     {
-                        qualityAnatomyAttempted = true;
-                        if (TryResolveCurrentCareerQualityAnatomy1960(current.CharacterXml, source,
-                            out int arms, out _)) qualityArmCount = arms;
+                        if (TryResolveQualityAnatomy1960(current.CharacterXml, source, current, careerEffects?.Imported,
+                            id, null, out int arms, out _, out copies)) qualityArmCount = arms;
                     }
                     available = CharacterCreationLegacySourceProjector.TryBuildCareerQualityInstance(item.RawSourceXml, id,
                             id, qualityArmCount, true, out var definition, out _, out _,
                         importedCareerEffects5698: careerEffects?.Imported is not null || item.SourceId == Guid.Parse(CharacterCreationSasquatch10724.QualityId)
                     && careerEffects?.Metatype.OptionId == CharacterCreationSasquatch10724.MetatypeId)
                         && CharacterCareerQualityRules.TryCalculateOrdinaryCurrentPrice(
-                            CharacterCareerQualityOperation.AcquireLevel, definition, qualitySettings!, 0, out _, out _);
+                            copies == 0 ? CharacterCareerQualityOperation.AcquireLevel : CharacterCareerQualityOperation.RemoveLevel,
+                            definition, qualitySettings!, copies, out _, out _);
                 }
                 if (!available && careerEffects is not null)
                     available = careerEffects.NativeGrants.Any(grant => grant.SourceId == id.ToString("D")
@@ -488,7 +488,6 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         var derived = new List<CharacterRuleEffectValue>();
         var selected = new List<string>();
         CurrentCareerEffects1960? native = null;
-        int? qualityArmCount = null;
         if (UsesNativeMethods1958(current) || UsesOwnedPriorityCareer9569(current))
         {
             native = CompileCurrentCareerEffects1960(current, source, []);
@@ -545,12 +544,13 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 || !source.TryResolveCareerQualitySource(identity.SourceId, out var item) || item is null) return null;
             var qualityDefinition = ParsePurchaseXml(item.RawSourceXml);
             if (qualityDefinition is null) return null;
-            if (qualityArmCount is null && qualityDefinition.Element("nolevels") is null
+            int? qualityArmCount = null;
+            if (qualityDefinition.Element("nolevels") is null
                 && qualityDefinition.Element("limit") is { HasAttributes: false, HasElements: false } limit
                 && string.Equals(limit.Value, "{arm} - 1", StringComparison.Ordinal))
             {
-                if (!TryResolveCurrentCareerQualityAnatomy1960(current.CharacterXml, source,
-                    out int arms, out string anatomyDigest)) return null;
+                if (!TryResolveQualityAnatomy1960(current.CharacterXml, source, current, native?.Imported,
+                    identity.SourceId, identity.InternalId, out int arms, out string anatomyDigest, out _)) return null;
                 qualityArmCount = arms;
                 outcomes.Add(new { AnatomyDigest = anatomyDigest, ResolvedArmCount = arms });
             }
@@ -573,16 +573,29 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
     }
 
     internal static bool CanQuoteCurrentOrdinaryQuality1965(CharacterCurrentRuleEnvironmentContext current,
-        ICharacterSourceDataContext source, CharacterCareerQualityIdentity identity)
+        ICharacterSourceDataContext source, CharacterCareerQualityIdentity identity, CharacterCareerQualityOperation operation,
+        out int? selectedArms)
     {
+        selectedArms = null;
         if (!UsesNativeMethods1958(current) && !UsesOwnedPriorityCareer9569(current)) return true;
         var native = CompileCurrentCareerEffects1960(current, source, []);
         // Source matching also excludes bulk removal or an acquisition targeting
         // a dependent module quality through a different instance identity.
-        return native is not null && !native.FinalizedModuleOwners.Any(owner =>
+        if (native is null || native.FinalizedModuleOwners.Any(owner =>
             owner.OwnerId == identity.InternalId || owner.SourceId == identity.SourceId)
-            && native.Imported?.GrantedQualities.Any(owner => owner.OwnerId == identity.InternalId
-                || owner.SourceId == identity.SourceId) != true;
+            || native.Imported?.GrantedQualities.Any(owner => owner.OwnerId == identity.InternalId
+                || owner.SourceId == identity.SourceId) == true) return false;
+        if (operation is CharacterCareerQualityOperation.RemoveLevel or CharacterCareerQualityOperation.RemoveAllLevels
+            && native.Imported is not null
+            && source.TryResolveCareerQualitySource(identity.SourceId, out var item) && item is not null
+            && ParsePurchaseXml(item.RawSourceXml) is { } definition && definition.Element("nolevels") is null
+            && definition.Element("limit") is { HasAttributes: false, HasElements: false, Value: "{arm} - 1" })
+        {
+            if (!TryResolveQualityAnatomy1960(current.CharacterXml, source, current, native.Imported,
+                identity.SourceId, identity.InternalId, out int arms, out _, out _)) return false;
+            selectedArms = arms;
+        }
+        return true;
     }
 
     internal static CharacterCreationQualitiesPreview? QuoteCurrentCreationQualities(

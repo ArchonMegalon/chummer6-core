@@ -146,11 +146,11 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
     {
         result = null; execution = null;
         if (!retainedSr5Invocations1241.TryGetValue(invocation, out var bound)
-            || bound.InvocationDigest != RetainedSr5InvocationDigest1241(invocation)
-            || bound.MagicAuthorityDigest != CharacterCreationFinalizationDigest.Compute(magic)
             || bound.ProfileDigest != profileDigest || !bound.Leaves.TryGetValue(relativePath, out var leaf)
             || leaf.Field != field || leaf.XmlDigest != leafDigest || leaf.RawValue != rawValue
-            || !bound.Results.TryGetValue(relativePath, out var value)) return false;
+            || !bound.Results.TryGetValue(relativePath, out var value)
+            || bound.InvocationDigest != RetainedSr5InvocationDigest1241(invocation)
+            || bound.MagicAuthorityDigest != CharacterCreationFinalizationDigest.Compute(magic)) return false;
         result = value;
         execution = CharacterCreationFinalizationDigest.Compute(value);
         return true;

@@ -157,7 +157,7 @@ internal static class CharacterCreationNativeLoadout1432
         items = containers.SingleOrDefault()?.Elements().ToArray() ?? [];
         return items.All(node => node.Name == entry && !node.HasAttributes && PlainContainer(node))
             && graph.Descendants().Where(node => SameName(node, entry)
-                && sourceOwners5925?.IsCurrentStockDroneArmor11124(graph, node) != true
+                && sourceOwners5925?.IsCurrentStockVehicleArmor11124(graph, node) != true
                 && sourceOwners5925?.IsCurrentCritterArmorBonus5925(graph, node) != true).SequenceEqual(items);
     }
 
@@ -168,7 +168,7 @@ internal static class CharacterCreationNativeLoadout1432
         return graph.Elements().Count(node => SameName(node, container)) <= 1
             && roots.All(node => node.Name == container && !node.HasAttributes && !node.HasElements && PlainContainer(node))
             && !graph.Descendants().Any(node => SameName(node, entry)
-                && sourceOwners5925?.IsCurrentStockDroneArmor11124(graph, node) != true
+                && sourceOwners5925?.IsCurrentStockVehicleArmor11124(graph, node) != true
                 && sourceOwners5925?.IsCurrentCritterArmorBonus5925(graph, node) != true
                 // Weapon serialization contains a scalar cyberware=False flag.
                 && !(entry == "cyberware" && node.Parent?.Name == "weapon" && node.Name == "cyberware"

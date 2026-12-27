@@ -136,6 +136,11 @@ public sealed partial class FileWorkspaceStore
 
     internal sealed class RetainedRuleSourceWorkspace : ICharacterCreationRuleSourceRecovery, IDisposable
     {
+        internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? BindLocalProjection(
+            WorkspacePrivateRuleSourceClosure.IncomingCompletion? capture, WorkspaceDocument document,
+            long revision, long saved, CancellationToken cancellation)
+            => capture?.BindLocalRecord(_owner, _id, _queries, document, revision, saved, this, cancellation);
+
         private readonly FileWorkspaceStore _store;
         private readonly OwnerScope _owner;
         private readonly CharacterWorkspaceId _id;
@@ -777,7 +782,9 @@ public sealed partial class FileWorkspaceStore
         CancellationToken cancellation = default,
         bool borrowDecodedCaptureForRead = true,
         RewardWriteAdmission? rewardPreparation = null,
-        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         using var sourcesTiming = StartupActivities8910.StartActivity("record-rule-sources");
         currentRead?.ValidateRecord(owner.NormalizedValue, id, CharacterCreationFinalizationDigest.Compute(record));
@@ -842,7 +849,8 @@ public sealed partial class FileWorkspaceStore
                 if (manifest.CurrentEnvironment is { } environment && rewardPreparation is null && wizardPreparation is null)
                 {
                     using var environmentTiming = StartupActivities8910.StartActivity("record-current-environment");
-                    AdmitRetainedCurrentEnvironment(record, owner, id, recovery, environment, currentRead, cancellation, newWorkspaceStorageSemantics);
+                    AdmitRetainedCurrentEnvironment(record, owner, id, recovery, environment, currentRead, cancellation,
+                        newWorkspaceStorageSemantics, localCompletion, completionProjection);
                 }
                 return recovery;
             }
@@ -909,18 +917,26 @@ public sealed partial class FileWorkspaceStore
     private void AdmitRetainedCurrentEnvironment(PersistedWorkspaceRecord record, OwnerScope owner, CharacterWorkspaceId id,
         RetainedRuleSourceWorkspace recovery, WorkspaceCurrentRuleEnvironmentBinding environment,
         PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? currentRead = null,
-        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         currentRead?.ValidateRecord(owner.NormalizedValue, id, CharacterCreationFinalizationDigest.Compute(record));
-        if (_retainedCharacterQueries is null || !TryMaterializeRecord(record, out var document, out var revision, out var saved, out _)
+        if (_retainedCharacterQueries is null || !TryMaterializeRecord(record, out var document, out var revision, out var saved, out bool migration)
             || !recovery.TryRecoverRuleSourceCapture(environment.CaptureDigest, out var capture) || capture is null)
             throw new WorkspaceCurrentRuleEnvironmentUnavailableException(["current-rule-environment-assets-unavailable"]);
         // A display invocation retains the exact file timestamp at every admission
         // boundary. Other callers keep their existing mechanics-only timestamp.
         var snapshot = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
             new(id, document, currentRead?.LastUpdatedUtc ?? DateTimeOffset.UnixEpoch, revision, saved), []);
+        using var localProjection = recovery.BindLocalProjection(localCompletion, document, revision, saved, cancellation);
+        using var leasedProjection = localProjection is null
+            ? completionProjection?.Bind(record, document, recovery, cancellation, migration) : null;
         if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(snapshot, capture, environment, _retainedCharacterQueries,
-            cancellation, out _, out var blockers, currentRead, newWorkspaceStorageSemantics, RestoreSemanticRole3287.StoredNewWorkspace, recovery: recovery)) throw new WorkspaceCurrentRuleEnvironmentUnavailableException(blockers);
+            cancellation, out _, out var blockers, currentRead, newWorkspaceStorageSemantics, RestoreSemanticRole3287.StoredNewWorkspace,
+            recovery: (ICharacterCreationRuleSourceRecovery?)localProjection
+                ?? (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? recovery))
+            throw new WorkspaceCurrentRuleEnvironmentUnavailableException(blockers);
     }
 
     // Checkpointing changes saved revision only. It can use the pinned current
@@ -935,13 +951,17 @@ public sealed partial class FileWorkspaceStore
     }
 
     private void RevalidateCurrentEnvironmentForWrite(PersistedWorkspaceRecord record, RetainedRuleSourceWorkspace? recovery,
-        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         if (record.RetainedRuleSources?.CurrentEnvironment is not { } environment) return;
         if (recovery is null) throw RetainedRuleSourceRejected();
         var owner = environment.OwnerId == OwnerScope.LocalSingleUser.NormalizedValue
             ? OwnerScope.LocalSingleUser : new OwnerScope(environment.OwnerId);
-        AdmitRetainedCurrentEnvironment(record, owner, environment.WorkspaceId, recovery, environment, cancellation: cancellation, newWorkspaceStorageSemantics: newWorkspaceStorageSemantics);
+        AdmitRetainedCurrentEnvironment(record, owner, environment.WorkspaceId, recovery, environment, cancellation: cancellation,
+            newWorkspaceStorageSemantics: newWorkspaceStorageSemantics, localCompletion: localCompletion,
+            completionProjection: completionProjection);
     }
 
     private PersistedWorkspaceRecord ReadPrivateRecord(string path, OrdinaryRosterRecordRead? ordinaryRosterRead = null)
@@ -1286,7 +1306,9 @@ public sealed partial class FileWorkspaceStore
 
     private RetainedRuleSourceWorkspace? OpenWriteRuleSources(string path, PersistedWorkspaceRecord record,
         CancellationToken cancellation = default, RewardWriteAdmission? rewardPreparation = null,
-        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         if (record.RetainedRuleSources is not { } manifest)
         {
@@ -1305,7 +1327,8 @@ public sealed partial class FileWorkspaceStore
         wizardPreparation?.ValidateClaimedPreparation(this, path, record);
         return OpenRecordRuleSources(owner, id, record, cancellation: cancellation,
             rewardPreparation: rewardPreparation?.Current is not null ? rewardPreparation : null,
-            wizardPreparation: wizardPreparation, newWorkspaceStorageSemantics: newWorkspaceStorageSemantics);
+            wizardPreparation: wizardPreparation, newWorkspaceStorageSemantics: newWorkspaceStorageSemantics, localCompletion: localCompletion,
+            completionProjection: completionProjection);
     }
 
     private static bool IsRetainedCaptureDigest(string value)

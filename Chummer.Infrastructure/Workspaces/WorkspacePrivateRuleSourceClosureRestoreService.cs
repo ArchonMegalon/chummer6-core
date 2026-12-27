@@ -397,14 +397,16 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
 
     internal static bool TryAdmit(WorkspacePrivateRuleSourceClosure.Decoded decoded, ICharacterFileQueries queries,
         CancellationToken cancellationToken, out PrivateCurrentRuleEnvironmentAdmission? admission, out IReadOnlyList<string> blockers,
-        RestoreSemanticOperation3287? operation = null, RestoreSemanticRole3287 role = RestoreSemanticRole3287.Incoming)
+        RestoreSemanticOperation3287? operation = null, RestoreSemanticRole3287 role = RestoreSemanticRole3287.Incoming,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? incoming = null)
     {
         admission = null;
         blockers = [];
         using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(decoded, queries);
+        using var projection = incoming?.Bind(decoded, recovery, cancellationToken);
         return decoded.CurrentEnvironment is not { } environment || TryAdmit(decoded.Snapshot,
             decoded.Captures[environment.CaptureDigest], environment, queries, cancellationToken, out admission, out blockers,
-            null, operation, role, recovery);
+            null, operation, role, (ICharacterCreationRuleSourceRecovery?)projection ?? recovery);
     }
 }
 
@@ -471,8 +473,9 @@ internal sealed class PrivateClosureRestoreAdmission : IDisposable
     private readonly CancellationToken _cancellation;
     private readonly DateTimeOffset _expires;
     private bool _disposed;
-    // Computation only, confined to this Confirm invocation and a missing target.
+    // Computation only, confined to this Confirm for a new target or local source capture.
     internal RestoreSemanticOperation3287? NewWorkspaceStorageSemantics { get; init; }
+    internal WorkspacePrivateRuleSourceClosure.IncomingCompletion? LocalCompletion { get; init; }
     // Native first-use immediately follows Confirm with its admitted Play read.
     // That read must match Receipt before returning any authority to the caller.
     internal bool DeferLocalCaptureReopen { get; init; }
@@ -722,8 +725,10 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                 using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
                 captured = bytes.ToArray();
                 WorkspacePrivateRuleSourceClosure.Decoded candidate;
+                using var incoming = captureOnly && !roaming && !deferLocalCaptureAdmission
+                    ? new WorkspacePrivateRuleSourceClosure.IncomingCompletion(Normalize(owner.Owner), _queries) : null;
                 using (PortableReviewTimings1810.StartActivity("portable-core-decode"))
-                    candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(captured, expected, _queries, cancellationToken);
+                    candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(captured, expected, _queries, cancellationToken, incoming);
                 if (includePreview)
                 {
                     using var previewTiming = PortableReviewTimings1810.StartActivity("portable-core-preview");
@@ -741,9 +746,11 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                 {
                     bool admitted;
                     using (PortableReviewTimings1810.StartActivity("portable-core-admission"))
-                        admitted = PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out current, out blockers);
+                        admitted = PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out current, out blockers,
+                            incoming: incoming);
                     if (!admitted) return DeniedMany(blockers);
                 }
+                incoming?.Dispose();
                 // This flag selects target policy only. It never grants execution;
                 // Confirm always decodes and admits the captured bytes afresh.
                 bool hasCurrentEnvironment = deferLocalCaptureAdmission
@@ -922,8 +929,12 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                 if (review.AuthoredSource is { } authoredSource && !authoredSource.IsCurrent(cancellationToken))
                     return NoWrite(new(WorkspaceContinuationRestoreOutcome.Conflict,
                         Blockers: ["rule-update-staged-source-changed"]));
-                var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, review.Binding, _queries, cancellationToken);
-                if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out var current, out var blockers, semantics))
+                using var incoming = review.CaptureOnly && review.UpdateOriginal is null && review.AuthoredSource is null
+                    && review.LocalResolution is null && review.RoamingBaseDigest == review.Binding.ContinuationDigest
+                    ? new WorkspacePrivateRuleSourceClosure.IncomingCompletion(Normalize(review.Owner.Owner), _queries) : null;
+                var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, review.Binding, _queries, cancellationToken, incoming);
+                if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out var current, out var blockers,
+                        semantics, incoming: incoming))
                     return NoWrite(new(WorkspaceContinuationRestoreOutcome.Rejected, Blockers: blockers));
                 PrivateCurrentRuleEnvironmentAdmission? originalAdmission = null;
                 if (originalCopy is { } original)
@@ -987,6 +998,7 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                     current, originalAdmission, originalCopy, local, bytes, chosenAdmission, publicationExpires)
                 {
                     DeferLocalCaptureReopen = deferLocalCaptureReopen,
+                    LocalCompletion = review.Result.Target!.Exists && current is not null ? incoming : null,
                     // A first local source freeze also writes one exact incoming record.
                     // Reuse only that record's deterministic storage calculation between
                     // the write checks; owner, target, archive and publication fences still

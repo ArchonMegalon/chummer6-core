@@ -100,6 +100,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         ValidateVehicleFactory3474(owner, chassis);
         Vehicles3474.Add(new(owner.Id, owner.SourceId, chassis.Name, chassis.Kind, chassis.Handling, chassis.OffRoadHandling,
             chassis.Body, chassis.Armor, maximum, vehicleCatalogDigest3474));
+        BindStockVehicleSnapshot11124(owner, chassis);
 
         void Pair(string field, string offRoad, int on, int off)
         {

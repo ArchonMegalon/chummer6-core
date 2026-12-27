@@ -9,6 +9,38 @@ internal sealed partial class CharacterSheetOwnerGraph
     private bool RequiresQualityAnatomy => owners.Any(owner => owner.Kind == "Quality"
         && Text(owner.Source, "limit", "1") == "{arm} - 1");
 
+    // Re-read the exact selected owner on the completed sheet. No digest or
+    // cached count from one catalog entry can authorize a different quality.
+    internal bool TryReadReconciledQualityAnatomy(CharacterCurrentRuleEnvironmentContext current,
+        ICharacterSourceDataContext source, string characterXml, CharacterCareerQualityAnatomySources anatomy,
+        Guid sourceId, Guid? ownerId, out int arms, out int copies)
+    {
+        arms = copies = 0;
+        var matches = owners.Where(o => o.Kind == "Quality" && o.SourceId == sourceId
+            && Text(o.Source, "limit", "1") == "{arm} - 1").ToArray();
+        if (matches.Length == 0 || ownerId.HasValue && matches.Count(o => o.Id == ownerId.Value) != 1)
+            return false;
+        if (!Current() || characterXml != root.ToString(SaveOptions.DisableFormatting)
+            || anatomy.CharacterDigest != CharacterCreationQualitiesRules.ComputeSourceNodeDigest(characterXml)
+            || anatomy.Digest != CharacterCareerQualityAnatomySources.ComputeDigest(anatomy)
+            || !checks.All(check => check())
+            || !TryReadQualityAnatomy(characterXml, sourceId, matches[0].Source.ToString(SaveOptions.DisableFormatting),
+                out int resolved, out string digest)
+            || anatomy.Digest != digest || matches.Length > resolved - 1 || !Current())
+        {
+            stockEvaluation?.Invalidate6371();
+            return false;
+        }
+        arms = resolved;
+        copies = matches.Length;
+        return true;
+
+        bool Current() => stockEvaluation is { } evaluation
+            ? ReferenceEquals(current, stockCurrentObservation) && ReferenceEquals(context, source)
+                && ReferenceEquals(current.RetainedEvaluation2764, evaluation) && evaluation.Allows(current, source)
+            : current.RetainedEvaluation2764 is null && current.IsUnchanged && current.VerifyRetainedArchive();
+    }
+
     private void ValidateQualityAnatomyLimits()
     {
         foreach (var group in owners.Where(owner => owner.Kind == "Quality"
@@ -95,9 +127,8 @@ internal sealed partial class CharacterSheetOwnerGraph
                 || source.ForcedSelection.Length != 0 || source.GrantedGearSources is not { Count: 0 })
             || anatomy.Qualities.Select(source => source.SourceId).Distinct(StringComparer.Ordinal).Count() != anatomy.Qualities.Count
             || owners.Any(owner => owner.Kind is not ("Quality" or "Metatype" or "Weapon" or "Gear" or "Armor"
-                or "Lifestyle" or "Vehicle"))
+                or "Lifestyle" or "LifestyleQuality" or "Vehicle"))
             || owners.Select(owner => owner.Id).Distinct().Count() != owners.Count
-            || !owners.Any(owner => owner.Kind is "Weapon" or "Gear" or "Armor" or "Lifestyle" or "Vehicle")
             || Node(root, "gear")?.HasElements == true && Node(root, "gears")?.HasElements == true
             || qualityGrantParents.Count != 0 || suppressedOwners.Count != 0
             || Effects.Length > CharacterCareerReputationProjector.MaximumRowsPerContainer
@@ -144,6 +175,11 @@ internal sealed partial class CharacterSheetOwnerGraph
         }
         if (!HasQualityAnatomyNativeInventory()) return false;
 
+        // Key compares the fields of each saved row. Check the surrounding XML
+        // separately so equivalent field serialization cannot hide extra content.
+        if (Node(root, "improvements") is { } improvements
+            && (!ElementContent(improvements) || !improvements.Elements().All(ElementContent))) return false;
+
         // The source compiler above has proved the complete graph contains no limb
         // contributor (including disabled/wireless sources). Apply the same native
         // Character.LimbCount("arm") identity as the shared Career proof.
@@ -187,6 +223,9 @@ internal sealed partial class CharacterSheetOwnerGraph
         }
         arms = candidate;
         return true;
+
+        static bool ElementContent(XElement node) => !node.HasAttributes
+            && node.Nodes().All(child => child is XElement || child is XText text && string.IsNullOrWhiteSpace(text.Value));
 
         static string Scalar(XElement node, string field, string? fallback = null)
         {

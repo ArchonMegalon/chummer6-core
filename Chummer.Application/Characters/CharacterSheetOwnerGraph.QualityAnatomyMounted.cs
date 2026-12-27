@@ -26,15 +26,18 @@ internal sealed partial class CharacterSheetOwnerGraph
     private bool HasQualityAnatomyNativeInventory()
     {
         // ReadNativeLifestyles3751 has checked the current authority and complete
-        // native saved row. Only lifestyles without additional quality owners or
-        // effects enter this extension; legacy free-grid owners remain excluded.
+        // native saved row. Admit only its exact generated Grid Subscriptions;
+        // selected lifestyle qualities and legacy free-grid owners stay excluded.
+        var gridOwners = new HashSet<XElement>();
         foreach (var owner in owners.Where(owner => owner.Kind == "Lifestyle"))
         {
             if (!ReferenceEquals(owner.Saved.Parent, Node(root, "lifestyles"))
                 || !HasNoQualityAnatomyEquipmentEffects(owner)
-                || !EmptyQualityAnatomy(owner.Saved, "lifestylequalities")
-                || !EmptyQualityAnatomy(owner.Saved, "freegrids")) return false;
+                || !EmptyQualityAnatomy(owner.Saved, "freegrids")
+                || !BindQualityAnatomyNativeGrids(owner, gridOwners)) return false;
         }
+        if (!gridOwners.SetEquals(owners.Where(owner => owner.Kind == "LifestyleQuality").Select(owner => owner.Saved)))
+            return false;
 
         var vehicles = owners.Where(owner => owner.Kind == "Vehicle").ToArray();
         if (vehicles.Length != stockDroneLoadouts11124.Count) return false;
@@ -73,7 +76,7 @@ internal sealed partial class CharacterSheetOwnerGraph
                     || copy.SourceId != assigned.SourceId || copy.Rating != assigned.Rating || copy.Model != assigned.Extra
                     || copy.Fingerprint != CharacterCareerGearEquipmentTransaction.Hash(gear.ToString(SaveOptions.DisableFormatting))
                     || Text(assigned.Source, "category") != "Autosofts"
-                    || !Bind(gear, "Gear", deviceSelection: true)) return false;
+                    || !Bind(gear, "Gear", selectionPrompt: true)) return false;
                 // Capture's assigned-copy compiler consumes only the native
                 // model/weapon selection prompt. It cannot grant a character
                 // bonus; the entire character effect graph is compared separately.
@@ -114,16 +117,52 @@ internal sealed partial class CharacterSheetOwnerGraph
             && owners.Select(owner => owner.Id).Concat(stockDroneOwners11124.Keys).Distinct().Count()
                 == owners.Count + stockDroneOwners11124.Count;
 
-        bool Bind(XElement saved, string kind, bool deviceSelection = false)
+        bool Bind(XElement saved, string kind, bool selectionPrompt = false)
         {
             if (!stockDroneOwners11124.TryGetValue(Id(saved, "guid"), out var owner)
                 || owner.Kind != kind || !ReferenceEquals(owner.Saved, saved)
                 || !stockDroneEquipment11123.Contains(saved) || !equipment.Add(saved)) return false;
-            return HasNoQualityAnatomyEquipmentEffects(owner, deviceSelection);
+            return HasNoQualityAnatomyEquipmentEffects(owner, selectionPrompt);
         }
     }
 
-    private static bool HasNoQualityAnatomyEquipmentEffects(Owner owner, bool deviceSelection = false)
+    private bool BindQualityAnatomyNativeGrids(Owner lifestyle, HashSet<XElement> gridOwners)
+    {
+        var container = Node(lifestyle.Saved, "lifestylequalities");
+        var children = container?.Elements().ToArray() ?? [];
+        if (children.Length == 0) return true;
+        if (!context.TryResolveCreationLifestylesAuthority(out var authority)
+            || !CharacterCreationLifestylesRules.IsValidAuthority(authority)
+            || authority.SettingsProfileId != Text(root, "settings")
+            || !CharacterCreationLifestylesService.TryReadConfiguration(lifestyle.Saved, lifestyle.Id,
+                authority, out var configuration, out _)) return false;
+        var option = authority.LifestyleOptions.SingleOrDefault(item => item.SourceId == lifestyle.SourceId);
+        if (option is null || !option.IsSelectable || !option.EligibilityIsExact) return false;
+
+        // Generate identities and choices from this parent and the current source,
+        // never from a saved BuiltIn/isfreegrid flag. The native reader already
+        // compared every saved field with the writer and registered these nodes.
+        var generated = CharacterCreationLifestylesRules.AddBuiltInQualities(
+            configuration with { Qualities = [] }, option).Qualities;
+        if (children.Length != generated.Count) return false;
+        foreach (var selection in generated)
+        {
+            var quality = owners.SingleOrDefault(owner => owner.Kind == "LifestyleQuality"
+                && owner.Id == selection.InstanceId && ReferenceEquals(owner.Saved.Parent, container));
+            var qualityOption = authority.QualityOptions.SingleOrDefault(item => item.OptionId == selection.OptionId);
+            if (quality is null || qualityOption is null
+                || quality.SourceId != Guid.Parse("adaf6b3d-874a-42e5-b08b-37adf1222f23")
+                || qualityOption.SourceId != quality.SourceId || quality.Extra != selection.Extra
+                || !gridOwners.Add(quality.Saved)
+                || !HasNoQualityAnatomyEquipmentEffects(quality, selectionPrompt: true)) return false;
+            // CompileNativeLifestyleQuality3761 has consumed only the plain
+            // selecttext prompt into Extra, without a character improvement.
+            // The anatomy proof still compares the complete saved effect graph.
+        }
+        return true;
+    }
+
+    private static bool HasNoQualityAnatomyEquipmentEffects(Owner owner, bool selectionPrompt = false)
     {
         if (Flag(owner.Saved, "cyberware", false)
             || owner.Kind == "Weapon" && (owner.Rating != 0 || Text(owner.Source, "type") != "Ranged"
@@ -132,7 +171,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         foreach (string field in new[] { "bonus", "wirelessbonus", "firstlevelbonus", "pairbonus", "wirelesspairbonus",
             "weaponbonus", "wirelessweaponbonus", "flechetteweaponbonus", "ammobonus", "addweapon", "addvehicle" })
         {
-            if (deviceSelection && field == "bonus") continue; // Exact assigned-copy catalog proof above owns this prompt.
+            if (selectionPrompt && field == "bonus") continue; // The calling source/selection compiler owns this prompt.
             if (!EmptyQualityAnatomy(owner.Source, field) || !EmptyQualityAnatomy(owner.Saved, field)) return false;
         }
         return true;

@@ -74,9 +74,12 @@ internal sealed class CharacterCreationOriginalCharacterSource
 
     // Syntax predicate only; calling it cannot issue private execution evidence.
     internal static bool HasSingleCreationField(XDocument original)
+        => HasSingleCreationFieldOnRoot(original.Root);
+
+    internal static bool HasSingleCreationFieldOnRoot(XElement? root)
     {
-        if (original.Root?.Name != "character") return false;
-        var fields = original.Root.Elements().Where(node => node.Name.LocalName == "created").ToArray();
+        if (root?.Name != "character") return false;
+        var fields = root.Elements().Where(node => node.Name.LocalName == "created").ToArray();
         return fields.Length == 1 && fields[0].Name == "created"
             && !fields[0].HasAttributes && !fields[0].HasElements
             && bool.TryParse(fields[0].Value, out bool created) && !created;

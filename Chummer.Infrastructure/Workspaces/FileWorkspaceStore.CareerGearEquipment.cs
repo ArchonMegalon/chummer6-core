@@ -355,7 +355,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         bool deferFreeSpriteReadObservation,
         out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger, out GearCurrentEnvironment? current,
         bool completeReadObservation = false, CancellationToken cancellationToken = default,
-        PlayOperationRead1139? playOperation = null, bool lendCurrentRecoveryCapture = false)
+        PlayOperationRead1139? playOperation = null, bool lendCurrentRecoveryCapture = false,
+        LeasedCompletionProjection? completionProjection = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         current = null; ledger = [];
@@ -411,7 +412,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         // Full stored-document admission below and all later read/write fences
         // remain fresh; every recovery still reopens and validates archive bytes.
         var recovery = OpenRecordRuleSources(owner, id, record, reuseCurrentCaptureForRead: true,
-            currentRead: currentRead, borrowDecodedCaptureForRead: false);
+            currentRead: currentRead, borrowDecodedCaptureForRead: false, cancellation: cancellationToken,
+            completionProjection: completionProjection);
         try
         {
             // Keep the escaping recovery independent. Only its immediate nested
@@ -420,7 +422,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
                 && playOperation is null && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null)
                 recovery?.LendCurrentCaptureTo(localRead);
             var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, privateClosureRead: true,
-                reuseCurrentCaptureForRead: true, currentRead: currentRead);
+                reuseCurrentCaptureForRead: true, currentRead: currentRead, cancellation: cancellationToken,
+                completionProjection: completionProjection);
             if (!read.Success || read.Value is not { } stored || recovery is null
                 || stored.LastUpdatedUtc != readTimestamp || stored.ContentRevision != capturedRevision
                 || stored.SavedRevision != capturedSavedRevision

@@ -10,9 +10,18 @@ internal sealed partial class CharacterSheetOwnerGraph
     private readonly HashSet<XElement> stockDroneEquipment11123 = [];
     private void ValidateStockDroneChassis11123(Owner owner, CharacterVehicleWorkshopChassisEntry chassis)
     {
-        Need(Flag(root, "created", false) && chassis.Posture == CharacterVehicleChassisPosture.Stock && chassis.GmAuthorityDigest.Length == 0
+        Need(chassis.Posture == CharacterVehicleChassisPosture.Stock && chassis.GmAuthorityDigest.Length == 0
             && chassis.Category.StartsWith("Drones: ", StringComparison.Ordinal),
             "vehicle-modified-or-custom-chassis-unconsumed", owner.Path);
+        // A creation preview may claim only the exact factory loadout, never a workshop edit.
+        if (!Flag(root, "created", false))
+        {
+            Need(CharacterCreationOriginalCharacterSource.HasSingleCreationFieldOnRoot(root)
+                && chassis.ProjectionStatus == CharacterVehicleWorkshopProjectionStatus.Exact
+                && CharacterCreationOwnedGearGraph1233.SameStructure1277(owner.Saved,
+                    CharacterVehicleStockSerializer.Create(chassis, new(owner.Id))),
+                "vehicle-modified-or-custom-chassis-unconsumed", owner.Path);
+        }
         ScalarShape10798(owner.Source, "id name page source accel armor avail body category cost handling pilot sensor speed seats modslots weaponmodslots",
             "gears mods", owner.Path);
         var mods = Node(owner.Source, "mods");

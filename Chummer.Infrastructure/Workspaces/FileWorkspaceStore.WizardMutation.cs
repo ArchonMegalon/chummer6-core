@@ -26,7 +26,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
         {
             if (!IsCurrentSaveOwner(owners,expected,lease) || TryGetPath(expected.Owner,id) is not { } path
                 || !File.Exists(path) || !TrySecureExistingWorkspaceDirectory(expected.Owner, allowLegacyMigration:false)) return Failed();
-            using var operation = AcquireWorkspaceOperation(expected.Owner, path,recoverStaleTempFiles:false);
+            using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false,
+                cancellationToken: cancellationToken);
             // Bind the validated private history before admitting this read. The
             // ordinary reader must still match the complete record; this avoids
             // evaluating the same retained rules again just to add that history.
@@ -69,7 +70,9 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // legacy directory or discard interrupted owner-migration evidence.
             if (path is null || !File.Exists(path)
                 || !TrySecureExistingWorkspaceDirectory(expected.Owner, allowLegacyMigration:false)) return WizardRefused();
-            using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false,
+                cancellationToken: cancellationToken);
+            using var completionProjection = new LeasedCompletionProjection(this, owners, expected, lease, request.WorkspaceId, path);
             // Preparation is a read observation, never write authority. Bind the
             // complete record once; proposed-state admission and the live pair
             // immediately before publication remain mandatory below.
@@ -79,7 +82,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 // The nested read still reopens the private archive and compares
                 // every byte. Only this call can borrow the decoded current capture.
                 lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection or WorkspaceRunContacts
-                    or WorkspaceCalendarAdd);
+                    or WorkspaceCalendarAdd, completionProjection: completionProjection);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return WizardRefused();
             // Only a successfully admitted unbound observation can select the old
@@ -143,16 +146,25 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             }
             // Exact retained source bytes, never an ambient resolver or supplied settings.
             WorkspaceWizardReceipt receipt;
+            CharacterConditionMonitorSection? condition = null;
+            if (request.Action is WorkspaceConditionCorrection)
+            {
+                using var projection = completionProjection.Bind(current.Record, saved.Document, current.Recovery, cancellationToken);
+                condition = CharacterCurrentConditionMonitorQuery.Project(saved, WizardSources(current, cancellationToken),
+                    (ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery);
+            }
             var replacement = admittedDose is not null
                 ? WorkspaceDrugDoseLifecycle.BuildAdmitted((IOwnerContextLeaseAccessor)owners, expected, lease, saved, request, admittedDose, out receipt)
                 : WorkspaceWizardTransaction.Build(saved, request, expected.Owner.NormalizedValue,
                 WizardSources(current,cancellationToken), new XmlCharacterMetadataCommands(new CharacterFileService()),
                 _retainedCharacterQueries!, out receipt,
-                request.Action is WorkspaceConditionCorrection
-                    ? CharacterCurrentConditionMonitorQuery.Project(saved, WizardSources(current, cancellationToken), current.Recovery)
-                    : null);
+                condition);
             var proposed = saved with { Document = replacement, ContentRevision = receipt.CommittedRevision,
                 SavedRevision = receipt.CommittedRevision };
+            // History validation belongs to the exact record. A with-expression
+            // creates a new record, so validate its history before readmission.
+            using (var projection = completionProjection.Bind(current.Record, proposed.Document, current.Recovery, cancellationToken))
+                proposed = proposed.WithValidatedCreationReceiptHistory((ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery);
             // Reuse only reports issued for this transaction's unchanged inputs.
             // Calendar edits still check the reviewed week and source digest
             // above, then freshly admit the resulting document below.
@@ -173,7 +185,9 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 RunContacts = request.Action is WorkspaceRunContacts selection
                     ? CharacterRunContacts.Review(saved, selection) : null
             };
-            if (!IsValidAuxiliaryState(saved.Id, proposed.ContentRevision, replacement.AuxiliaryState, current.Recovery)) return WizardRefused();
+            using (var projection = completionProjection.Bind(current.Record, replacement, current.Recovery, cancellationToken))
+                if (!IsValidAuxiliaryState(saved.Id, proposed.ContentRevision, replacement.AuxiliaryState,
+                    (ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery)) return WizardRefused();
             var record = BuildPersistedRecord(replacement, proposed.ContentRevision, proposed.SavedRevision,
                 saved.LocalHistory!, ledger, saved.DelegatedGmHistorySegmentStarts);
             current.RetainEditCapture(capture);
@@ -204,7 +218,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // The writer claims this exact already-admitted record once and owns
             // the mandatory live before/after fence immediately before publication.
             WriteRecordAtomically(path, record, WorkspaceWriteDisposition.ReplaceExisting,
-                cancellation: cancellationToken);
+                cancellation: cancellationToken, completionProjection: completionProjection);
             // Publication completed. Do not turn cancellation into permission to retry.
             return new(WorkspaceWizardOutcome.Applied, Receipt: receipt);
         }

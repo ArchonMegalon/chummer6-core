@@ -77,15 +77,17 @@ public sealed partial class FileWorkspaceStore
     }
 
     private PrivateClosureRestoreTarget ReadPrivateClosureTargetUnderLease(OwnerScope owner, CharacterWorkspaceId id,
-        string path, out PersistedWorkspaceRecord? record)
+        string path, out PersistedWorkspaceRecord? record, PrivateClosureRestoreAdmission? capture = null)
     {
         record = null;
         using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
-        // Reuse only the detached capture inside this read's recovery. Every recovery
-        // still reads exact live bytes, and each target inspection admits canonically
-        // again; no display evaluation crosses the restore publication fence.
+        // A post-publication or cold read earns its own calculation. Share it
+        // only between environment and auxiliary validation of that one record.
+        using var projection = capture is null
+            ? LeasedCompletionProjection.ForSingleRead(this, owner, id, path) : null;
         var read = ReadWorkspaceUnderLease(owner, id, path, out var ledger, continuationRead: true,
-            privateClosureRead: true, reuseCurrentCaptureForRead: true);
+            privateClosureRead: true, reuseCurrentCaptureForRead: true, localCapture: capture,
+            completionProjection: projection);
         string? slot = ReadContinuationSlotUnderLease(path);
         if (read.Outcome == WorkspaceOperationOutcome.Missing)
             return new(MissingRestoreTarget(owner, id, slot), CharacterCreationFinalizationDigest.Compute<object?>(null));
@@ -131,7 +133,7 @@ public sealed partial class FileWorkspaceStore
                 return new(WorkspaceContinuationRestoreOutcome.Rejected, Blockers: ["rule-update-durability-unavailable"]);
             EnsureRestoreWorkspaceDirectory(owner);
             using var operation = AcquireWorkspaceOperation(owner, path, recoverStaleTempFiles: false);
-            var observed = ReadPrivateClosureTargetUnderLease(owner, id, path, out var previous);
+            var observed = ReadPrivateClosureTargetUnderLease(owner, id, path, out var previous, admission);
             if (observed.Result.Outcome != WorkspaceContinuationRestoreOutcome.Available) return observed.Result;
             if (observed.Result.Target != admission.Target || observed.RecordDigest != admission.TargetRecordDigest
                 || admission.Target.Exists && candidate.Workspace.ContentRevision <= admission.Target.ContentRevision
@@ -202,7 +204,7 @@ public sealed partial class FileWorkspaceStore
                     ? WorkspaceWriteDisposition.ReplaceExisting : WorkspaceWriteDisposition.CreateNew,
                 candidate.Workspace.LastUpdatedUtc, beforeTargetReplace: () =>
                 {
-                    var finalTarget = ReadPrivateClosureTargetUnderLease(owner, id, path, out _);
+                    var finalTarget = ReadPrivateClosureTargetUnderLease(owner, id, path, out _, admission);
                     if (finalTarget.Result.Outcome != WorkspaceContinuationRestoreOutcome.Available
                         || finalTarget.Result.Target != admission.Target
                         || finalTarget.RecordDigest != admission.TargetRecordDigest
@@ -219,6 +221,7 @@ public sealed partial class FileWorkspaceStore
                     RequireIncomingOriginHistory(admission, decoded, previous?.AuthenticatedHistory);
                     publicationFencePassed = true;
                 }, closureAdmission: admission);
+            admission.LocalCompletion?.Dispose();
             // Only native first-use consumes this receipt through the mandatory
             // fresh Play observation. Avoid a second full admission here; a
             // successful write alone is explicitly not a completed readback.

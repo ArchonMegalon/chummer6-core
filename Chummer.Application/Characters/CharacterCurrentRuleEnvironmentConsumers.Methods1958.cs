@@ -450,8 +450,14 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
 
     private static bool TryResolveCurrentCareerQualityAnatomy1960(string characterXml,
         ICharacterSourceDataContext source, out int armCount, out string anatomyDigest)
+        => TryResolveQualityAnatomy1960(characterXml, source, null, null, Guid.Empty, null,
+            out armCount, out anatomyDigest, out _);
+
+    private static bool TryResolveQualityAnatomy1960(string characterXml, ICharacterSourceDataContext source,
+        CharacterCurrentRuleEnvironmentContext? current, ImportedCareerEffects5688? imported, Guid sourceId, Guid? ownerId,
+        out int armCount, out string anatomyDigest, out int selectedCopies)
     {
-        armCount = 0;
+        armCount = selectedCopies = 0;
         anatomyDigest = string.Empty;
         if (!source.TryResolveCareerQualityMetatype(out var metatype, out var metatypeAuthority)
             || !source.TryResolveCareerQualityAnatomySources(out var anatomy) || anatomy is null
@@ -461,9 +467,31 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             || anatomy.QualityInputsAuthority.Length == 0 || anatomy.Qualities is null
             || !anatomy.Qualities.All(typed => typed is not null && Guid.TryParseExact(typed.SourceId, "D", out var id)
                 && source.TryResolveCareerQualitySource(id, out var raw) && raw is not null
-                && Normalize(raw.RawSourceXml) == typed.CanonicalSourceXml)
-            || !CharacterCreationLegacySourceProjector.TryResolveCareerArmCount(
-                Normalize(characterXml), anatomy, out int resolved)) return false;
+                && raw.SourceId == id && Normalize(raw.RawSourceXml) == typed.CanonicalSourceXml))
+        {
+            if (current is not null && imported is not null && ReferenceEquals(imported.Source, source)
+                && ReferenceEquals(imported.Read.Current, current))
+                current.RetainedEvaluation2764?.Invalidate6371();
+            return false;
+        }
+        characterXml = Normalize(characterXml);
+        if (!CharacterCreationLegacySourceProjector.TryResolveCareerArmCount(characterXml, anatomy, out int resolved))
+        {
+            // A saved native lifestyle is outside the legacy projector. Reuse
+            // only the proof of the selected quality on this complete sheet.
+            if (current is null || imported is null || !ReferenceEquals(imported.Source, source)
+                || !ReferenceEquals(imported.Read.Current, current)) return false;
+            if (!imported.Read.IsCurrent || imported.Read.Sheet.DefenseUnavailableReason is not null
+                || !source.TryResolveCareerSettingsProfile(out var settings, out var settingsAuthority)
+                || anatomy.SettingsXml != settings || anatomy.SettingsAuthority != settingsAuthority)
+            {
+                current.RetainedEvaluation2764?.Invalidate6371();
+                return false;
+            }
+            if (!imported.Owners.TryReadReconciledQualityAnatomy(current, source, characterXml, anatomy,
+                sourceId, ownerId, out resolved, out selectedCopies))
+                return false;
+        }
         armCount = resolved;
         anatomyDigest = anatomy.Digest;
         return true;
