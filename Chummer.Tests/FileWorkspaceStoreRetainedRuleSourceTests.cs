@@ -155,7 +155,11 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
         Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(current.CaptureDigest, out var selected));
         Assert.AreNotSame(changed, selected, "The lender must use its recovered display slot.");
         using var read = fixture.CreateCurrentRead(queries, selected!);
-        recovery.LendCurrentCaptureTo(read);
+        // This recovery does not opt into condition-history lending. Register only
+        // its selected capture in the display read's independent, lifetime-bound cache.
+        Assert.IsNull(recovery.LendCurrentCaptureTo(read));
+        read.RememberDecodedCapture8168(Owner.NormalizedValue, WorkspaceId, queries, current,
+            File.ReadAllBytes(fixture.Artifact(current)), selected!);
 
         using var borrower = Open(read);
         Assert.IsTrue(borrower.TryRecoverRuleSourceCapture(historical.CaptureDigest, out var borrowedBefore));
@@ -182,7 +186,8 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
         Assert.AreNotSame(borrowedBefore, freshBefore);
         Assert.AreNotSame(selected, freshSelected, "A new operation must decode its own current capture.");
         using var freshRead = fixture.CreateCurrentRead(queries, freshSelected!);
-        fresh.LendCurrentCaptureTo(freshRead);
+        freshRead.RememberDecodedCapture8168(Owner.NormalizedValue, WorkspaceId, queries, current,
+            File.ReadAllBytes(fixture.Artifact(current)), freshSelected!);
         using var freshBorrower = Open(freshRead);
         Assert.IsTrue(freshBorrower.TryRecoverRuleSourceCapture(current.CaptureDigest, out var freshBorrowed));
         Assert.AreSame(freshSelected, freshBorrowed);
@@ -210,7 +215,8 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
         Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(historical.CaptureDigest, out _));
         Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(current.CaptureDigest, out var selected));
         using var read = fixture.CreateCurrentRead(queries, selected!);
-        recovery.LendCurrentCaptureTo(read);
+        read.RememberDecodedCapture8168(Owner.NormalizedValue, WorkspaceId, queries, current,
+            File.ReadAllBytes(fixture.Artifact(current)), selected!);
         using var borrower = Open(read);
         Assert.IsTrue(borrower.TryRecoverRuleSourceCapture(historical.CaptureDigest, out _));
         Assert.IsTrue(borrower.TryRecoverRuleSourceCapture(current.CaptureDigest, out var borrowedSelected));
@@ -245,6 +251,65 @@ public sealed class FileWorkspaceStoreRetainedRuleSourceTests
         Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(current.CaptureDigest, out var independentSelected));
         Assert.AreSame(selected, independentSelected);
         using var fresh = Open();
+        Assert.IsTrue(fresh.ValidateRetainedRuleSources());
+        Assert.IsTrue(fresh.TryRecoverRuleSourceCapture(current.CaptureDigest, out var freshSelected));
+        Assert.AreNotSame(selected, freshSelected);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Nested_condition_recovery_borrows_the_live_loan_and_retires_both_sides_on_tamper(bool damageSelected)
+    {
+        using var fixture = new Fixture();
+        var historical = fixture.Publish();
+        File.AppendAllText(fixture.SettingsPath, "\n");
+        Assert.IsTrue(fixture.Resolver.TryCaptureChummer5aRuleSources(Fixture.Character, out var changed, out _));
+        Assert.AreNotEqual(historical.CaptureDigest, changed!.IntegrityDigest);
+        var queries = Queries();
+        var current = fixture.RetainCurrentForObservation(queries, historical, changed);
+        using var recovery = new FileWorkspaceStore.RetainedRuleSourceWorkspace(fixture.Store, Owner, WorkspaceId,
+            historical.IncarnationId, queries, [historical, current], observationOnly: true,
+            displayCaptureDigest: current.CaptureDigest, conditionHistoryReuse: true);
+        Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(historical.CaptureDigest, out var before));
+        Assert.IsTrue(recovery.TryRecoverRuleSourceCapture(current.CaptureDigest, out var selected));
+        using var read = fixture.CreateCurrentRead(queries, selected!);
+        using var loan = recovery.LendCurrentCaptureTo(read);
+        Assert.IsNotNull(loan);
+        Assert.AreSame(loan, read.ConditionLoan);
+        using var borrower = new FileWorkspaceStore.RetainedRuleSourceWorkspace(fixture.Store, Owner, WorkspaceId,
+            historical.IncarnationId, queries, [historical, current], observationOnly: true,
+            displayCaptureDigest: current.CaptureDigest, decodedRead8168: read, conditionReadLoan: read.ConditionLoan);
+        Assert.IsTrue(borrower.TryRecoverRuleSourceCapture(historical.CaptureDigest, out var borrowedBefore));
+        Assert.IsTrue(borrower.TryRecoverRuleSourceCapture(current.CaptureDigest, out var borrowedSelected));
+        Assert.AreSame(before, borrowedBefore);
+        Assert.AreSame(selected, borrowedSelected);
+
+        var damaged = damageSelected ? current : historical;
+        string path = fixture.Artifact(damaged);
+        byte[] original = File.ReadAllBytes(path);
+        DateTime modified = File.GetLastWriteTimeUtc(path);
+        byte[] different = original.ToArray();
+        different[different.Length / 2] ^= 1;
+        try
+        {
+            File.WriteAllBytes(path, different);
+            File.SetLastWriteTimeUtc(path, modified);
+            Assert.AreEqual(original.LongLength, new FileInfo(path).Length);
+            Assert.AreEqual(modified, File.GetLastWriteTimeUtc(path));
+            Assert.IsFalse(borrower.TryRecoverRuleSourceCapture(damaged.CaptureDigest, out _));
+            Assert.IsNull(read.ConditionLoan);
+        }
+        finally
+        {
+            File.WriteAllBytes(path, original);
+            File.SetLastWriteTimeUtc(path, modified);
+        }
+        Assert.IsFalse(recovery.ValidateRetainedRuleSources());
+        Assert.IsFalse(borrower.ValidateRetainedRuleSources());
+        using var fresh = new FileWorkspaceStore.RetainedRuleSourceWorkspace(fixture.Store, Owner, WorkspaceId,
+            historical.IncarnationId, queries, [historical, current], observationOnly: true,
+            displayCaptureDigest: current.CaptureDigest, conditionHistoryReuse: true);
         Assert.IsTrue(fresh.ValidateRetainedRuleSources());
         Assert.IsTrue(fresh.TryRecoverRuleSourceCapture(current.CaptureDigest, out var freshSelected));
         Assert.AreNotSame(selected, freshSelected);
