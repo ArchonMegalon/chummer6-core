@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Content;
 using Chummer.Contracts.Characters;
@@ -49,6 +50,180 @@ public sealed partial class CharacterCreationRuleSourceCaptureTests
         Assert.AreEqual(Guid.Parse(secondId), second!.SourceId);
         Assert.IsTrue(original.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var retained));
         Assert.AreEqual(initial, retained);
+    }
+
+    [TestMethod]
+    public void Retained_gear_name_reads_use_amended_identity_and_isolate_disabled_custom_inputs()
+    {
+        using var fixture = new Fixture(selected: true);
+        var stock = Retain(fixture.Character);
+        Assert.IsTrue(stock.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var stockSource));
+
+        var firstAmend = XElement.Parse(GearAmend(50));
+        firstAmend.Element("gears")!.Element("gear")!.Add(
+            new XElement("name", new XAttribute("amendoperation", "replace"), "Amended Gear"));
+        File.WriteAllText(fixture.Custom("First", "amend_gear.xml"), firstAmend.ToString());
+        File.WriteAllText(fixture.Custom("Second", "amend_gear.xml"), GearAmend(80));
+
+        var amended = Retain(fixture.Character);
+        var expected = XElement.Parse(Gear(80)).Element("gears")!.Element("gear")!;
+        expected.SetElementValue("name", "Amended Gear");
+        Assert.IsTrue(amended.TryResolveSheetNamedSource("Gear", "Amended Gear", out var amendedSource));
+        Assert.IsNotNull(amendedSource);
+        Assert.AreEqual(Guid.Parse(GearId), amendedSource.SourceId);
+        Assert.AreEqual("Amended Gear", amendedSource.Name);
+        Assert.AreEqual("SR5", amendedSource.SourceBook);
+        Assert.AreEqual(expected.ToString(SaveOptions.DisableFormatting), amendedSource.SourceXml);
+        Assert.IsFalse(amended.TryResolveSheetNamedSource("Gear", "Fixture Gear", out _));
+        Assert.IsTrue(amended.TryResolveSheetNamedSource("Gear", GearId, out var exact));
+        Assert.AreEqual(amendedSource, exact);
+        for (int repeat = 0; repeat < 3; repeat++)
+        {
+            Assert.IsTrue(amended.TryResolveSheetNamedSource("Gear", "Amended Gear", out var repeated));
+            Assert.AreEqual(amendedSource, repeated);
+        }
+
+        // Same source identity and name, but a new retained runner sees changed,
+        // disabled custom input. Neither earlier receipt may satisfy its lookup.
+        var disabledAmend = XElement.Parse(GearAmend(90));
+        disabledAmend.Element("gears")!.Element("gear")!.Add(
+            new XElement("source", new XAttribute("amendoperation", "replace"), "RF"));
+        File.WriteAllText(fixture.Custom("Second", "amend_gear.xml"), disabledAmend.ToString());
+        string otherCharacter = fixture.Character.Replace("<character>",
+            "<character><name>Other Fixture Runner</name>", StringComparison.Ordinal);
+        var disabled = Retain(otherCharacter);
+        for (int repeat = 0; repeat < 3; repeat++)
+        {
+            Assert.IsFalse(disabled.TryResolveSheetNamedSource("Gear", "Amended Gear", out var rejected));
+            Assert.IsNull(rejected);
+            Assert.IsFalse(disabled.TryResolveSheetNamedSource("Gear", GearId, out rejected));
+            Assert.IsNull(rejected);
+        }
+
+        Assert.IsTrue(amended.TryResolveSheetNamedSource("Gear", "Amended Gear", out var retained));
+        Assert.AreEqual(amendedSource, retained);
+        Assert.IsTrue(stock.TryResolveSheetNamedSource("Gear", "Fixture Gear", out retained));
+        Assert.AreEqual(stockSource, retained);
+        Assert.AreEqual("10", XElement.Parse(retained!.SourceXml).Element("cost")!.Value);
+        Assert.IsFalse(stock.TryResolveSheetNamedSource("Gear", "Amended Gear", out _));
+
+        ICharacterSheetOwnerSourceContext Retain(string character)
+        {
+            Assert.IsTrue(fixture.Resolver().TryCaptureRuleSources(character, out var capture));
+            var context = capture!.CreateReplayResolver().TryCreateContext(character);
+            Assert.IsNotNull(context);
+            return (ICharacterSheetOwnerSourceContext)context;
+        }
+    }
+
+    [TestMethod]
+    public void Retained_gear_purchase_scope_reuses_only_current_amended_rows_and_rechecks_ambiguity()
+    {
+        using var fixture = new Fixture(selected: true);
+        File.WriteAllText(fixture.Custom("First", "amend_gear.xml"), GearAmend(80));
+        var current = Current9965(fixture, Capture9965(fixture));
+        var resolution = Resolution9965(current);
+        using var scope = ((ICharacterSourceDataResolverOperationScopeFactory)resolution.Resolver).CreateOperationScope();
+        var context = scope.TryCreateContext(fixture.Character);
+        Assert.IsNotNull(context);
+        var owners = (ICharacterSheetOwnerSourceContext)context;
+        // The purchase query opens its own scope after current admission ends.
+        // A test that opened a separate evaluation here would miss that route.
+        Assert.IsTrue(context.TryResolveCareerGearPurchaseCatalog(out var catalog));
+        Assert.AreEqual(1, catalog.Count);
+        Assert.IsTrue(owners.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var first));
+        Assert.IsNotNull(first);
+        Assert.AreEqual("80", XElement.Parse(first.SourceXml).Element("cost")!.Value);
+        var names = context.GetType().GetField("_retainedGearNames", Private9965)!;
+        var ownersField = context.GetType().GetField("_retainedAmendedGearOwners", Private9965)!;
+        Assert.IsNotNull(names.GetValue(context));
+        var retained = (System.Collections.IDictionary)ownersField.GetValue(context)!;
+        Assert.AreEqual(1, retained.Count);
+        Assert.IsTrue(owners.TryResolveSheetOwnerSource("Gear", first.SourceId, out var direct));
+        Assert.AreEqual(first, direct);
+        Assert.IsTrue(owners.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var again));
+        Assert.AreEqual(first, again);
+        Assert.AreEqual(1, retained.Count);
+
+        const string otherId = "22222222-2222-2222-2222-222222222223";
+        var more = XElement.Parse(Gear(10));
+        var list = more.Element("gears")!;
+        var added = new XElement(list.Element("gear")!);
+        added.SetElementValue("id", otherId);
+        list.Add(added);
+        File.WriteAllText(fixture.Data("gear.xml"), more.ToString());
+        var next = Resolution9965(Current9965(fixture, Capture9965(fixture)));
+        using var secondScope = ((ICharacterSourceDataResolverOperationScopeFactory)next.Resolver).CreateOperationScope();
+        var second = secondScope.TryCreateContext(fixture.Character);
+        Assert.IsNotNull(second);
+        var ambiguous = (ICharacterSheetOwnerSourceContext)second;
+        Assert.IsFalse(ambiguous.TryResolveSheetNamedSource("Gear", "Fixture Gear", out _));
+        Assert.IsFalse(ambiguous.TryResolveSheetNamedSource("Gear", "Fixture Gear", out _));
+        Assert.IsNotNull(names.GetValue(second));
+        Assert.AreEqual(0, ((System.Collections.IDictionary)ownersField.GetValue(second)!).Count);
+        Assert.IsTrue(ambiguous.TryResolveSheetNamedSource("Gear", otherId, out var exact));
+        Assert.AreEqual(Guid.Parse(otherId), exact!.SourceId);
+        Assert.IsTrue(owners.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var original));
+        Assert.AreEqual(first, original);
+    }
+
+    [TestMethod]
+    public void Retained_gear_current_resolution_separates_disabled_books_from_prior_allowed_sources()
+    {
+        using var fixture = new Fixture(selected: true);
+        File.WriteAllText(fixture.Custom("First", "amend_gear.xml"), GearAmend(80));
+        var allowed = Resolution9965(Current9965(fixture, Capture9965(fixture)));
+        using var scope = ((ICharacterSourceDataResolverOperationScopeFactory)allowed.Resolver).CreateOperationScope();
+        var context = scope.TryCreateContext(fixture.Character);
+        Assert.IsNotNull(context);
+        var owners = (ICharacterSheetOwnerSourceContext)context;
+        Assert.IsTrue(owners.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var original));
+        var amend = XElement.Parse(GearAmend(90));
+        amend.Element("gears")!.Element("gear")!.Add(
+            new XElement("source", new XAttribute("amendoperation", "replace"), "RF"));
+        File.WriteAllText(fixture.Custom("First", "amend_gear.xml"), amend.ToString());
+        var disabled = Resolution9965(Current9965(fixture, Capture9965(fixture)));
+        using var other = ((ICharacterSourceDataResolverOperationScopeFactory)disabled.Resolver).CreateOperationScope();
+        var rejected = (ICharacterSheetOwnerSourceContext)other.TryCreateContext(fixture.Character)!;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.IsFalse(rejected.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var result));
+            Assert.IsNull(result);
+            Assert.IsFalse(rejected.TryResolveSheetOwnerSource("Gear", Guid.Parse(GearId), out _));
+            Assert.IsTrue(owners.TryResolveSheetNamedSource("Gear", "Fixture Gear", out var retained));
+            Assert.AreEqual(original, retained);
+        }
+    }
+
+    [TestMethod]
+    public void Retained_gear_current_evaluation_retires_amended_rows_on_mutation_and_disposal()
+    {
+        using var fixture = new Fixture(selected: true);
+        File.WriteAllText(fixture.Custom("First", "amend_gear.xml"), GearAmend(80));
+        var segments = new List<int>();
+        var current = Current9965(fixture, Capture9965(fixture), segments);
+        var evaluation = BeginEvaluation9965(Resolution9965(current), current, out var source);
+        var names = source.GetType().GetField("_retainedGearNames", Private9965)!;
+        var rows = (System.Collections.IDictionary)source.GetType()
+            .GetField("_retainedAmendedGearOwners", Private9965)!.GetValue(source)!;
+        var readKey = source.GetType().GetMethod("RetainedAmendedGearKey", Private9965)!;
+        try
+        {
+            var owners = (ICharacterSheetOwnerSourceContext)source;
+            Assert.IsTrue(owners.TryResolveSheetNamedSource("Gear", "Fixture Gear", out _));
+            Assert.IsNotNull(names.GetValue(source));
+            Assert.AreEqual(1, rows.Count);
+            Assert.IsNotNull(readKey.Invoke(source, null));
+            segments.Add(1);
+            Assert.IsNull(readKey.Invoke(source, null));
+            segments.Clear();
+            Assert.IsTrue(current.IsUnchanged);
+            Assert.IsNull(readKey.Invoke(source, null));
+            Assert.ThrowsExactly<InvalidOperationException>(() => evaluation.Dispose());
+        }
+        finally { evaluation.Dispose(); }
+        Assert.IsNull(names.GetValue(source));
+        Assert.AreEqual(0, rows.Count);
     }
 
     [TestMethod]

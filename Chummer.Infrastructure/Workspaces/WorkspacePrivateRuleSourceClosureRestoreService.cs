@@ -428,6 +428,41 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
                 ? execution.RevalidateFrozenTransaction(current, capture, queries, cancellationToken)
                 : execution.RevalidateDisplayObservation(current, capture, queries, cancellationToken);
 
+        // A condition pair carries only private calculation evidence and detached
+        // identity bytes. It never carries this read, its complete record, decoded
+        // archive cache or capture loan into the next workspace lease.
+        internal ConditionPreviewCalculation? CaptureConditionPreviewCalculation(CancellationToken cancellationToken)
+        {
+            _readCancellation.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_active || _observations.Count != 1) return null;
+            var observation = _observations[0];
+            return observation.Result.Execution?.CanRetainConditionPreviewCalculation(cancellationToken) == true
+                ? new(_owner, _recordDigest, _queries, _environment.ToArray(), observation.Current.ToArray(), observation.Result)
+                : null;
+        }
+
+        internal sealed class ConditionPreviewCalculation(string owner, string recordDigest, ICharacterFileQueries queries,
+            byte[] environment, byte[] current, CharacterCurrentRuleEnvironmentAdmissionResult result)
+        {
+            internal void LendTo(CurrentReadEvaluation read, CancellationToken cancellationToken)
+            {
+                read._readCancellation.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!read._active || read._observations.Count != 0 || read._completeRead is null
+                    || owner != read._owner || recordDigest != read._recordDigest || !ReferenceEquals(queries, read._queries)
+                    || !environment.AsSpan().SequenceEqual(read._environment)
+                    || !current.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(read._completeRead, ReadSnapshotOptions8170)))
+                {
+                    read.Dispose();
+                    throw WorkspacePrivateRuleSourceClosure.Rejected();
+                }
+                // Evaluate still requires the fresh, fully validated stored result
+                // and recovered source bytes, then revalidates the private issuer.
+                read._observations.Add((current, result));
+            }
+        }
+
         public void Dispose()
         {
             _active = false;

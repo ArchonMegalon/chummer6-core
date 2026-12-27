@@ -34,14 +34,23 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             row = null;
             name = book = string.Empty;
             var location = SheetLocation(kind);
-            if (location.File.Length == 0 || sourceId == Guid.Empty || _sourceInputs.HasSourceDrift
-                || !TryResolveTarget(location.File, [location.Container], location.Entry,
-                    sourceId.ToString("D"), "", out row, out bool ambiguous, inspectIdentity: true,
-                    sheetMetatypeSource: kind == "Metatype")
-                || row is null || ambiguous
+            if (location.File.Length == 0 || sourceId == Guid.Empty || _sourceInputs.HasSourceDrift) return false;
+            var key = kind == "Gear" ? RetainedAmendedGearKey() : null;
+            bool ambiguous = false;
+            if (key is not null && _retainedAmendedGearOwners.TryGetValue((key, sourceId), out var cached))
+            {
+                if (RetainedAmendedGearKey() != key) return false;
+                row = CopySourceRowWithAncestorScope(cached);
+            }
+            else if (!TryResolveTarget(location.File, [location.Container], location.Entry,
+                sourceId.ToString("D"), "", out row, out ambiguous, inspectIdentity: true,
+                sheetMetatypeSource: kind == "Metatype")) return false;
+            if (row is null || ambiguous
                 || !SheetOwnerIdentity(kind, row, location.Entry, sourceId, out name, out book)
                 || !IsEnabledSource(book)) return false;
-            return !_sourceInputs.HasSourceDrift;
+            if (_sourceInputs.HasSourceDrift) return false;
+            RetainAmendedGearOwner(key, sourceId, row);
+            return true;
         }
 
         private static bool SheetOwnerIdentity(string kind, XElement row, string element, Guid id,
@@ -150,9 +159,42 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         // goes through the keyed owner, enabled-book and receipt checks above.
         private (SheetSourceKey10809 Key, Dictionary<string, Guid?> Names)? _retainedGearNames;
 
-        private SheetSourceKey10809? GearNameKey()
+        // A catalog query runs in a fresh retained resolver after admission.
+        // Reuse only pure XML lookups on this context's own immutable inputs.
+        // A live evaluation must still admit its full binding on each lookup.
+        // Historical replay and trace-producing operations stay on the cold path.
+        private SheetSourceKey10809? RetainedAmendedGearKey()
         {
-            if (!_sourceInputs.HasImmutableRetainedInputs7956 || _customDirectories.Count != 0
+            if (_customDirectories.Count == 0 || _sourceInputs.Accounting is not
+                { CurrentSourceSemantics: true, CaptureCurrentGear: false, CapturePurchases: false })
+                return null;
+            return catalogCurrent1833 is not null || catalogEvaluation1833 is not null
+                ? RetainedCatalogKey1833("Gear") : RetainedGearInputsKey();
+        }
+
+        private readonly Dictionary<(SheetSourceKey10809 Key, Guid Id), XElement> _retainedAmendedGearOwners = new();
+        private long _retainedAmendedGearOwnerBytes;
+
+        private void RetainAmendedGearOwner(SheetSourceKey10809? key, Guid id, XElement row)
+        {
+            if (key is null || _retainedAmendedGearOwners.Count >= 64
+                || _retainedAmendedGearOwners.ContainsKey((key, id)) || RetainedAmendedGearKey() != key) return;
+            // Retain only successful canonical identity lookups, never enumeration
+            // winners: enumeration deduplicates IDs and cannot prove ambiguity.
+            // Preserve ancestor namespace scope without retaining catalog siblings.
+            var copy = CopySourceRowWithAncestorScope(row);
+            long bytes = 2L * (copy.Ancestors().LastOrDefault() ?? copy).ToString(SaveOptions.DisableFormatting).Length;
+            if (bytes > 2 * 1024 * 1024 - _retainedAmendedGearOwnerBytes) return;
+            _retainedAmendedGearOwners.Add((key, id), copy);
+            _retainedAmendedGearOwnerBytes += bytes;
+        }
+
+        private SheetSourceKey10809? GearNameKey()
+            => _customDirectories.Count == 0 ? RetainedGearInputsKey() : RetainedAmendedGearKey();
+
+        private SheetSourceKey10809? RetainedGearInputsKey()
+        {
+            if (!_sourceInputs.HasImmutableRetainedInputs7956
                 || Environment.CurrentManagedThreadId != sheetSourceThread10809 || _readingSourcebooks800
                 || UsesLegacyQualityKnowledgePolicy6530 || _sourceInputs.StandaloneSettings5691 is not null
                 || !_sourceInputs.TryAdmitReuse(_catalog)) return null;

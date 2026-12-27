@@ -13,6 +13,14 @@ internal interface IRetainedOperationReportIssuer8005
 
 public sealed partial class CharacterCurrentRuleEnvironmentExecution
 {
+    // Only the private concrete issuer's detached reports may survive a condition
+    // review. This attests calculations, never a record, owner or publication.
+    internal bool CanRetainConditionPreviewCalculation(CancellationToken cancellationToken)
+        => context.Capture.SourcebookSelection is null
+            && resolution is IRetainedOperationReportIssuer8005 issuer
+            && issuer.ValidateRetainedOperationReports8005(context, catalogs, executions, cancellationToken) == true
+            && ValidateOwnedOperationObservation3287(cancellationToken);
+
     // Internal implementation seam, not a public purity claim. The Infrastructure
     // issuer owns the complete detached graph, concrete capture and sealed parser.
     // This only attests this execution's original issuer/frozen reports; it grants

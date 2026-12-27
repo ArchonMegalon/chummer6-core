@@ -8,7 +8,8 @@ using Chummer.Infrastructure.Xml;
 
 namespace Chummer.Infrastructure.Workspaces;
 
-public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCapability, IWorkspaceWizardConditionMutationStoreCapability
+public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCapability, IWorkspaceWizardConditionMutationStoreCapability,
+    IWorkspaceConditionPreviewCapability
 {
     public WorkspaceWizardResult ObserveConditionCorrection(IOwnerContextAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, WorkspaceWizardRequest request, WorkspaceWizardCommand? command,
@@ -16,6 +17,191 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
         => request.Action is WorkspaceConditionCorrection
             ? ObserveWizard(owners, expected, lease, request, command, preview, cancellationToken, codecs)
             : WizardRefused();
+    public IWorkspaceConditionPreview? BeginConditionPreview(IOwnerContextAccessor owners, OwnerContextStamp owner,
+        IOwnerContextLease lease, WorkspaceWizardRequest request, CancellationToken cancellationToken = default)
+        => BeginConditionPreview(owners, owner, lease, request, null, cancellationToken);
+
+    public IWorkspaceConditionPreview? BeginConditionPreview(IOwnerContextAccessor owners, OwnerContextStamp owner,
+        IOwnerContextLease lease, WorkspaceWizardRequest request, IRulesetWorkspaceCodecResolver? codecs,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (request?.Action is not WorkspaceConditionCorrection || !WorkspaceWizardTransaction.Valid(request)
+            || _retainedCharacterQueries is not XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true }) return null;
+        try
+        {
+            if (!IsCurrentSaveOwner(owners, owner, lease)) return null;
+            string? path = TryGetPath(owner.Owner, request.WorkspaceId);
+            if (path is null || !File.Exists(path)
+                || !TrySecureExistingWorkspaceDirectory(owner.Owner, allowLegacyMigration: false)) return null;
+            using var operation = AcquireWorkspaceOperation(owner.Owner, path, recoverStaleTempFiles: false,
+                cancellationToken: cancellationToken);
+            var record = ReadPrivateRecord(path);
+            if (record.RetainedRuleSources is not { CurrentEnvironment: not null, PrivateClosureBinding: null }
+                || !TryMaterializeRecord(record, out var document, out _, out _, out bool migration) || migration
+                || document.Format != WorkspaceDocumentFormat.NativeXml || document.RulesetId != RulesetDefaults.Sr5
+                || !IsCurrentSaveOwner(owners, owner, lease)) return null;
+            cancellationToken.ThrowIfCancellationRequested();
+            return new ConditionPreview(this, owners, owner, lease, WorkspaceWizardTransaction.Freeze(request), codecs, cancellationToken);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or ArgumentException or System.Xml.XmlException or System.Text.Json.JsonException or OverflowException)
+        { return null; }
+    }
+
+    // No lock or recovery survives either call. The only reusable value is an
+    // issued BEFORE calculation; AFTER always goes through fresh admission.
+    private sealed class ConditionPreview(FileWorkspaceStore store, IOwnerContextAccessor owners, OwnerContextStamp owner,
+        IOwnerContextLease lease, WorkspaceWizardRequest request, IRulesetWorkspaceCodecResolver? codecs,
+        CancellationToken lifetimeCancellation) : IWorkspaceConditionPreview
+    {
+        private const int Created = 0, Previewing = 1, Ready = 2, Committing = 3, Retired = 4;
+        private readonly int thread = Environment.CurrentManagedThreadId;
+        private readonly long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        private readonly ICharacterFileQueries? queries = store._retainedCharacterQueries;
+        private int state;
+        private string? path, slot, recordDigest, wireDigest, beforeDigest, proposedDigest;
+        private DateTimeOffset timestamp;
+        private CancellationToken previewCancellation;
+        private WorkspaceWizardCommand? issuedCommand;
+        private PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation.ConditionPreviewCalculation? calculation;
+
+        internal void Check(CancellationToken cancellationToken, bool observeOwner = true)
+        {
+            lifetimeCancellation.ThrowIfCancellationRequested();
+            previewCancellation.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+            int active = Volatile.Read(ref state);
+            if (Environment.CurrentManagedThreadId != thread || active is not (Previewing or Committing)
+                || System.Diagnostics.Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMinutes(2)
+                || observeOwner && !IsCurrentSaveOwner(owners, owner, lease)
+                || !ReferenceEquals(queries, store._retainedCharacterQueries)
+                || path is not null && new DateTimeOffset(File.GetLastWriteTimeUtc(path), TimeSpan.Zero) != timestamp
+                || Volatile.Read(ref state) != active)
+                throw new IOException("Condition preview retired or changed.");
+            lifetimeCancellation.ThrowIfCancellationRequested();
+            previewCancellation.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        private bool Enter(int expected, int active)
+        {
+            if (Environment.CurrentManagedThreadId == thread
+                && Interlocked.CompareExchange(ref state, active, expected) == expected) return true;
+            Dispose();
+            return false;
+        }
+
+        public WorkspaceWizardResult Preview(CancellationToken cancellationToken = default)
+        {
+            if (!Enter(Created, Previewing)) return WizardRefused();
+            try
+            {
+                previewCancellation = cancellationToken;
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCancellation, cancellationToken);
+                Check(lifetime.Token);
+                var result = store.ObserveWizard(owners, owner, lease, request, null, true, lifetime.Token, codecs,
+                    conditionPreview: this);
+                if (result.Outcome != WorkspaceWizardOutcome.Available || result.Command is null) return result;
+                Check(lifetime.Token);
+                issuedCommand = result.Command;
+                return Interlocked.CompareExchange(ref state, Ready, Previewing) == Previewing ? result : WizardRefused();
+            }
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { return WizardRefused(); }
+            finally
+            {
+                if (Volatile.Read(ref state) != Ready) { Dispose(); Clear(); }
+            }
+        }
+
+        public WorkspaceWizardResult Commit(WorkspaceWizardCommand command, CancellationToken cancellationToken = default)
+        {
+            if (!Enter(Ready, Committing)) return WizardRefused();
+            try
+            {
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(lifetimeCancellation, previewCancellation, cancellationToken);
+                Check(lifetime.Token);
+                if (command is null || !ReferenceEquals(command, issuedCommand) || command.Request != request) return WizardRefused();
+                return store.ObserveWizard(owners, owner, lease, request, command, false, lifetime.Token, codecs,
+                    conditionPreview: this);
+            }
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { return WizardRefused(); }
+            finally { Dispose(); Clear(); }
+        }
+
+        // Observe the actual workspace under the operation lease on both sides
+        // of the read and before publication. Typed JSON equality cannot detect
+        // a byte-only edit (e.g. whitespace with a restored timestamp).
+        internal void CheckRecordBytes(string currentPath)
+        {
+            ThrowIfLinkOrReparsePoint(currentPath, "condition preview workspace");
+            using var stream = new FileStream(currentPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long length = stream.Length;
+            if (length <= 0 || length > MaximumRetainedWorkspaceRecordBytes) throw RetainedRuleSourceRejected();
+            string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));
+            if (stream.Position != length || stream.Length != length) throw RetainedRuleSourceRejected();
+            ThrowIfLinkOrReparsePoint(currentPath, "condition preview workspace");
+            if (Volatile.Read(ref state) == Previewing && wireDigest is null) wireDigest = digest;
+            else if (wireDigest != digest) throw new IOException("Condition preview workspace changed.");
+        }
+
+        internal void Bind(PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read, string currentPath,
+            PersistedWorkspaceRecord record, WorkspaceStoredDocument? saved, CancellationToken cancellationToken)
+        {
+            Check(cancellationToken);
+            if (saved is null || saved.Id != request.WorkspaceId || saved.Document.Format != WorkspaceDocumentFormat.NativeXml
+                || saved.Document.RulesetId != RulesetDefaults.Sr5) throw new IOException("Condition preview is unavailable.");
+            CheckRecordBytes(currentPath);
+            string fullPath = Path.GetFullPath(currentPath);
+            string? currentSlot = ReadContinuationSlotUnderLease(currentPath);
+            string currentRecord = CharacterCreationFinalizationDigest.Compute(record);
+            string currentBefore = CharacterCreationFinalizationDigest.Compute(saved);
+            if (Volatile.Read(ref state) == Previewing && path is null)
+            {
+                path = fullPath; slot = currentSlot; recordDigest = currentRecord; beforeDigest = currentBefore;
+                timestamp = saved.LastUpdatedUtc;
+            }
+            else if (Volatile.Read(ref state) != Committing || !PathComparer.Equals(path, fullPath)
+                || slot != currentSlot || recordDigest != currentRecord || beforeDigest != currentBefore)
+                throw new IOException("Condition preview record changed.");
+            if (Volatile.Read(ref state) == Committing) calculation?.LendTo(read, cancellationToken);
+            Check(cancellationToken);
+        }
+
+        internal void CaptureBefore(PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read,
+            CancellationToken cancellationToken)
+        {
+            Check(cancellationToken);
+            if (Volatile.Read(ref state) == Previewing) calculation = read.CaptureConditionPreviewCalculation(cancellationToken);
+        }
+
+        internal void MatchProposed(WorkspaceStoredDocument proposed, WorkspaceWizardReceipt receipt,
+            CancellationToken cancellationToken)
+        {
+            Check(cancellationToken);
+            string digest = CharacterCreationFinalizationDigest.Compute(new { proposed, receipt });
+            if (Volatile.Read(ref state) == Previewing && proposedDigest is null) proposedDigest = digest;
+            else if (Volatile.Read(ref state) != Committing || proposedDigest != digest)
+                throw new IOException("Condition preview proposal changed.");
+        }
+
+        private void Clear()
+        {
+            calculation = null;
+            issuedCommand = null;
+            previewCancellation = default;
+            path = slot = recordDigest = wireDigest = beforeDigest = proposedDigest = null;
+        }
+
+        public void Dispose()
+        {
+            // A concurrent/reentrant refusal poisons the active call immediately;
+            // that call clears its evidence on exit, never underneath a borrower.
+            int previous = Interlocked.Exchange(ref state, Retired);
+            if (previous is Created or Ready) Clear();
+        }
+    }
+
     public WorkspaceWizardAdvancementCatalog ReadWizardAdvancement(IOwnerContextAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id, long revision, bool attributes, CancellationToken cancellationToken = default)
     {
@@ -57,7 +243,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
 
     private WorkspaceWizardResult ObserveWizard(IOwnerContextAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, WorkspaceWizardRequest request, WorkspaceWizardCommand? command,
-        bool preview, CancellationToken cancellationToken, IRulesetWorkspaceCodecResolver? unboundCodecs = null, WorkspaceDrugDoseLifecycle.Admission? admittedDose = null)
+        bool preview, CancellationToken cancellationToken, IRulesetWorkspaceCodecResolver? unboundCodecs = null,
+        WorkspaceDrugDoseLifecycle.Admission? admittedDose = null, ConditionPreview? conditionPreview = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!WorkspaceWizardTransaction.Valid(request) || !IsCurrentSaveOwner(owners, expected, lease)) return WizardRefused();
@@ -82,9 +269,10 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 // The nested read still reopens the private archive and compares
                 // every byte. Only this call can borrow the decoded current capture.
                 lendCurrentRecoveryCapture: request.Action is WorkspaceConditionCorrection or WorkspaceRunContacts
-                    or WorkspaceCalendarAdd, completionProjection: completionProjection);
+                    or WorkspaceCalendarAdd, completionProjection: completionProjection, conditionPreview: conditionPreview);
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)) return WizardRefused();
+            if (conditionPreview is not null && current is null) return WizardRefused();
             // Only a successfully admitted unbound observation can select the old
             // compatibility route. A retained refusal never authorizes that route.
             if (current is null)
@@ -107,6 +295,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                 else
                     current.ValidateReadObservation();
                 if (!IsCurrentSaveOwner(owners, expected, lease)) throw new IOException("Wizard owner changed.");
+                conditionPreview?.CheckRecordBytes(path);
+                conditionPreview?.Check(cancellationToken);
             }
             var prior = WorkspaceWizardTransaction.Lookup(saved, expected.Owner.NormalizedValue, request);
             if (prior.Outcome != WorkspaceWizardOutcome.NotFound) { CheckRead(); return prior; }
@@ -165,6 +355,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // creates a new record, so validate its history before readmission.
             using (var projection = completionProjection.Bind(current.Record, proposed.Document, current.Recovery, cancellationToken))
                 proposed = proposed.WithValidatedCreationReceiptHistory((ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery);
+            conditionPreview?.MatchProposed(proposed, receipt, cancellationToken);
             // Reuse only reports issued for this transaction's unchanged inputs.
             // Calendar edits still check the reviewed week and source digest
             // above, then freshly admit the resulting document below.
@@ -201,6 +392,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             void Fence()
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                conditionPreview?.Check(cancellationToken);
                 if (!IsCurrentSaveOwner(owners, expected, lease) || ReadContinuationSlotUnderLease(path) != slot)
                     throw new IOException("Wizard owner or continuation changed.");
                 current.ValidateFinalFence(reuseFrozenEvaluation: reuseFrozenEvaluation, cancellationToken: cancellationToken,
@@ -209,6 +401,8 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
                     ? execution.RevalidateFrozenTransaction(proposed, capture, _retainedCharacterQueries!, cancellationToken)
                     : execution.Revalidate(proposed, capture, _retainedCharacterQueries!, cancellationToken);
                 if (!afterUnchanged) throw new IOException("Wizard proposed current environment changed.");
+                conditionPreview?.CheckRecordBytes(path);
+                conditionPreview?.Check(cancellationToken, observeOwner: false);
             }
             using var admission = new WizardWriteAdmission(this, path, record, Fence, ownsPublication: true,
                 observedOwner: expected, conditionBefore: request.Action is WorkspaceConditionCorrection

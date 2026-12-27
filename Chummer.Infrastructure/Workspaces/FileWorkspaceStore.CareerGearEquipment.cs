@@ -356,11 +356,12 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger, out GearCurrentEnvironment? current,
         bool completeReadObservation = false, CancellationToken cancellationToken = default,
         PlayOperationRead1139? playOperation = null, bool lendCurrentRecoveryCapture = false,
-        LeasedCompletionProjection? completionProjection = null)
+        LeasedCompletionProjection? completionProjection = null, ConditionPreview? conditionPreview = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         current = null; ledger = [];
         if (!File.Exists(path)) return ReadWorkspaceUnderLease(owner, id, path, out ledger);
+        conditionPreview?.CheckRecordBytes(path);
         var record = ReadPrivateRecord(path);
         if (record.RetainedRuleSources?.CurrentEnvironment is not { } environment)
             return ReadWorkspaceUnderLease(owner, id, path, out ledger);
@@ -403,9 +404,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         using var localRead = playOperation is null || completeRead is null
             ? new PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation(owner.NormalizedValue,
                 new(id, capturedDocument, readTimestamp, capturedRevision, capturedSavedRevision),
-                environment, _retainedCharacterQueries, CharacterCreationFinalizationDigest.Compute(record), completeRead, cancellationToken)
+                environment, _retainedCharacterQueries, CharacterCreationFinalizationDigest.Compute(record), completeRead, cancellationToken,
+                frozenTransaction1139: conditionPreview is not null)
             : null;
         var currentRead = localRead ?? playOperation!.Bind(path, record, completeRead!, environment, cancellationToken);
+        conditionPreview?.Bind(currentRead, path, record, completeRead, cancellationToken);
         // Share only the exact admission inside its explicit read/Play lifetime.
         // The recovery escapes inside GearCurrentEnvironment, so its decoded
         // capture cache remains independent of the evaluation owner.
@@ -445,6 +448,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             if (execution is null || blockers.Count != 0) return UnavailableRead();
             current = new(this, path, authority, ownerLease, ownerStamp, record, stored, recovery, capture, execution);
             if (!deferFreeSpriteReadObservation) current.ValidateReadObservation(cancellationToken);
+            conditionPreview?.CaptureBefore(currentRead, cancellationToken);
             // The Free Sprite caller temporarily owns this admitted recovery until
             // its mandatory final observation succeeds; every refusal disposes it.
             recovery = null;
