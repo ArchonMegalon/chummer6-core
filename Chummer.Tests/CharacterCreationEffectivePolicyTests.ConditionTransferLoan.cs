@@ -73,6 +73,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             Assert.AreEqual(SessionPlayEncoding.Digest(receipt), SessionPlayEncoding.Digest(
                 canonical.Lookup(stamp.Owner, context.WorkspaceId.Value, intent.Review.OperationId)));
             Assert.AreEqual(flushed + 1, publication.Flushed, "Original lookup must not replay publication.");
+            var reopened = new WorkspaceSessionConditionTransferStore(
+                FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries),
+                resolver, owners, stamp, lease!).Read(stamp.Owner, context.WorkspaceId.Value);
+            Assert.AreEqual(receipt.RecordedRevision, reopened.ContentRevision);
+            Assert.AreEqual(receipt.RecordedRevision, reopened.SavedRevision);
+            Assert.IsTrue(reopened.Authority.InitialCondition5412 is { PhysicalFilled: 3, StunFilled: 3 },
+                "The saved transfer must preserve the Physical corrections and add exactly one Stun.");
         }
         Assert.AreEqual(0, owners.ActiveLeases);
     }

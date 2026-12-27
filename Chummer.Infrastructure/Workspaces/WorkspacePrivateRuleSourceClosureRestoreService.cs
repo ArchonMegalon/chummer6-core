@@ -250,9 +250,10 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
 
         // Immutable decoded archives belong only to this display invocation.
         // Every borrower supplies freshly read bytes and the complete validated
-        // reference. A frozen runner can repeatedly read its original and current
-        // catalogs; retain at most two, each at most 8 MiB. Additional history,
-        // larger archives and sourcebook envelopes keep the ordinary decode path.
+        // reference. Before a display loan is attached, retain at most two
+        // catalogs, each at most 8 MiB; the loan absorbs these into its budget.
+        // Other history, larger archives and sourcebook envelopes keep the
+        // ordinary decode path.
         // No resolver or authority is cached, and no lifetime is extended.
         internal FileWorkspaceStore.RetainedRuleSourceWorkspace.ConditionReadCaptureLoan? ConditionLoan { get; set; }
         private const int MaximumDecodedCaptures8168 = 2;
@@ -291,7 +292,9 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
             RequireCaptureOwner8168(owner, id, queries);
             // Only the store's closed import factory reaches this method. Keep
             // sourcebook envelopes and large archives on their ordinary path.
-            if (capture.SourcebookSelection is not null || freshlyReadBytes.Length > MaximumDecodedCaptureBytes8168)
+            // An owned display loan is the evaluation's sole capture budget.
+            if (ConditionLoan is { RetainsDisplayCaptures: true }
+                || capture.SourcebookSelection is not null || freshlyReadBytes.Length > MaximumDecodedCaptureBytes8168)
                 return;
             if (_decodedCaptures8168.ContainsKey(reference.CaptureDigest) || freshlyReadBytes.Length != reference.ByteLength
                 || capture.IntegrityDigest != reference.CaptureDigest)
@@ -301,6 +304,18 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
             }
             if (_decodedCaptures8168.Count >= MaximumDecodedCaptures8168) return;
             _decodedCaptures8168.Add(reference.CaptureDigest, (reference, freshlyReadBytes.ToArray(), capture));
+        }
+
+        internal void TransferDecodedCaptures8168(FileWorkspaceStore.RetainedRuleSourceWorkspace recovery)
+        {
+            if (ConditionLoan is not { RetainsDisplayCaptures: true } loan)
+                throw WorkspacePrivateRuleSourceClosure.Rejected();
+            try
+            {
+                foreach (var decoded in _decodedCaptures8168.Values)
+                    loan.RememberDisplayCapture(recovery, decoded.Reference, decoded.Bytes, decoded.Capture);
+            }
+            finally { ClearDecodedCapture8168(); }
         }
 
         private void ClearDecodedCapture8168()

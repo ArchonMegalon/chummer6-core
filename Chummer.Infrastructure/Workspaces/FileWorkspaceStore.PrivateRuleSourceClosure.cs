@@ -474,6 +474,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             if (DisplayRecordDigestAfterRead(ReadPrivateRecord(path, ordinaryRosterRead), ordinaryRosterRead) != before)
                 return Refuse(RecoveryPhase.DisplayRecordFence);
             cancellationToken.ThrowIfCancellationRequested();
+            observation?.RetainDecodedCaptures(recovery);
             if (includeRoster && summary is not null)
                 projection.RosterItem = new(id, summary, stored.LastUpdatedUtc, stored.Document.RulesetId,
                     stored.SavedRevision > 0, stored.ContentRevision, stored.SavedRevision);

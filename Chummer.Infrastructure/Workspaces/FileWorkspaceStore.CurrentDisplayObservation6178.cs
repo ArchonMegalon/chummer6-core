@@ -74,6 +74,15 @@ public sealed partial class FileWorkspaceStore
             return evaluation;
         }
 
+        internal void RetainDecodedCaptures(RetainedRuleSourceWorkspace? recovery)
+        {
+            // Called only after this read's final source, owner and exact record fences.
+            // The evaluation owns the detached loan, including renewal and retirement.
+            if (retired) throw WorkspacePrivateRuleSourceClosure.Rejected();
+            if (evaluation is { ConditionLoan: null } read)
+                recovery?.LendDisplayCapturesTo(read);
+        }
+
         internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? BindCompletionArchive(
             OwnerScope owner, PersistedWorkspaceRecord record, WorkspaceDocument document,
             RetainedRuleSourceWorkspace? recovery, bool requiresLegacyMigration, CancellationToken cancellationToken)

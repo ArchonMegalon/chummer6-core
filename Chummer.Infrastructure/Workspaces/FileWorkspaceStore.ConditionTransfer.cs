@@ -183,6 +183,10 @@ public sealed partial class FileWorkspaceStore
         document = document with { State = document.State with { AuxiliaryState = document.AuxiliaryState with {
             SessionConditionTransfers = (saved.Document.AuxiliaryState.SessionConditionTransfers ?? []).Append(receipt).ToArray() } } };
         var after = saved with { Document = document, ContentRevision = receipt.RecordedRevision, SavedRevision = receipt.RecordedRevision };
+        // A with-expression cannot inherit the saved observation's creation proof.
+        // Validate the proposed history against this workspace's retained sources
+        // before the condition projection consumes its creation grants.
+        after = after.WithValidatedCreationReceiptHistory(current.Recovery);
         var admitted = current.Execution.ReadmitProposedCurrentEnvironment(saved, current.Capture, _retainedCharacterQueries!, after);
         if (admitted.AfterCapture is not { } capture || admitted.AfterExecution is not { } execution || admitted.Blockers.Count != 0)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-after-admission-unavailable"));
