@@ -130,8 +130,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             AssertArchiveQueryGate4846(context.Queries, expectedStateless: true);
             (SessionConditionTransferBinding Binding, int[] Imports, int TotalImports) Read()
             {
+                int selected = 0;
+                using var observation = CompletionReadbackListener5035(() => true, () => selected++, () => { });
                 using var counts = new ConditionReadReuseImports();
                 var binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+                Assert.AreEqual(1, selected, "Each independent read must calculate once, including after restoration.");
                 Assert.AreEqual(2, counts.Imports.Count,
                     "Both outer recovery and immediate nested store admission must still run.");
                 Assert.IsTrue(counts.Imports[0] > 0, "Every operation must import its own current capture.");

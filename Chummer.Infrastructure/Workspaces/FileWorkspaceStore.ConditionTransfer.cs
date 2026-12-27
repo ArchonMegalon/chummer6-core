@@ -127,9 +127,10 @@ public sealed partial class FileWorkspaceStore
         // Lend bounded portable history within this synchronous read's nested admission.
         // Its exact CurrentReadEvaluation retires before projection/readback; the
         // escaping recovery and the condition observation fences stay independent.
+        using var completionProjection = new LeasedCompletionProjection(this, owners, expected, lease, id, path);
         var read = ReadGearWorkspaceCoreUnderLease(expected.Owner, id, path, owners, lease, expected,
             deferFreeSpriteReadObservation: false, out _, out var environment,
-            completeReadObservation: true, lendCurrentRecoveryCapture: true);
+            completeReadObservation: true, lendCurrentRecoveryCapture: true, completionProjection: completionProjection);
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || current is null)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-retained-source-required"));
@@ -163,9 +164,12 @@ public sealed partial class FileWorkspaceStore
         SessionPlayEncoding.Conflict(original is null, "condition-transfer-original-needs-recovery");
         // The borrowed input retires on return, before Apply or any write admission.
         // The core reader keeps unproved query/archive shapes on their ordinary path.
+        // Only the detached completion calculation spans this commit's validators;
+        // each borrower still authenticates its own sources and current authority.
+        using var completionProjection = new LeasedCompletionProjection(this, owners, expected, lease, id, path);
         var read = ReadGearWorkspaceCoreUnderLease(expected.Owner, id, path, owners, lease, expected,
             deferFreeSpriteReadObservation: false, out var delegated, out var environment,
-            completeReadObservation: true, lendCurrentRecoveryCapture: true);
+            completeReadObservation: true, lendCurrentRecoveryCapture: true, completionProjection: completionProjection);
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || current is null)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-retained-source-required"));
@@ -186,7 +190,8 @@ public sealed partial class FileWorkspaceStore
         // A with-expression cannot inherit the saved observation's creation proof.
         // Validate the proposed history against this workspace's retained sources
         // before the condition projection consumes its creation grants.
-        after = after.WithValidatedCreationReceiptHistory(current.Recovery);
+        using (var projection = completionProjection.Bind(current.Record, after.Document, current.Recovery, default))
+            after = after.WithValidatedCreationReceiptHistory((ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery);
         var admitted = current.Execution.ReadmitProposedCurrentEnvironment(saved, current.Capture, _retainedCharacterQueries!, after);
         if (admitted.AfterCapture is not { } capture || admitted.AfterExecution is not { } execution || admitted.Blockers.Count != 0)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-after-admission-unavailable"));
@@ -211,7 +216,7 @@ public sealed partial class FileWorkspaceStore
             CheckConditionOwner(owners, expected, lease);
             SessionPlayEncoding.Conflict(SessionPlayEncoding.Digest(ConditionBinding(path, saved, current, SessionPlayEncoding.Digest(expected), project)) == SessionPlayEncoding.Digest(intent.Review.Canonical),
                 "condition-transfer-source-changed-before-replace");
-        }, conditionTransferAdmission: admission);
+        }, completionProjection: completionProjection, conditionTransferAdmission: admission);
         // Lost acknowledgement deliberately escapes. The caller must reconcile this exact receipt, never repeat Commit.
         return receipt;
     }
