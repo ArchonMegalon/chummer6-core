@@ -38,7 +38,7 @@ public sealed partial class FileWorkspaceStore
     private sealed class CurrentDisplayObservation6178(
         FileWorkspaceStore store, IOwnerContextAccessor owners, OwnerContextStamp expectedOwner,
         CharacterWorkspaceId id, IRulesetWorkspaceCodecResolver codecs) : IWorkspaceCurrentDisplayObservation,
-        IWorkspaceCurrentConditionMonitorObservation
+        IWorkspaceCurrentConditionMonitorObservation, IWorkspaceCurrentWeaponsObservation
     {
         private readonly object gate = new();
         private bool retired;
@@ -151,6 +151,18 @@ public sealed partial class FileWorkspaceStore
                 : new(false, null, result.Error, result.Outcome);
         }
 
+        public bool SupportsWeapons => true;
+
+        public CommandResult<CharacterWeaponsSection> GetWeapons(
+            IOwnerContextLease lease, CancellationToken cancellationToken = default)
+        {
+            var projection = new DisplayRead(DisplayPart.Weapons);
+            var result = Read(lease, projection, cancellationToken);
+            return result.Success && projection.Weapons is { } weapons
+                ? new(true, weapons, null, WorkspaceOperationOutcome.Success)
+                : new(false, null, result.Error, result.Outcome);
+        }
+
         internal CommandResult<WorkspaceDocumentSnapshot> GetRosterRow8159(IOwnerContextLease ownerLease,
             CancellationToken cancellationToken, out WorkspaceListItem? row)
         {
@@ -208,6 +220,8 @@ public sealed partial class FileWorkspaceStore
                                 RecoveryPhaseMeasurement.RecordDenial(RecoveryPhase.DisplayProjectionRosterMissing);
                             if (projection.Part == DisplayPart.ConditionMonitor && projection.ConditionMonitor is null)
                                 RecoveryPhaseMeasurement.RecordDenial(RecoveryPhase.DisplayProjectionConditionMissing);
+                            if (projection.Part == DisplayPart.Weapons && projection.Weapons is null)
+                                RecoveryPhaseMeasurement.RecordDenial(RecoveryPhase.DisplayProjectionWeaponsMissing);
                         }
                         else denialRecorded = true;
                         Retire();
