@@ -746,6 +746,49 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                     "weapon-current-ammunition-unsupported");
             }
         }
+        bool NativePriorityWeaponOwner()
+            => importedOwners5696 is null && current.Stage == CharacterCurrentRuleStage.Career
+                && current.Current.Document.RulesetId == "sr5"
+                && UsesNativeLifecycleMechanics9569(current)
+                && TextTalents1949(root, "buildmethod") == CharacterCreationBuildMethods.Priority;
+
+        CharacterSheetOwnerGraph? ResolveNativeOwners()
+            => CharacterSheetDerivedQuery.ResolveCurrentNativeOwners7846(current,
+                new CreationExactSource1949(current.CharacterXml, source));
+
+        // Use the entire detached owner graph and only its source-compiled
+        // effects. Never trust saved improvements as proof of the calculation.
+        XElement StockGraph(CharacterSheetOwnerGraph owners)
+        {
+            var graph = new XElement(root);
+            graph.Elements("improvements").Remove();
+            graph.Add(new XElement("improvements", owners.Effects.Select(row => new XElement(row))));
+            return graph;
+        }
+
+        CharacterSheetOwnerGraph? nativeAmmunitionOwners = null;
+        IReadOnlyList<CharacterWeaponFireState> nativeFire = [];
+        if (RowsTalents1949(root, "weapons", "weapon").Any(row => row.Elements("clips").Any(clips => clips.HasElements))
+            && NativePriorityWeaponOwner())
+        {
+            // Native Career keeps its own retained owner provenance. Reuse the
+            // stock calculation kernel, never an imported-character capability.
+            var owners = ResolveNativeOwners()
+                ?? throw new InvalidDataException("current-talents-loadout-native-stock-owner-kernel-unavailable");
+            var graph = StockGraph(owners);
+            RequireTalents1949(CharacterCreationOriginalLoadout3478.TryEvaluateImported5696(graph, owners, out _),
+                "loadout-native-stock-owner-kernel-unavailable");
+            // The same whole-graph proof validates both armor and weapons. The
+            // custody compiler binds exact ammunition owners/sources/categories,
+            // canonical clips and fire settings, including shared-stock totals.
+            nativeFire = owners.ProjectAmmunition5701(graph, [], out var custody);
+            var weapons = RowsTalents1949(root, "weapons", "weapon");
+            RequireTalents1949(custody is not null && nativeFire.Count == weapons.Length
+                && weapons.All(weapon => nativeFire.Count(fire => fire.Identity.WeaponId
+                    == Guid.Parse(TextTalents1949(weapon, "guid"))) == 1)
+                && owners.MatchesCurrentStockLoadout5696(graph), "weapon-current-ammunition-unsupported");
+            nativeAmmunitionOwners = owners;
+        }
         // Nested weapons/mods/accessories require their own current consumer. An empty
         // top-level inventory cannot conceal mounted or granted objects elsewhere.
         // Native Armor.Save also writes an <armor> rating scalar directly under
@@ -762,7 +805,8 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             .SequenceEqual(owned), "nested-loadout-unsupported");
         foreach (var row in owned)
         {
-            RequireTalents1949(!row.Elements().Any(node => node.HasElements && !(importedStock5696 && weaponsDomain && node.Name == "clips"))
+            RequireTalents1949(!row.Elements().Any(node => node.HasElements
+                && !((importedStock5696 || nativeAmmunitionOwners is not null) && weaponsDomain && node.Name == "clips"))
                 && !row.HasAttributes, "loadout-children-unsupported");
             AddCurrentKey1949(catalog, SourceGuidTalents1949(row), selected);
         }
@@ -817,7 +861,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             {
                 var compiled = (weaponsDomain ? compiledWeapons : compiledArmor)
                     .Single(item => Guid.Parse(TextTalents1949(item, "guid")) == Guid.Parse(TextTalents1949(row, "guid")));
-                ValidateCurrentLoadoutShape1949(row, compiled, weaponsDomain, importedStock5696);
+                ValidateCurrentLoadoutShape1949(row, compiled, weaponsDomain, importedStock5696 || nativeAmmunitionOwners is not null);
             }
         }
         if (weaponsDomain && sasquatchWeapon10783 is { } naturalWeapon10783)
@@ -850,6 +894,8 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             CharacterWeaponFireState fire;
             if (importedAmmunition5701)
                 fire = importedFire5701.Single(fireState5701 => fireState5701.Identity.WeaponId == instanceId);
+            else if (nativeAmmunitionOwners is not null)
+                fire = nativeFire.Single(fireState => fireState.Identity.WeaponId == instanceId);
             else
             {
                 RequireTalents1949(instanceId != Guid.Empty && IntTalents1949(row, "ammoremaining", 0) == 0
@@ -917,7 +963,8 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         // fire target. Its effects still require the source-compiled graph, and
         // configured global branches below still run against that whole graph.
         RequireTalents1949(RowsTalents1949(root, "improvements", "improvement").Length == 0
-            || careerEffects is not null && purchasedOwners10783.Length == 0 || importedStock5696,
+            || careerEffects is not null && purchasedOwners10783.Length == 0 || importedStock5696
+            || nativeAmmunitionOwners is not null,
             "loadout-current-effects-require-kernel");
         RequireTalents1949(source.TryResolveCareerSettingsProfile(out var settingsXml, out var settingsState),
             "loadout-current-native-policy-unavailable");
@@ -942,33 +989,21 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 authority.ProfileDigest, CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
                 importedOwners5696: importedStock5696 ? importedOwners5696 : null,
                 sourceOwners5925: importedOwners5696);
-            // Gear-only Career characters have no weapon/armor stock input.
-            // V7 Priority also has no imported-career effect compiler. Obtain
-            // its actual retained sheet owner proof before using stock capacity;
-            // a saved capacity value or a native policy flag is not that proof.
-            // Previously supported branches retain their exact execution bytes.
+            CharacterCreationNativeLoadoutProjection1432 EvaluateStock(CharacterSheetOwnerGraph owners)
+                => CharacterCreationNativeLoadout1432.EvaluateGraph(StockGraph(owners), policy!,
+                    current.Stage == CharacterCurrentRuleStage.Career, authority.SettingsProfileId,
+                    authority.ProfileDigest, CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
+                    importedOwners5696: owners, sourceOwners5925: owners);
+
+            // V7 Priority has no imported-career effect compiler. A saved capacity
+            // value or native policy flag cannot stand in for the retained proof.
             if (!importedStock5696 && policy!.EnforceCapacity == true
                 && evaluated.CapacityBranch == CharacterCreationCapacityBranch1432.Unsupported)
             {
-                var capacityOwners = importedOwners5696
-                    ?? CharacterSheetDerivedQuery.ResolveCurrentNativeOwners7846(current,
-                        new CreationExactSource1949(current.CharacterXml, source));
-                if (capacityOwners is not null)
-                {
-                    // The stock proof consumes the complete source-compiled effect
-                    // graph, as on the imported Career path. Saved improvements
-                    // (including an absent container) are not that calculation.
-                    // Keep every owner and let the existing whole-graph fence
-                    // verify this detached tree before and after calculation.
-                    var capacityGraph = new XElement(root);
-                    capacityGraph.Elements("improvements").Remove();
-                    capacityGraph.Add(new XElement("improvements", capacityOwners.Effects.Select(row => new XElement(row))));
-                    evaluated = CharacterCreationNativeLoadout1432.EvaluateGraph(capacityGraph, policy,
-                        current.Stage == CharacterCurrentRuleStage.Career, authority.SettingsProfileId,
-                        authority.ProfileDigest, CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
-                        importedOwners5696: capacityOwners, sourceOwners5925: capacityOwners);
-                }
+                var capacityOwners = importedOwners5696 ?? nativeAmmunitionOwners ?? ResolveNativeOwners();
+                if (capacityOwners is not null) evaluated = EvaluateStock(capacityOwners);
             }
+
             // Weapon.CalculatedDamage/AP/TotalReach apply these three channels
             // to a non-"Unarmed Attack" weapon using Unarmed Combat only when
             // this setting is enabled. The exact biological compiler fixes the
@@ -996,6 +1031,25 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             var unsupportedNative = configured.Where(field => !(evaluated.Supports(field)
                 || stockDroneNative11124?.Consumes(field) == true
                 || field == "unarmedimprovementsapplytoweapons" && sourceProvenUnarmedNoOp10783)).ToArray();
+            // A pistol with an empty inventory has no capacity targets. Prove
+            // from stock sources that it is not an Unarmed Combat target even
+            // when the setting is off. Leave previously covered results intact.
+            if (unsupportedNative is ["unarmedimprovementsapplytoweapons"]
+                && evaluated.StockLoadout3478 is null
+                && RowsTalents1949(root, "weapons", "weapon").Length != 0
+                && NativePriorityWeaponOwner())
+            {
+                var owners = nativeAmmunitionOwners ?? ResolveNativeOwners();
+                if (owners is not null)
+                {
+                    var stock = EvaluateStock(owners);
+                    if (configured.All(stock.Supports))
+                    {
+                        evaluated = stock;
+                        unsupportedNative = [];
+                    }
+                }
+            }
             RequireTalents1949(unsupportedNative.Length == 0,
                 "loadout-current-native-branch-unsupported:" + string.Join(",", unsupportedNative));
             native = stockDroneNative11124 is null ? (object)evaluated
