@@ -36,7 +36,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             var original = ReviewedRecoveryReplayStage("late-drift-baseline", Read);
             var request = LeasedProjectionCalendar(original);
             var committed = PersistedBytes925(context);
-            string sourcePath = DisplaySource4975(context, prepared);
+            string sourcePath = LeasedProjectionSource(context, prepared, current: operation == "recovery-read");
             byte[] source = File.ReadAllBytes(sourcePath), changed = source.ToArray();
             changed[^1] ^= 1;
             DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
@@ -132,6 +132,21 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     owners, stamp, lease!, request, cancellation.Token));
                 Assert.AreEqual(0, replays, "Pre-cancellation must precede selected replay.");
             }
+            // Interrupt after one successful decode, while the first recovery
+            // owns a partial archive set. No admission or write may escape.
+            using (var cancellation = new CancellationTokenSource())
+            using (var imports = new ConditionReadReuseImports(afterFirstImport: cancellation.Cancel))
+            {
+                var rejected = store.PreviewWizardMutation(owners, stamp, lease!, request, cancellation.Token);
+                Assert.IsTrue(cancellation.IsCancellationRequested);
+                Assert.AreEqual(1, imports.TotalImports);
+                Assert.AreEqual(1, imports.Imports.Count);
+                Assert.AreEqual(WorkspaceWizardOutcome.Rejected, rejected.Outcome);
+                Assert.IsNull(rejected.Command);
+                Assert.IsNull(rejected.Receipt);
+                Assert.AreEqual(0, publication.Flushed);
+                AssertPersistedBytes925(context, committed);
+            }
             int cancellations = 0;
             using (var cancellation = new CancellationTokenSource())
             using (CompletionReadbackListener5035(() => true, () => replays++, () => { }, _ =>
@@ -155,7 +170,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 () => store.PreviewWizardMutation(owners, stamp, lease!, request));
             Assert.AreEqual(WorkspaceWizardOutcome.Available, fresh.Outcome);
             Assert.IsNotNull(fresh.Command);
-            string sourcePath = DisplaySource4975(context, prepared);
+            string sourcePath = LeasedProjectionSource(context, prepared, current: false);
             byte[] source = File.ReadAllBytes(sourcePath), changed = source.ToArray();
             changed[^1] ^= 1;
             DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
@@ -262,7 +277,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             var committed = PersistedBytes925(context);
             int flushed = publication.Flushed, replaced = publication.Replaced;
             int replays = 0, seamHits = 0, replaysAtFlush = -1;
-            string sourcePath = DisplaySource4975(context, prepared);
+            string sourcePath = LeasedProjectionSource(context, prepared, current: true);
             byte[] source = File.ReadAllBytes(sourcePath), changed = source.ToArray();
             changed[^1] ^= 1;
             DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
@@ -389,65 +404,120 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void LeasedProjection_mutable_parser_drift_after_validation_cannot_borrow_completed_projection()
     {
         using var context = ReviewedApplyContext4637();
+        // Local capture needs canonical custody, which an injected parser can
+        // never hold. Complete and save the fixture with production queries.
+        var prepared = CompleteLeasedProjection(context, context.Queries);
         var files = new MutableCharacterFileService4846();
         var queries = new XmlCharacterFileQueries(files);
         AssertArchiveQueryGate4846(queries, expectedStateless: false);
-        var prepared = CompleteLeasedProjection(context, queries);
+        AssertArchiveQueryGate4846(context.Queries, expectedStateless: true);
         using var publication = new ReviewedRecoveryPublication(Record418(context));
         int dice = 0;
         var store = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(
             context.Directory, queries, publication, () => { ++dice; return 6; });
+        var immutable = FileWorkspaceStore.CreateWithRetainedNaturalRecoverySources(
+            context.Directory, context.Queries, publication, () => { ++dice; return 6; });
         var owners = prepared.Owners;
         var stamp = owners.Capture();
         Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
         using (lease)
         {
             var committed = PersistedBytes925(context);
-            int replays = 0, replaysAtMutation = -1, readsAtMutation = -1;
-            bool mutate = false;
-            using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => { }, _ =>
-            {
-                if (!mutate || readsAtMutation >= 0) return;
-                replaysAtMutation = replays;
-                files.ReportCreated = true;
-                readsAtMutation = files.ChangedSummaryReads;
-            });
-            WorkspaceStoredDocument Read() => store.ReadNaturalRecovery(
-                owners, lease!, context.WorkspaceId, context.Resolver, (saved, _, _, _) => saved);
-            var original = Read();
-            Assert.IsTrue(replays > 0, "The injected parser must use real fallback replay.");
+            int replays = 0, projections = 0;
+            using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => { });
+            WorkspaceStoredDocument Read(FileWorkspaceStore reader) => reader.ReadNaturalRecovery(
+                owners, lease!, context.WorkspaceId, context.Resolver, (saved, _, _, _) =>
+                {
+                    projections++;
+                    return saved;
+                });
+            var original = Read(immutable);
+            Assert.AreEqual(1, replays, "The immutable positive control must perform its own selected replay.");
+            Assert.AreEqual(1, projections);
             var request = LeasedProjectionCalendar(original);
-            int beforePreview = replays;
-            Assert.AreEqual(WorkspaceWizardOutcome.Available,
-                store.PreviewWizardMutation(owners, stamp, lease!, request).Outcome);
-            Assert.IsTrue(replays > beforePreview, "The fallback preview cannot inherit its earlier read's calculation.");
-            int beforeMutation = replays;
-            mutate = true;
+            RequireMutableRefusal();
+            RequireMutablePreviewRefusal();
+            RequireMutableRefusal();
+
+            // Mutable admission ends before the nested auxiliary-validation
+            // seam. Even its already validated archive cannot lend a calculation
+            // to a later operation on the same store, query wrapper and lease.
+            int beforeMutation = replays, readsBeforeMutation = files.ChangedSummaryReads;
+            files.ReportCreated = true;
             try
             {
+                Assert.ThrowsExactly<InvalidDataException>(() => Read(store));
+                Assert.IsTrue(replays > beforeMutation, "Changed answers must be observed by a real fallback replay.");
+                Assert.IsTrue(files.ChangedSummaryReads > readsBeforeMutation,
+                    "The same query wrapper must reobserve the archived original after prior validation.");
+                RequireMutablePreviewRefusal();
+                AssertPersistedBytes925(context, committed);
+            }
+            finally { files.ReportCreated = false; }
+            RequireMutableRefusal();
+
+            string sourcePath = LeasedProjectionSource(context, prepared, current: false);
+            byte[] source = File.ReadAllBytes(sourcePath), changed = source.ToArray();
+            changed[^1] ^= 1;
+            DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
+            int beforeInvalidation = replays;
+            try
+            {
+                File.WriteAllBytes(sourcePath, changed);
+                File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+                Assert.ThrowsExactly<IOException>(() => Read(store));
                 var rejected = store.PreviewWizardMutation(owners, stamp, lease!, request);
-                Assert.IsTrue(replaysAtMutation > beforeMutation, "Parser drift must follow this operation's replay.");
-                Assert.IsTrue(readsAtMutation >= 0);
-                Assert.IsTrue(files.ChangedSummaryReads > readsAtMutation,
-                    "The same query wrapper must reobserve the archived original after validation.");
                 Assert.AreEqual(WorkspaceWizardOutcome.Rejected, rejected.Outcome);
                 Assert.IsNull(rejected.Command);
                 Assert.IsNull(rejected.Receipt);
-                AssertPersistedBytes925(context, committed);
+                Assert.AreEqual(beforeInvalidation, replays, "Invalid archive bytes must fail before selected replay.");
+                Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
+                Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
+                CollectionAssert.AreEqual(changed, File.ReadAllBytes(sourcePath));
             }
-            finally { mutate = false; files.ReportCreated = false; }
+            finally
+            {
+                File.WriteAllBytes(sourcePath, source);
+                File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+            }
+            RequireMutableRefusal();
+            RequireMutablePreviewRefusal();
+            Assert.AreEqual(1, projections, "Refused mutable reads must never expose a canonical projection.");
+
             int beforeRestore = replays;
-            var restored = Read();
-            Assert.IsTrue(replays > beforeRestore);
+            var restored = Read(immutable);
+            Assert.AreEqual(beforeRestore + 1, replays, "The next immutable operation must acquire a fresh calculation.");
             Assert.AreEqual(JsonSerializer.Serialize(original.Document), JsonSerializer.Serialize(restored.Document));
             beforeRestore = replays;
-            Assert.AreEqual(WorkspaceWizardOutcome.Available,
-                store.PreviewWizardMutation(owners, stamp, lease!, request).Outcome);
-            Assert.IsTrue(replays > beforeRestore);
+            var preview = immutable.PreviewWizardMutation(owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome);
+            Assert.IsNotNull(preview.Command);
+            Assert.IsNull(preview.Receipt);
+            Assert.AreEqual(beforeRestore + 1, replays, "A preview cannot borrow the previous read's calculation.");
+            Assert.AreEqual(2, projections);
             Assert.AreEqual(0, publication.Flushed);
             Assert.AreEqual(0, publication.Replaced);
             Assert.AreEqual(0, dice);
             AssertPersistedBytes925(context, committed);
+
+            void RequireMutableRefusal()
+            {
+                int before = replays;
+                var refused = Assert.ThrowsExactly<WorkspaceCurrentRuleEnvironmentUnavailableException>(() => Read(store));
+                CollectionAssert.AreEqual(new[] { "current-rule-environment-canonical-consumption-unavailable" },
+                    refused.Blockers.ToArray());
+                Assert.IsTrue(replays > before, "Matching or restored mutable answers still require an independent fallback replay.");
+            }
+
+            void RequireMutablePreviewRefusal()
+            {
+                int before = replays;
+                var refused = store.PreviewWizardMutation(owners, stamp, lease!, request);
+                Assert.AreEqual(WorkspaceWizardOutcome.Rejected, refused.Outcome);
+                Assert.IsNull(refused.Command);
+                Assert.IsNull(refused.Receipt);
+                Assert.IsTrue(replays > before, "A mutable preview must replay without acquiring canonical custody.");
+            }
         }
         Assert.AreEqual(0, owners.ActiveLeases);
     }
@@ -498,6 +568,33 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             AssertPersistedBytes925(context, committed);
         }
         Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    // Local capture publishes a new incarnation. Its historical archive can
+    // have the same digest as the original file in a different directory.
+    // Interrupt the file the active manifest actually binds.
+    private static string LeasedProjectionSource(ReadyContext context,
+        ReviewedApplyPrepared4637 prepared, bool current)
+    {
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Record418(context)));
+        var manifest = record.RootElement.GetProperty("RetainedRuleSources");
+        string incarnation = manifest.GetProperty("IncarnationId").GetString()!;
+        Assert.AreEqual(record.RootElement.GetProperty("LocalHistory").GetProperty("IncarnationId").GetString(),
+            incarnation);
+        Assert.AreNotEqual(prepared.Original.LocalHistory!.IncarnationId, incarnation);
+        string selected = manifest.GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+        string historical = prepared.Command.Proposal.RuleSourceCaptureDigest!;
+        Assert.AreNotEqual(historical, selected);
+        string digest = current ? selected : historical;
+        var reference = manifest.GetProperty("References").EnumerateArray()
+            .Single(candidate => candidate.GetProperty("CaptureDigest").GetString() == digest);
+        Assert.AreEqual(incarnation, reference.GetProperty("IncarnationId").GetString());
+        string path = Path.Combine(context.Directory, "workspaces", ".retained-rule-sources",
+            context.WorkspaceId.Value, incarnation, digest["sha256:".Length..] + ".bin");
+        Assert.AreEqual(reference.GetProperty("ByteLength").GetInt64(), new FileInfo(path).Length);
+        if (!current)
+            CollectionAssert.AreEqual(File.ReadAllBytes(DisplaySource4975(context, prepared)), File.ReadAllBytes(path));
+        return path;
     }
 
     private static ReviewedApplyPrepared4637 CompleteLeasedProjection(ReadyContext context, ICharacterFileQueries queries)

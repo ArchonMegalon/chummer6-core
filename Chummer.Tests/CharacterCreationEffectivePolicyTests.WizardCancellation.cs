@@ -80,10 +80,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     });
                     Assert.AreEqual(0, writes.Stages);
                     Assert.AreEqual(0, dice);
-                    AssertPersistedBytes925(context, committed);
                     return saved;
                 });
         }
+
+        // The holder owns the exclusive workspace .lock until the read exits.
+        // Compare every file immediately after release and before any new read.
+        AssertPersistedBytes925(context, committed);
 
         Assert.IsTrue(owners.TryAcquire(stamp, out lease));
         using (lease)
@@ -174,10 +177,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     });
                     Assert.AreEqual(0, writes.Stages);
                     Assert.AreEqual(0, dice);
-                    AssertPersistedBytes925(context, committed);
                     return saved;
                 });
         }
+
+        // The holder owns the exclusive workspace .lock until the read exits.
+        // Compare every file immediately after release and before any new read.
+        AssertPersistedBytes925(context, committed);
         Assert.IsTrue(owners.TryAcquire(stamp, out lease));
         using (lease)
         {

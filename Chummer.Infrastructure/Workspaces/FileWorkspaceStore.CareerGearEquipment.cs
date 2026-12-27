@@ -413,14 +413,15 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
         // remain fresh; every recovery still reopens and validates archive bytes.
         var recovery = OpenRecordRuleSources(owner, id, record, reuseCurrentCaptureForRead: true,
             currentRead: currentRead, borrowDecodedCaptureForRead: false, cancellation: cancellationToken,
-            completionProjection: completionProjection);
+            completionProjection: completionProjection, conditionHistoryReuse: lendCurrentRecoveryCapture
+                && completeRead is not null && localRead is not null && playOperation is null);
         try
         {
             // Keep the escaping recovery independent. Only its immediate nested
             // read can borrow, never a durable Play or native preparation scope.
-            if (lendCurrentRecoveryCapture && completeRead is not null && localRead is not null
-                && playOperation is null && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null)
-                recovery?.LendCurrentCaptureTo(localRead);
+            using var captureLoan = lendCurrentRecoveryCapture && completeRead is not null && localRead is not null
+                && playOperation is null && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null
+                ? recovery?.LendCurrentCaptureTo(localRead) : null;
             var read = ReadWorkspaceUnderLease(owner, id, path, out ledger, privateClosureRead: true,
                 reuseCurrentCaptureForRead: true, currentRead: currentRead, cancellation: cancellationToken,
                 completionProjection: completionProjection);

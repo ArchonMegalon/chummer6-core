@@ -271,7 +271,11 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
             plainText = null;
             joinedPlainText = null;
         }
-        System.Text.StringBuilder? schemaText = null;
+        // Most schema scalars arrive in one reader value. Keep that immutable
+        // string directly; only split text/CDATA needs a builder and a copy.
+        // Empty string still marks an active scalar so nested elements reject.
+        string? schemaText = null;
+        System.Text.StringBuilder? joinedSchemaText = null;
         bool ammunitionCapacity = false;
         bool savedFocusCondition = false;
         bool savedQualityPhaseCondition = false;
@@ -297,7 +301,7 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
                     && string.Join("/", ancestry) is "character/gears/gear/bonus/spellcategory"
                         or "character/improvements/improvement")
                 {
-                    schemaText = new();
+                    schemaText = string.Empty;
                     schemaTextDepth = reader.Depth;
                     savedFocusCondition = true;
                 }
@@ -305,21 +309,21 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
                     && ancestry.Count > 0 && IsPortableRuleCondition(ancestry[^1])
                     && IsPortableRuleBonusPath(string.Join("/", ancestry.Take(ancestry.Count - 1))))
                 {
-                    schemaText = new();
+                    schemaText = string.Empty;
                     schemaTextDepth = reader.Depth;
                 }
                 if (characterDocument && unqualified && reader.LocalName == "condition" && !reader.IsEmptyElement
                     && ancestry.Count > 0 && IsPortableSavedQualityPhaseParent(ancestry[^1])
                     && string.Join("/", ancestry.Take(ancestry.Count - 1)) == "character/qualities/quality/bonus")
                 {
-                    schemaText = new();
+                    schemaText = string.Empty;
                     schemaTextDepth = reader.Depth;
                     savedQualityPhaseCondition = true;
                 }
                 if (ruleSource && unqualified && reader.LocalName == "ammo" && !reader.IsEmptyElement
                     && string.Join("/", ancestry) == "chummer/weapons/weapon")
                 {
-                    schemaText = new();
+                    schemaText = string.Empty;
                     schemaTextDepth = reader.Depth;
                     ammunitionCapacity = true;
                 }
@@ -341,7 +345,10 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
                     if (schemaText is not null && reader.NodeType is System.Xml.XmlNodeType.Text
                         or System.Xml.XmlNodeType.CDATA or System.Xml.XmlNodeType.Whitespace
                         or System.Xml.XmlNodeType.SignificantWhitespace)
-                        schemaText.Append(reader.Value);
+                    {
+                        if (schemaText.Length == 0) schemaText = reader.Value;
+                        else (joinedSchemaText ??= new System.Text.StringBuilder(schemaText)).Append(reader.Value);
+                    }
                     else if (reader.NodeType is System.Xml.XmlNodeType.Text or System.Xml.XmlNodeType.CDATA
                         or System.Xml.XmlNodeType.Whitespace or System.Xml.XmlNodeType.SignificantWhitespace)
                         AppendPlainText(reader.Value);
@@ -354,11 +361,13 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
                     FlushText();
                     if (schemaText is not null && reader.Depth == schemaTextDepth)
                     {
-                        if (ammunitionCapacity) ValidatePortableRuleAmmunitionCapacity(schemaText.ToString());
-                        else if (savedFocusCondition) ValidatePortableSavedFocusCondition7520(schemaText.ToString());
-                        else if (savedQualityPhaseCondition) ValidatePortableSavedQualityPhaseCondition(schemaText.ToString());
-                        else ValidatePortableRuleExpression(schemaText.ToString(), allowConditionProse: true);
+                        string value = joinedSchemaText?.ToString() ?? schemaText;
+                        if (ammunitionCapacity) ValidatePortableRuleAmmunitionCapacity(value);
+                        else if (savedFocusCondition) ValidatePortableSavedFocusCondition7520(value);
+                        else if (savedQualityPhaseCondition) ValidatePortableSavedQualityPhaseCondition(value);
+                        else ValidatePortableRuleExpression(value, allowConditionProse: true);
                         schemaText = null;
+                        joinedSchemaText = null;
                         ammunitionCapacity = false;
                         savedFocusCondition = false;
                         savedQualityPhaseCondition = false;

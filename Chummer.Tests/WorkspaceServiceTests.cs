@@ -27,7 +27,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Chummer.Tests;
 
 [TestClass]
-public class WorkspaceServiceTests
+public partial class WorkspaceServiceTests
 {
     [TestMethod]
     public void UpdateWorkspaceMetadata_preserves_legacy_json_shape_until_long_notes_are_supplied()

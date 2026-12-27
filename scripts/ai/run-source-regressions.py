@@ -62,6 +62,19 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52071101843 grouped three full retained-store journeys into one
+    # 45-minute session. Keep every original row and its exact VSTest name.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Wizard_cancellation_while_queued_does_not_publish",
+    # These cases also prepare and persist a complete runner per row.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionReadReuse_claimed_write_lends_history_but_rechecks_sources_after_flush",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
     "Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."

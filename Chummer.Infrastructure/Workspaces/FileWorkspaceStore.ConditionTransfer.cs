@@ -121,7 +121,12 @@ public sealed partial class FileWorkspaceStore
                 ?? throw new IOException("condition_original_authority_unavailable");
             CheckConditionOwner(owners, expected, lease); return retired;
         }
-        var read = ReadGearWorkspaceUnderLease(expected.Owner, id, path, owners, lease, expected, out _, out var environment);
+        // Lend bounded portable history within this synchronous read's nested admission.
+        // Its exact CurrentReadEvaluation retires before projection/readback; the
+        // escaping recovery and the condition observation fences stay independent.
+        var read = ReadGearWorkspaceCoreUnderLease(expected.Owner, id, path, owners, lease, expected,
+            deferFreeSpriteReadObservation: false, out _, out var environment,
+            completeReadObservation: true, lendCurrentRecoveryCapture: true);
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || current is null)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-retained-source-required"));
@@ -151,7 +156,11 @@ public sealed partial class FileWorkspaceStore
         // A new publication grant cannot adopt an unrelated previously committed identity.
         // Recovery uses Lookup and never reaches this mutation entry point.
         SessionPlayEncoding.Conflict(original is null, "condition-transfer-original-needs-recovery");
-        var read = ReadGearWorkspaceUnderLease(expected.Owner, id, path, owners, lease, expected, out var delegated, out var environment);
+        // The borrowed input retires on return, before Apply or any write admission.
+        // The core reader keeps unproved query/archive shapes on their ordinary path.
+        var read = ReadGearWorkspaceCoreUnderLease(expected.Owner, id, path, owners, lease, expected,
+            deferFreeSpriteReadObservation: false, out var delegated, out var environment,
+            completeReadObservation: true, lendCurrentRecoveryCapture: true);
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || current is null)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-retained-source-required"));
@@ -223,6 +232,12 @@ public sealed partial class FileWorkspaceStore
             if (_readmission.AfterCapture is not { } capture || _readmission.AfterExecution is not { } execution
                 || !execution.Revalidate(_after, capture, Store._retainedCharacterQueries!))
                 throw new IOException("condition_transfer_environment_changed");
+        }
+        internal RetainedRuleSourceWorkspace BorrowBefore(PersistedWorkspaceRecord record)
+        {
+            if (CharacterCreationFinalizationDigest.Compute(record) != _recordDigest)
+                throw new IOException("condition_transfer_record_changed");
+            return _current.Recovery;
         }
         public void Dispose() => _conditionTransferAdmission = _previous;
     }

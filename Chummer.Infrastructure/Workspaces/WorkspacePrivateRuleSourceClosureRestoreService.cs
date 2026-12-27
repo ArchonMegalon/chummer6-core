@@ -58,6 +58,44 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
                 previous._current, previous._capture, _current, _capture, _queries, cancellationToken)
             : null;
 
+    internal CharacterRuleEffectComparisonDisplay? CompareAmendOnlyFrom(
+        PrivateCurrentRuleEnvironmentAdmission? previous, CharacterCurrentRuleEffectComparison? branch,
+        out string? unavailableReason, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        unavailableReason = "amend-only-isolated-calculation-unavailable";
+        if (previous is null || branch is null
+            || _operationObservation is not { } after || previous._operationObservation is not { } before
+            || !ReferenceEquals(after.Operation, before.Operation)
+            || !Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.HasIsolatedOperationEnvironment3287)
+            return null;
+        // Keep the existing operation's exact witnesses, owner and expiry fences.
+        // Only its concrete detached issuers can lend retained inputs to this display.
+        after.Operation.Validate(after, cancellationToken);
+        before.Operation.Validate(before, cancellationToken);
+        CharacterCreationRuleSourceCapture? temporaryCapture = null;
+        try
+        {
+            var display = _execution.CompareAmendOnlyFrom(previous._execution, branch,
+                out unavailableReason, out temporaryCapture, cancellationToken);
+            after.Operation.Validate(after, cancellationToken);
+            before.Operation.Validate(before, cancellationToken);
+            if (!Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.HasIsolatedOperationEnvironment3287)
+            {
+                unavailableReason = "amend-only-isolated-calculation-unavailable";
+                return null;
+            }
+            return display;
+        }
+        finally
+        {
+            // A recapture, when needed, owns independent bytes and never escapes the
+            // synchronous calculation. Do not retire either admitted branch's capture.
+            if (temporaryCapture is not null)
+                Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.RetireOperationInputs3287(temporaryCapture);
+        }
+    }
+
     private PrivateCurrentRuleEnvironmentAdmission(WorkspaceStoredDocument current,
         CharacterCreationRuleSourceCapture capture, ICharacterFileQueries queries,
         CharacterCurrentRuleEnvironmentExecution execution, IReadOnlyList<string> diagnostics,
@@ -216,6 +254,7 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
         // catalogs; retain at most two, each at most 8 MiB. Additional history,
         // larger archives and sourcebook envelopes keep the ordinary decode path.
         // No resolver or authority is cached, and no lifetime is extended.
+        internal FileWorkspaceStore.RetainedRuleSourceWorkspace.ConditionReadCaptureLoan? ConditionLoan { get; set; }
         private const int MaximumDecodedCaptures8168 = 2;
         private const int MaximumDecodedCaptureBytes8168 = 8 * 1024 * 1024;
         private readonly Dictionary<string, (CharacterCreationRetainedRuleSourceReference Reference,
@@ -374,7 +413,13 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
                 ? execution.RevalidateFrozenTransaction(current, capture, queries, cancellationToken)
                 : execution.RevalidateDisplayObservation(current, capture, queries, cancellationToken);
 
-        public void Dispose() { _active = false; _observations.Clear(); ClearDecodedCapture8168(); }
+        public void Dispose()
+        {
+            _active = false;
+            ConditionLoan?.Dispose();
+            _observations.Clear();
+            ClearDecodedCapture8168();
+        }
     }
 
     internal CharacterCreationFoundationFinalizationPreview? QuoteLifeModuleFinalization(

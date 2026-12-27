@@ -287,7 +287,22 @@ class SourceShardTests(unittest.TestCase):
         method = 'ReceiptHistory4975_completed_display_mutation_retires_observation_after_restoration'
         receipt = [case(f'receipt-{i}', fixture, method, f'{method} ("display-{i}")')
                    for i in range(9)]
-        for cases in (campaign, receipt):
+        method = 'LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit'
+        reserve = [case(f'reserve-{fault}', fixture, method, f'{method} ("{fault}")')
+                   for fault in ('cancellation', 'retained-source', 'final-revalidation')]
+        method = 'Wizard_cancellation_while_queued_does_not_publish'
+        queued = [case(f'queued-{operation}', fixture, method, f'{method} ("{operation}")')
+                  for operation in ('preview', 'attributes', 'skills')]
+        method = 'ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift'
+        loans = [case(f'loan-{mutable}-{current}', fixture, method, f'{method} ({mutable},{current})')
+                 for mutable in ('True', 'False') for current in ('True', 'False')]
+        method = 'ConditionReadReuse_claimed_write_lends_history_but_rechecks_sources_after_flush'
+        writes = [case(f'write-{fault}', fixture, method, f'{method} ("{fault}")')
+                  for fault in ('none', 'current', 'history', 'cancellation')]
+        method = 'ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush'
+        transfers = [case(f'transfer-{current}', fixture, method, f'{method} ({current})')
+                     for current in ('True', 'False')]
+        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
                 self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)
