@@ -73,6 +73,15 @@ ROW_ISOLATED_METHODS = frozenset({
     "ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
     "ConditionReadReuse_claimed_write_lends_history_but_rechecks_sources_after_flush",
+    # Each transfer fault needs its own real finalized runner, retained
+    # damage history and staged write. Never share a failed transaction
+    # with a subsequent fault or group their setup under one session.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_claim_keeps_both_fresh_final_evaluations_after_callbacks",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_returning_final_after_callback_cannot_publish_changed_authority",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_late_callbacks_cannot_publish_mutated_storage",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
     "ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."

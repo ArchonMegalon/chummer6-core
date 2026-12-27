@@ -928,11 +928,16 @@ public sealed partial class FileWorkspaceStore :
         InitiationWriteAdmission5722? initiationAdmission = null,
         CharacterCreationCampaignExecutionContext? completionCampaign = null,
         CompletionReadbackHandoff? completionReadback = null,
-        LeasedCompletionProjection? completionProjection = null)
+        LeasedCompletionProjection? completionProjection = null,
+        ConditionTransferWriteAdmission? conditionTransferAdmission = null)
     {
         cancellation.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
         EnsurePathContained(_stateDirectory, normalizedPath, "workspace target");
+        if (ConditionTransferAdmissionFor(normalizedPath) is { } activeCondition
+            && !ReferenceEquals(activeCondition, conditionTransferAdmission))
+            throw new IOException("condition_transfer_write_admission_not_owned");
+        conditionTransferAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
         var wizardAdmission = WizardAdmissionFor(normalizedPath) is { OwnsPublication: true } wizard ? wizard : null;
         wizardAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
         freeSpriteConversionAdmission?.Claim(this, normalizedPath, record, disposition, admittedFreeSpriteConversionReceipt);
@@ -942,8 +947,8 @@ public sealed partial class FileWorkspaceStore :
             ? PinWindowsRuleUpdateDirectory(RuleUpdateDirectory(closureAdmission.Owner.Owner,
                 closureAdmission.Target.WorkspaceId, create: false)) : null;
         record = PreserveRetainedRuleSources(normalizedPath, record, disposition, closureAdmission,
-            freeSpriteConversionAdmission, starterDraft, initiationAdmission);
-        ValidateConditionTransferWrite(normalizedPath, record, disposition);
+            freeSpriteConversionAdmission, starterDraft, initiationAdmission, conditionTransferAdmission);
+        ValidateConditionTransferWrite(normalizedPath, record, disposition, conditionTransferAdmission);
         ValidateAugmentationWrite(normalizedPath, record, disposition, admittedAugmentationReceipt);
         ValidateCreationAugmentationWrite(normalizedPath, record, disposition, admittedCreationAugmentationReceipt,
             logicalLastUpdatedUtc, continuationAdmission, closureAdmission);
@@ -1115,7 +1120,7 @@ public sealed partial class FileWorkspaceStore :
             // Store-owned and mandatory for the single claimed reward publication.
             // This still freshly evaluates both before and after environments.
             rewardAdmission?.ValidateFinalFence(record);
-            ConditionTransferAdmissionFor(normalizedPath)?.ValidateFinalFence(record);
+            conditionTransferAdmission?.ValidateFinalFence(record);
             ConditionHealingAdmissionFor5460(normalizedPath)?.Validate(record);
             RevalidateGearEquipmentForWrite(normalizedPath, record);
             SustainedAdmissionFor(normalizedPath)?.ValidateFinalFence(record);
@@ -1156,6 +1161,13 @@ public sealed partial class FileWorkspaceStore :
                 // Recovery's source/record callbacks can cancel after its opening
                 // fence. Observe that cancellation before the atomic commit only.
                 NaturalRecoveryAdmissionFor(normalizedPath)?.ThrowIfCancellationRequested();
+                // Invariant: after the last owner callback, verify live storage
+                // and the exact serialized publication, then replace without a hook.
+                if (conditionTransferAdmission is not null)
+                {
+                    conditionTransferAdmission.ValidatePublicationFence(record);
+                    ValidateConditionTransferStagedFile(tempPath, serialized, committedAtUtc);
+                }
                 File.Replace(tempPath, normalizedPath, destinationBackupFileName: null);
             }
             else
@@ -1214,6 +1226,25 @@ public sealed partial class FileWorkspaceStore :
                     DeleteRegularFileIfPresent(stagedClosureSlot, "workspace staged closure slot");
             }
         }
+    }
+
+    private static void ValidateConditionTransferStagedFile(string path, byte[] serialized, DateTimeOffset committedAtUtc)
+    {
+        // Inspect only: rewriting bytes or repairing metadata here could modify
+        // another file through a substituted hardlink. Portable path checks do
+        // not prove inode identity/link count or close concurrent same-UID races.
+        ThrowIfLinkOrReparsePoint(path, "workspace temporary file");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length != serialized.LongLength)
+            throw new IOException("condition_transfer_staged_record_changed");
+        byte[] bytes = new byte[serialized.Length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1 || stream.Length != serialized.LongLength
+            || !bytes.AsSpan().SequenceEqual(serialized)
+            || File.GetLastWriteTimeUtc(path) != committedAtUtc.UtcDateTime
+            || (!OperatingSystem.IsWindows() && File.GetUnixFileMode(path) != SecureFileMode))
+            throw new IOException("condition_transfer_staged_record_changed");
+        ThrowIfLinkOrReparsePoint(path, "workspace temporary file");
     }
 
     [Obsolete("Use Delete with an expected content revision.")]

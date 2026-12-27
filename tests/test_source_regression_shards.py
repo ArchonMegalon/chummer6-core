@@ -302,7 +302,20 @@ class SourceShardTests(unittest.TestCase):
         method = 'ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush'
         transfers = [case(f'transfer-{current}', fixture, method, f'{method} ({current})')
                      for current in ('True', 'False')]
-        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers):
+        method = 'ConditionTransferLoan_claim_keeps_both_fresh_final_evaluations_after_callbacks'
+        evaluations = [case(f'evaluation-{index}', fixture, method, f'{method} ({index})')
+                       for index in (2, 3)]
+        method = 'ConditionTransferLoan_returning_final_after_callback_cannot_publish_changed_authority'
+        callbacks = [case(f'callback-{fault}', fixture, method, f'{method} ("{fault}")')
+                     for fault in ('owner', 'record', 'proposed-record', 'current-source', 'historical-source')]
+        method = 'ConditionTransferLoan_late_callbacks_cannot_publish_mutated_storage'
+        storage = [case(f'storage-{hook}-{fault}', fixture, method, f'{method} ("{hook}","{fault}")')
+                   for hook, fault in (
+                       *((hook, fault) for fault in ('record', 'current-source', 'historical-source')
+                         for hook in ('capture', 'stamp')),
+                       *((hook, 'staged-bytes') for hook in ('flush', 'evaluation', 'capture', 'stamp')),
+                       *(('stamp', 'staged-' + suffix) for suffix in ('length', 'time', 'mode', 'link')))]
+        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations, callbacks, storage):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
                 self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)

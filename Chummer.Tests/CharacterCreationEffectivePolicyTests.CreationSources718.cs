@@ -13,6 +13,139 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    public void CurrentCreation718_row_lookup_matches_full_scan_without_changing_source_xml()
+    {
+        XElement Parse(string xml) => XElement.Parse(xml, LoadOptions.PreserveWhitespace);
+        XElement[] rows =
+        [
+            Parse("<lifestyle><id>shared</id><cost>1</cost></lifestyle>"),
+            Parse("<lifestyle><id>shared</id><cost>2</cost></lifestyle>"),
+            Parse("<lifestyle flag='yes'>\n <id>attribute</id>\n</lifestyle>"),
+            Parse("<lifestyle><id>comment</id><!--keep--></lifestyle>"),
+            Parse("<lifestyle><id>cdata</id><![CDATA[ ]]></lifestyle>"),
+            Parse("<lifestyle><id>instruction</id><?keep value?></lifestyle>"),
+            Parse("<lifestyle xmlns='urn:source'><id>namespace</id></lifestyle>")
+        ];
+        XElement[] probes =
+        [
+            Parse("<lifestyle>\n <id>shared</id>\n <cost>1</cost>\n</lifestyle>"),
+            Parse("<lifestyle><cost>1</cost><id>shared</id></lifestyle>"),
+            Parse("<lifestyle><id>attribute</id></lifestyle>"),
+            Parse("<lifestyle><id>comment</id></lifestyle>"),
+            Parse("<lifestyle><id>cdata</id> </lifestyle>"),
+            Parse("<lifestyle><id>instruction</id></lifestyle>"),
+            Parse("<lifestyle><id>namespace</id></lifestyle>")
+        ];
+        foreach (var effective in new[]
+        {
+            rows, rows.Reverse().ToArray(),
+            rows.Append(probes[0]).ToArray(), // Structurally equal, differently formatted row.
+            rows.Append(rows[0]).ToArray() // Repeated references remain ambiguous too.
+        })
+        {
+            var before = effective.Select(row => row.ToString(SaveOptions.DisableFormatting)).ToArray();
+            var lookup = CurrentCreationRowLookup718(effective);
+            foreach (var candidate in rows.Concat(probes))
+            {
+                var normalized = NormalizeCurrentCreationRow718(candidate);
+                // Preserve the former independent full-scan oracle, including
+                // duplicate counts and the identity returned to the coverage set.
+                var matches = effective.Where(row => XNode.DeepEquals(
+                    NormalizeCurrentCreationRow718(row), normalized)).ToArray();
+                bool unique = lookup.TryGetValue(normalized, out var actual) && actual is not null;
+                Assert.AreEqual(matches.Length == 1, unique, candidate.ToString());
+                if (unique) Assert.AreSame(matches[0], actual);
+            }
+            CollectionAssert.AreEqual(before,
+                effective.Select(row => row.ToString(SaveOptions.DisableFormatting)).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void CurrentCreation718_row_lookup_rebuilds_after_row_and_membership_drift()
+    {
+        var row = XElement.Parse("<lifestyle><id>same</id><cost>1</cost></lifestyle>");
+        var original = new XElement(row);
+        var first = CurrentCreationRowLookup718([row]);
+        Assert.AreSame(row, first[original]);
+
+        row.SetElementValue("cost", 2);
+        var changed = CurrentCreationRowLookup718([row]);
+        Assert.IsFalse(changed.ContainsKey(original));
+        Assert.AreSame(row, changed[row]);
+        Assert.IsTrue(first.ContainsKey(original), "Lookup keys must own detached trees.");
+        Assert.IsFalse(first.ContainsKey(row));
+
+        var ambiguous = CurrentCreationRowLookup718([row, new XElement(row)]);
+        Assert.IsTrue(ambiguous.TryGetValue(row, out var duplicate));
+        Assert.IsNull(duplicate);
+        Assert.AreEqual(0, CurrentCreationRowLookup718([]).Count);
+        Assert.AreSame(original, CurrentCreationRowLookup718([original])[original]);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCurrentRuleDomain.Profile)]
+    [DataRow(CharacterCurrentRuleDomain.Metatypes)]
+    [DataRow(CharacterCurrentRuleDomain.Priorities)]
+    [DataRow(CharacterCurrentRuleDomain.Lifestyles)]
+    public void CurrentCreation718_catalog_and_execution_match_unleased_recomputation_and_honor_cancellation(
+        CharacterCurrentRuleDomain domain)
+    {
+        using var fixture = CreateQualityGridCareerFixture();
+        string before = fixture.Xml;
+        CharacterCurrentRuleEnvironmentContext? observedCurrent = null;
+        CharacterCreationRuleSourceResolution? observedResolution = null;
+        string? catalogJson = null;
+        string? executionJson = null;
+        ObserveQualityGridCareer(fixture, (current, resolution, source) =>
+        {
+            var catalog = resolution.ValidateCurrentRuleCatalog(current, domain);
+            Assert.IsNotNull(catalog);
+            var execution = resolution.ExecuteCurrentRuleDomain(current, catalog);
+            Assert.IsNotNull(execution);
+            Assert.IsTrue(resolution.HasExecutedCurrentRuleDomain(current, catalog, execution));
+            catalogJson = JsonSerializer.Serialize(catalog);
+            executionJson = JsonSerializer.Serialize(execution);
+            observedCurrent = current;
+            observedResolution = resolution;
+
+            using var cancellation = new CancellationTokenSource();
+            cancellation.Cancel();
+            Assert.ThrowsExactly<OperationCanceledException>(() =>
+                resolution.ValidateCurrentRuleCatalog(current, domain, cancellation.Token));
+            Assert.ThrowsExactly<OperationCanceledException>(() =>
+                resolution.ExecuteCurrentRuleDomain(current, catalog, cancellation.Token));
+        });
+        Assert.IsNotNull(observedCurrent);
+        Assert.IsNotNull(observedResolution);
+        Assert.IsNull(observedCurrent.RetainedEvaluation2764);
+        var recomputed = observedResolution.ValidateCurrentRuleCatalog(observedCurrent, domain);
+        Assert.IsNotNull(recomputed);
+        var executed = observedResolution.ExecuteCurrentRuleDomain(observedCurrent, recomputed);
+        Assert.IsNotNull(executed);
+        Assert.AreEqual(catalogJson, JsonSerializer.Serialize(recomputed));
+        Assert.AreEqual(executionJson, JsonSerializer.Serialize(executed));
+        Assert.AreEqual(before, fixture.Xml);
+    }
+
+    private static Dictionary<XElement, XElement?> CurrentCreationRowLookup718(XElement[] rows)
+    {
+        var source = typeof(FileSystemCharacterSourceDataResolver).GetNestedType("SourceDataContext",
+            System.Reflection.BindingFlags.NonPublic)!;
+        var method = source.GetMethod("CreateCurrentCreationRowLookup1949",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        return (Dictionary<XElement, XElement?>)method.Invoke(null, new object[] { rows })!;
+    }
+
+    private static XElement NormalizeCurrentCreationRow718(XElement row)
+    {
+        var copy = new XElement(row);
+        copy.DescendantNodes().OfType<XText>().Where(text => text.GetType() == typeof(XText)
+            && string.IsNullOrWhiteSpace(text.Value)).Remove();
+        return copy;
+    }
+
+    [TestMethod]
     public void CreationSources718_Priority_Cyclops_V3_reviews_racial_dice_without_complete_policy_admission()
         => VerifyCyclopsCompletionReview718(v4: false);
 

@@ -1128,7 +1128,8 @@ public sealed partial class FileWorkspaceStore
     private PersistedWorkspaceRecord PreserveRetainedRuleSources(string path, PersistedWorkspaceRecord record,
         WorkspaceWriteDisposition disposition, PrivateClosureRestoreAdmission? closureAdmission = null,
         FreeSpriteConversionWriteAdmission5732? freeSpriteConversionAdmission = null, StarterDraftWriteAdmission? starterDraft = null,
-        InitiationWriteAdmission5722? initiationAdmission = null)
+        InitiationWriteAdmission5722? initiationAdmission = null,
+        ConditionTransferWriteAdmission? conditionTransferAdmission = null)
     {
         var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         RequirePreservedSr6CareerAttributeHistory(previous, record);
@@ -1190,9 +1191,9 @@ public sealed partial class FileWorkspaceStore
                     starterDraft.ValidateRecord(this, path, record);
                     return record;
                 }
-                if (ConditionTransferAdmissionFor(path) is { } condition)
+                if (conditionTransferAdmission is { } condition)
                 {
-                    condition.ValidateFinalFence(record);
+                    condition.ValidatePreparation(this, path, record);
                     if (!CharacterCareerGearEquipmentTransaction.Same(record.RetainedRuleSources!.ActivatedClosureBinding, retained.ActivatedClosureBinding)
                         || !CharacterCareerGearEquipmentTransaction.Same(record.RetainedRuleSources.RestoreReceipts, retained.RestoreReceipts))
                         throw RetainedRuleSourceRejected();

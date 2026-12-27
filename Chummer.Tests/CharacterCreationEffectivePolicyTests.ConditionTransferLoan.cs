@@ -1,13 +1,575 @@
+using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
+using Chummer.Application.Owners;
 using Chummer.Application.Session;
+using Chummer.Application.Workspaces;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Session;
 using Chummer.Infrastructure.Workspaces;
+using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    public void ConditionTransferLoan_claim_skips_only_preparation_pairs_and_cannot_authorize_reentrant_writes()
+    {
+        using var context = ReviewedApplyContext4637();
+        var prepared = CompleteLeasedProjection(context, context.Queries);
+        string path = Record418(context);
+        using var publication = new ReviewedRecoveryPublication(path);
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, publication);
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ConditionReadReuseRuntime(),
+            new ConditionReadReuseProfiles(), context.Resolver);
+        var owners = prepared.Owners;
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            ConditionReadReuseHistory(context, store, owners, stamp, lease!);
+            int archiveCount = ConditionReadReuseArchiveCount(context);
+            var canonical = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            var binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+            var intent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
+                context.WorkspaceId.Value, "condition-transfer-claimed-preparation");
+            byte[] original = File.ReadAllBytes(path);
+            int published = 0, atIntent = -1, atFlush = -1;
+            int flushed = publication.Flushed, replaced = publication.Replaced;
+            using var evaluations = new ConditionTransferLoanEvaluations();
+            using var imports = new ConditionReadReuseImports();
+            var admission = new SessionConditionTransferCommit(intent, value =>
+            {
+                Assert.AreEqual(SessionPlayEncoding.Digest(intent), SessionPlayEncoding.Digest(value));
+                ++published;
+                atIntent = evaluations.Count;
+                AssertConditionTransferLoanClaimBindings(store, path,
+                    FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries));
+            });
+            publication.AfterFlush = () =>
+            {
+                atFlush = evaluations.Count;
+                Assert.AreEqual(1, atFlush - atIntent,
+                    "Preparation must retain generic AFTER admission without repeating either typed pair.");
+                CollectionAssert.AreEqual(original, File.ReadAllBytes(path), "The original remains visible through staging.");
+                AssertConditionTransferLoanReentrantWritesRejected(store, path);
+            };
+            SessionConditionTransferCanonicalReceipt receipt;
+            try { receipt = canonical.Commit(stamp.Owner, context.WorkspaceId.Value, admission); }
+            finally { publication.AfterFlush = null; }
+            Assert.AreEqual(1, published);
+            Assert.AreEqual(flushed + 1, publication.Flushed);
+            Assert.AreEqual(replaced + 1, publication.Replaced);
+            Assert.AreEqual(3, evaluations.Count - atFlush,
+                "After callbacks, generic AFTER admission and both fresh typed environments must still execute.");
+            Assert.IsTrue(imports.Imports.Count >= 3);
+            Assert.AreEqual(archiveCount, imports.Imports[0]);
+            Assert.AreEqual(0, imports.Imports[1]);
+            Assert.AreEqual(archiveCount, imports.Imports[2],
+                "The writer must independently import AFTER and all older history; only selected BEFORE may be borrowed.");
+            Assert.AreEqual(binding.ContentRevision + 1, receipt.RecordedRevision);
+            Assert.AreEqual(SessionPlayEncoding.Digest(receipt), SessionPlayEncoding.Digest(
+                canonical.Lookup(stamp.Owner, context.WorkspaceId.Value, intent.Review.OperationId)));
+            Assert.AreEqual(flushed + 1, publication.Flushed, "Original lookup must not replay publication.");
+        }
+        Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    [TestMethod]
+    [DataRow(2)]
+    [DataRow(3)]
+    public void ConditionTransferLoan_claim_keeps_both_fresh_final_evaluations_after_callbacks(int refusedEvaluation)
+    {
+        using var context = ReviewedApplyContext4637();
+        var prepared = CompleteLeasedProjection(context, context.Queries);
+        using var publication = new ReviewedRecoveryPublication(Record418(context));
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, publication);
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ConditionReadReuseRuntime(),
+            new ConditionReadReuseProfiles(), context.Resolver);
+        var owners = prepared.Owners;
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            ConditionReadReuseHistory(context, store, owners, stamp, lease!);
+            var canonical = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            var binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+            var intent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
+                context.WorkspaceId.Value, "condition-transfer-final-pair");
+            var committed = PersistedBytes925(context);
+            int published = 0, evaluationsAfterFlush = 0, refusals = 0;
+            int flushed = publication.Flushed, replaced = publication.Replaced;
+            bool afterFlush = false;
+            publication.AfterFlush = () => afterFlush = true;
+            using var evaluations = new ConditionTransferLoanEvaluations(() =>
+            {
+                // #1 is the independent generic AFTER gate. #2/#3 are the
+                // mandatory typed BEFORE/AFTER pair following ConditionBinding.
+                if (afterFlush && ++evaluationsAfterFlush == refusedEvaluation)
+                {
+                    ++refusals;
+                    throw new IOException("condition_transfer_final_evaluation_refused");
+                }
+            });
+            var admission = new SessionConditionTransferCommit(intent, _ => ++published);
+            try { Assert.Throws<IOException>(() => canonical.Commit(stamp.Owner, context.WorkspaceId.Value, admission)); }
+            finally { publication.AfterFlush = null; }
+            Assert.AreEqual(1, published);
+            Assert.AreEqual(1, refusals, "The selected final environment must be freshly evaluated.");
+            Assert.AreEqual(refusedEvaluation, evaluationsAfterFlush);
+            Assert.AreEqual(flushed + 1, publication.Flushed);
+            Assert.AreEqual(replaced, publication.Replaced);
+            var after = PersistedBytes925(context);
+            foreach (var pair in committed) CollectionAssert.AreEqual(pair.Value, after[pair.Key], pair.Key);
+            Assert.IsFalse(after.Keys.Any(key => Path.GetFileName(key).Contains(".tmp.", StringComparison.Ordinal)));
+            Assert.AreEqual("condition_original_requires_reconciliation",
+                Assert.Throws<IOException>(() => canonical.Lookup(stamp.Owner, context.WorkspaceId.Value,
+                    intent.Review.OperationId)).Message);
+            AssertPersistedBytes925(context, after);
+        }
+        Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    [TestMethod]
+    [DataRow("owner")]
+    [DataRow("record")]
+    [DataRow("proposed-record")]
+    [DataRow("current-source")]
+    [DataRow("historical-source")]
+    public void ConditionTransferLoan_returning_final_after_callback_cannot_publish_changed_authority(string fault)
+    {
+        using var context = ReviewedApplyContext4637();
+        var prepared = CompleteLeasedProjection(context, context.Queries);
+        string path = Record418(context);
+        using var publication = new ReviewedRecoveryPublication(path);
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, publication);
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ConditionReadReuseRuntime(),
+            new ConditionReadReuseProfiles(), context.Resolver);
+        var owners = new ConditionTransferLoanOwners(prepared.Owners);
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            ConditionReadReuseHistory(context, store, owners, stamp, lease!);
+            var canonical = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            var binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+            var priorIntent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
+                context.WorkspaceId.Value, "condition-transfer-before-returning-callback");
+            var priorReceipt = canonical.Commit(stamp.Owner, context.WorkspaceId.Value,
+                new SessionConditionTransferCommit(priorIntent, _ => { }));
+            binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+            var intent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
+                context.WorkspaceId.Value, "condition-transfer-returning-final-after");
+            var committed = PersistedBytes925(context);
+            bool changesFile = fault is not ("owner" or "proposed-record");
+            string changedPath = fault.EndsWith("-source", StringComparison.Ordinal)
+                ? LeasedProjectionSource(context, prepared, current: fault == "current-source") : path;
+            byte[] original = File.ReadAllBytes(changedPath);
+            // Whitespace leaves the parsed record (and authenticated history) identical:
+            // a metadata or reserialized-record comparison cannot catch this change.
+            byte[] changed = fault == "record" ? [.. original, (byte)' '] : original.ToArray();
+            if (fault.EndsWith("-source", StringComparison.Ordinal)) changed[^1] ^= 1;
+            DateTime originalTime = File.GetLastWriteTimeUtc(changedPath);
+            int published = 0, evaluationsAfterFlush = 0, mutations = 0;
+            int flushed = publication.Flushed, replaced = publication.Replaced;
+            bool afterFlush = false;
+            publication.AfterFlush = () => afterFlush = true;
+            using var evaluations = new ConditionTransferLoanEvaluations(afterEvaluation: () =>
+            {
+                // Return normally from the last typed AFTER evaluation, after the
+                // generic AFTER and typed BEFORE gates have already succeeded.
+                if (!afterFlush || ++evaluationsAfterFlush != 3) return;
+                if (fault == "owner") owners.Changed = true;
+                else if (fault == "proposed-record")
+                {
+                    var active = typeof(FileWorkspaceStore).GetField("_conditionTransferAdmission", BindingFlags.Static | BindingFlags.NonPublic)!
+                        .GetValue(null)!;
+                    var proposed = (WorkspaceStoredDocument)active.GetType().GetField("_after", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .GetValue(active)!;
+                    var transfers = proposed.Document.AuxiliaryState.SessionConditionTransfers as SessionConditionTransferCanonicalReceipt[];
+                    Assert.IsNotNull(transfers);
+                    transfers[^1] = transfers[^1] with { Digest = "changed-after-evaluation" };
+                }
+                else
+                {
+                    File.WriteAllBytes(changedPath, changed);
+                    File.SetLastWriteTimeUtc(changedPath, originalTime);
+                }
+                ++mutations;
+            });
+            var admission = new SessionConditionTransferCommit(intent, _ => ++published);
+            try
+            {
+                if (fault == "owner")
+                    Assert.Throws<SessionPlayException>(() => canonical.Commit(stamp.Owner, context.WorkspaceId.Value, admission));
+                else
+                {
+                    var failure = Assert.Throws<IOException>(() => canonical.Commit(stamp.Owner, context.WorkspaceId.Value, admission));
+                    Assert.AreEqual(fault switch {
+                        "record" => "condition_transfer_stored_record_changed",
+                        "proposed-record" => "condition_transfer_record_changed",
+                        _ => "condition_transfer_retained_source_changed"
+                    }, failure.Message);
+                }
+                Assert.AreEqual(1, mutations);
+                Assert.AreEqual(3, evaluationsAfterFlush, "The terminal fence must not evaluate either environment again.");
+                Assert.AreEqual(1, published);
+                Assert.AreEqual(flushed + 1, publication.Flushed);
+                Assert.AreEqual(replaced, publication.Replaced);
+                if (changesFile) CollectionAssert.AreEqual(changed, File.ReadAllBytes(changedPath));
+                if (changedPath != path || !changesFile)
+                    CollectionAssert.AreEqual(committed[Path.GetRelativePath(Path.Combine(context.Directory, "workspaces"), path)],
+                        File.ReadAllBytes(path), "A returned callback cannot replace canonical content or the transfer ledger.");
+            }
+            finally
+            {
+                publication.AfterFlush = null;
+                afterFlush = false;
+                owners.Changed = false;
+                if (changesFile)
+                {
+                    File.WriteAllBytes(changedPath, original);
+                    File.SetLastWriteTimeUtc(changedPath, originalTime);
+                }
+            }
+            var after = PersistedBytes925(context);
+            foreach (var pair in committed) CollectionAssert.AreEqual(pair.Value, after[pair.Key], pair.Key);
+            Assert.IsFalse(after.Keys.Any(key => Path.GetFileName(key).Contains(".tmp.", StringComparison.Ordinal)));
+            Assert.AreEqual(SessionPlayEncoding.Digest(priorReceipt), SessionPlayEncoding.Digest(
+                canonical.Lookup(stamp.Owner, context.WorkspaceId.Value, priorIntent.Review.OperationId)));
+            Assert.AreEqual("condition_original_requires_reconciliation",
+                Assert.Throws<IOException>(() => canonical.Lookup(stamp.Owner, context.WorkspaceId.Value,
+                    intent.Review.OperationId)).Message);
+            Assert.AreEqual(flushed + 1, publication.Flushed, "Lookups must not replay either intent.");
+            Assert.AreEqual(replaced, publication.Replaced);
+            AssertPersistedBytes925(context, after);
+        }
+        Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+    }
+
+    [TestMethod]
+    [DataRow("capture", "record")]
+    [DataRow("stamp", "record")]
+    [DataRow("capture", "current-source")]
+    [DataRow("stamp", "current-source")]
+    [DataRow("capture", "historical-source")]
+    [DataRow("stamp", "historical-source")]
+    [DataRow("flush", "staged-bytes")]
+    [DataRow("evaluation", "staged-bytes")]
+    [DataRow("capture", "staged-bytes")]
+    [DataRow("stamp", "staged-bytes")]
+    [DataRow("stamp", "staged-length")]
+    [DataRow("stamp", "staged-time")]
+    [DataRow("stamp", "staged-mode")]
+    [DataRow("stamp", "staged-link")]
+    public void ConditionTransferLoan_late_callbacks_cannot_publish_mutated_storage(string callback, string fault)
+    {
+        if (OperatingSystem.IsWindows() && (fault is "staged-mode" or "staged-link"))
+            Assert.Inconclusive("Unix mode and unprivileged symbolic-link cases require a Unix filesystem.");
+        using var context = ReviewedApplyContext4637();
+        var prepared = CompleteLeasedProjection(context, context.Queries);
+        string path = Record418(context);
+        using var publication = new ReviewedRecoveryPublication(path);
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, publication);
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ConditionReadReuseRuntime(),
+            new ConditionReadReuseProfiles(), context.Resolver);
+        var owners = new ConditionTransferLoanOwners(prepared.Owners);
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            ConditionReadReuseHistory(context, store, owners, stamp, lease!);
+            var canonical = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            var binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+            var intent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
+                context.WorkspaceId.Value, "condition-transfer-late-storage-callback");
+            var committed = PersistedBytes925(context);
+            bool staged = fault.StartsWith("staged-", StringComparison.Ordinal);
+            string originalPath = fault.EndsWith("-source", StringComparison.Ordinal)
+                ? LeasedProjectionSource(context, prepared, current: fault == "current-source") : path;
+            byte[] original = File.ReadAllBytes(originalPath);
+            DateTime originalTime = File.GetLastWriteTimeUtc(originalPath);
+            string? stagedPath = null;
+            string linkTarget = Path.Combine(context.Directory, "condition-transfer-stage-link.json");
+            int mutations = 0, published = 0, evaluationsAfterFlush = 0;
+            int flushed = publication.Flushed, replaced = publication.Replaced;
+            bool afterFlush = false;
+            void Mutate()
+            {
+                Assert.AreEqual(0, mutations, "The attack must run once, without replaying a write.");
+                string changedPath = staged ? stagedPath! : originalPath;
+                byte[] bytes = File.ReadAllBytes(changedPath);
+                DateTime time = File.GetLastWriteTimeUtc(changedPath);
+                if (fault == "staged-time") File.SetLastWriteTimeUtc(changedPath, time.AddSeconds(5));
+                else if (fault == "staged-mode")
+                    File.SetUnixFileMode(changedPath, File.GetUnixFileMode(changedPath) | UnixFileMode.OtherRead);
+                else if (fault == "staged-link")
+                {
+                    // Even identical bytes/time cannot authorize a substituted link.
+                    File.WriteAllBytes(linkTarget, bytes);
+                    File.SetLastWriteTimeUtc(linkTarget, time);
+                    File.SetUnixFileMode(linkTarget, File.GetUnixFileMode(changedPath));
+                    File.Delete(changedPath);
+                    File.CreateSymbolicLink(changedPath, linkTarget);
+                }
+                else
+                {
+                    if (fault is "record" or "staged-length") bytes = [.. bytes, (byte)' '];
+                    else bytes[^1] ^= 1;
+                    File.WriteAllBytes(changedPath, bytes);
+                    File.SetLastWriteTimeUtc(changedPath, time);
+                    Assert.AreEqual(time, File.GetLastWriteTimeUtc(changedPath));
+                }
+                ++mutations;
+            }
+            void MutateFromTerminalOwnerCallback()
+            {
+                var active = typeof(FileWorkspaceStore).GetField("_conditionTransferAdmission", BindingFlags.Static | BindingFlags.NonPublic)!
+                    .GetValue(null);
+                if (active is not null && (bool)active.GetType().GetField("_publicationFenced", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(active)!) Mutate();
+            }
+            // Both callbacks return the expected stamp after mutating storage.
+            // Earlier owner checks must not consume this terminal attack.
+            owners.AfterCapture = callback == "capture" ? MutateFromTerminalOwnerCallback : null;
+            owners.AfterStamp = callback == "stamp" ? MutateFromTerminalOwnerCallback : null;
+            publication.AfterFlush = () =>
+            {
+                stagedPath = Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".tmp.*").Single();
+                afterFlush = true;
+                if (callback == "flush") Mutate();
+            };
+            using var evaluations = new ConditionTransferLoanEvaluations(afterEvaluation: () =>
+            {
+                if (afterFlush && ++evaluationsAfterFlush == 3 && callback == "evaluation") Mutate();
+            });
+            var admission = new SessionConditionTransferCommit(intent, _ => ++published);
+            try
+            {
+                var failure = Assert.Throws<IOException>(() => canonical.Commit(stamp.Owner, context.WorkspaceId.Value, admission));
+                if (fault == "staged-link") StringAssert.Contains(failure.Message, "symbolic link or reparse point");
+                else Assert.AreEqual(staged ? "condition_transfer_staged_record_changed"
+                    : fault == "record" ? "condition_transfer_stored_record_changed"
+                    : "condition_transfer_retained_source_changed", failure.Message);
+                Assert.AreEqual(1, mutations);
+                Assert.AreEqual(1, published);
+                Assert.AreEqual(3, evaluationsAfterFlush, "No environment evaluation may follow the terminal callback.");
+                Assert.AreEqual(flushed + 1, publication.Flushed);
+                Assert.AreEqual(replaced, publication.Replaced);
+                if (fault != "record")
+                    CollectionAssert.AreEqual(committed[Path.GetRelativePath(Path.Combine(context.Directory, "workspaces"), path)],
+                        File.ReadAllBytes(path), "The failed publication must preserve canonical content and its transfer ledger.");
+            }
+            finally
+            {
+                publication.AfterFlush = null;
+                owners.AfterCapture = owners.AfterStamp = null;
+                afterFlush = false;
+                if (!staged)
+                {
+                    File.WriteAllBytes(originalPath, original);
+                    File.SetLastWriteTimeUtc(originalPath, originalTime);
+                }
+                if (fault == "staged-link")
+                {
+                    // Production cleanup refuses links instead of following them.
+                    if (stagedPath is not null) File.Delete(stagedPath);
+                    File.Delete(linkTarget);
+                }
+            }
+            var after = PersistedBytes925(context);
+            foreach (var pair in committed) CollectionAssert.AreEqual(pair.Value, after[pair.Key], pair.Key);
+            Assert.IsFalse(after.Keys.Any(key => Path.GetFileName(key).Contains(".tmp.", StringComparison.Ordinal)));
+            Assert.AreEqual("condition_original_requires_reconciliation",
+                Assert.Throws<IOException>(() => canonical.Lookup(stamp.Owner, context.WorkspaceId.Value,
+                    intent.Review.OperationId)).Message);
+            Assert.AreEqual(flushed + 1, publication.Flushed, "Lookup must not replay the failed publication.");
+            Assert.AreEqual(replaced, publication.Replaced);
+            AssertPersistedBytes925(context, after);
+        }
+        Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+    }
+
+    private sealed class ConditionTransferLoanOwners(IOwnerContextLeaseAccessor inner) : IOwnerContextLeaseAccessor
+    {
+        internal bool Changed;
+        internal Action? AfterCapture, AfterStamp;
+        public OwnerScope Current => Capture().Owner;
+        public OwnerContextStamp Capture()
+        {
+            var stamp = inner.Capture();
+            AfterCapture?.Invoke();
+            return Changed ? stamp with { TransitionRevision = checked(stamp.TransitionRevision + 1) } : stamp;
+        }
+        public bool TryAcquire(OwnerContextStamp expected,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
+        {
+            if (!inner.TryAcquire(expected, out var acquired)) { lease = null; return false; }
+            lease = new Lease(this, acquired);
+            return true;
+        }
+        private sealed class Lease(ConditionTransferLoanOwners owners, IOwnerContextLease innerLease) : IOwnerContextLease
+        {
+            public OwnerContextStamp Stamp
+            {
+                get
+                {
+                    var stamp = innerLease.Stamp;
+                    owners.AfterStamp?.Invoke();
+                    return stamp;
+                }
+            }
+            public void Dispose() => innerLease.Dispose();
+        }
+    }
+
+    [TestMethod]
+    public void ConditionTransferLoan_mutable_queries_keep_fallback_refusal_before_claim_or_intent()
+    {
+        using var context = ReviewedApplyContext4637();
+        var prepared = CompleteLeasedProjection(context, context.Queries);
+        var setup = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ConditionReadReuseRuntime(),
+            new ConditionReadReuseProfiles(), context.Resolver);
+        var owners = prepared.Owners;
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            ConditionReadReuseHistory(context, setup, owners, stamp, lease!);
+            var canonical = new WorkspaceSessionConditionTransferStore(setup, resolver, owners, stamp, lease!);
+            var binding = canonical.Read(stamp.Owner, context.WorkspaceId.Value);
+            var intent = ConditionTransferLoanIntent(binding, stamp.Owner.NormalizedValue,
+                context.WorkspaceId.Value, "condition-transfer-mutable-fallback");
+            var committed = PersistedBytes925(context);
+            var queries = new XmlCharacterFileQueries(new MutableCharacterFileService4846());
+            AssertArchiveQueryGate4846(queries, expectedStateless: false);
+            using var publication = new ReviewedRecoveryPublication(Record418(context));
+            var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, queries, publication);
+            var mutable = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            int published = 0;
+            var admission = new SessionConditionTransferCommit(intent, _ => ++published);
+            using var imports = new ConditionReadReuseImports();
+            Assert.ThrowsExactly<InvalidDataException>(() => mutable.Commit(stamp.Owner, context.WorkspaceId.Value, admission));
+            Assert.AreEqual(1, imports.Imports.Count, "Mutable fallback must stop in the ordinary outer admission.");
+            Assert.IsTrue(imports.Imports[0] >= ConditionReadReuseArchiveCount(context));
+            Assert.AreEqual(0, published);
+            Assert.AreEqual(0, publication.Flushed);
+            Assert.AreEqual(0, publication.Replaced);
+            AssertPersistedBytes925(context, committed);
+        }
+        Assert.AreEqual(0, owners.ActiveLeases);
+    }
+
+    private static SessionConditionTransferIntent ConditionTransferLoanIntent(SessionConditionTransferBinding binding,
+        string owner, string workspaceId, string operationId)
+    {
+        var initial = binding.Authority.InitialCondition5412;
+        Assert.IsNotNull(initial);
+        Assert.IsTrue(initial.StunFilled < initial.StunMaximum);
+        var condition = SessionPlayElementalFollowups.ConditionState5412(initial.PhysicalMaximum, initial.StunMaximum,
+            Math.Min(initial.PhysicalFilled, initial.PhysicalMaximum), initial.StunFilled + 1,
+            Math.Max(0, initial.PhysicalFilled - initial.PhysicalMaximum), initial.Body,
+            initial.Body + initial.OverflowModifier, initial.CanonicalCondition?.Stabilized,
+            initial.CanonicalCondition?.ExcessStunRemainder ?? 0);
+        var review = new SessionConditionTransferReview(operationId, owner, workspaceId, "synthetic-overlay",
+            SessionPlayEncoding.Digest("synthetic-origin"), "local:condition-transfer-loan",
+            new(initial.Digest, condition, SessionPlayEncoding.Digest(condition)), binding, "");
+        review = review with { Digest = SessionPlayEncoding.Digest(review) };
+        return new(review, new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+    }
+
+    private static void AssertConditionTransferLoanClaimBindings(FileWorkspaceStore store, string path, FileWorkspaceStore other)
+    {
+        // The real publication has completed full admission but has not claimed
+        // the writer yet. Invalid bindings cannot consume or borrow that claim.
+        var active = typeof(FileWorkspaceStore).GetField("_conditionTransferAdmission", BindingFlags.Static | BindingFlags.NonPublic)!
+            .GetValue(null);
+        Assert.IsNotNull(active);
+        var claim = active.GetType().GetMethod("Claim", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var disposition = claim.GetParameters()[3].ParameterType;
+        var original = typeof(FileWorkspaceStore).GetMethod("ReadPrivateRecord", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(store, [path, null]);
+        object replace = Enum.Parse(disposition, "ReplaceExisting");
+        foreach (object?[] arguments in new object?[][]
+        {
+            [other, path, original, replace, true],
+            [store, path + ".different", original, replace, true],
+            [store, path, original, Enum.Parse(disposition, "CreateNew"), true],
+            [store, path, original, replace, false]
+        })
+        {
+            var failure = Assert.ThrowsExactly<TargetInvocationException>(() => claim.Invoke(active, arguments));
+            Assert.IsInstanceOfType<IOException>(failure.InnerException);
+            Assert.AreEqual("condition_transfer_write_admission_not_owned", failure.InnerException!.Message);
+        }
+        var changed = Assert.ThrowsExactly<TargetInvocationException>(() => claim.Invoke(active, [store, path, original, replace, true]));
+        Assert.IsInstanceOfType<IOException>(changed.InnerException);
+        Assert.AreEqual("condition_transfer_record_changed", changed.InnerException!.Message,
+            "Matching store/path/identity cannot authorize a different record, including the original.");
+    }
+
+    private static void AssertConditionTransferLoanReentrantWritesRejected(FileWorkspaceStore store, string path)
+    {
+        // Exercise the common writer directly while a real typed publication is
+        // staged: ambient admission alone and a replayed explicit claim both fail.
+        var writer = typeof(FileWorkspaceStore).GetMethod("WriteRecordAtomically", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var parameters = writer.GetParameters();
+        var arguments = parameters.Select(parameter => parameter.HasDefaultValue ? parameter.DefaultValue : null).ToArray();
+        arguments[0] = path;
+        arguments[1] = typeof(FileWorkspaceStore).GetMethod("ReadPrivateRecord", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(store, [path, null]);
+        arguments[2] = Enum.Parse(parameters[2].ParameterType, "ReplaceExisting");
+        arguments[Array.FindIndex(parameters, parameter => parameter.Name == "beforeTargetReplace")] = (Action)(() => { });
+        var active = typeof(FileWorkspaceStore).GetField("_conditionTransferAdmission", BindingFlags.Static | BindingFlags.NonPublic)!
+            .GetValue(null);
+        Assert.IsNotNull(active);
+        foreach (object? claim in new[] { null, active })
+        {
+            arguments[Array.FindIndex(parameters, parameter => parameter.Name == "conditionTransferAdmission")] = claim;
+            var failure = Assert.ThrowsExactly<TargetInvocationException>(() => writer.Invoke(store, arguments));
+            Assert.IsInstanceOfType<IOException>(failure.InnerException);
+            Assert.AreEqual("condition_transfer_write_admission_not_owned", failure.InnerException!.Message);
+        }
+    }
+
+    private sealed class ConditionTransferLoanEvaluations : IDisposable
+    {
+        private readonly ActivityListener listener;
+        internal int Count { get; private set; }
+        internal ConditionTransferLoanEvaluations(Action? beforeEvaluation = null, Action? afterEvaluation = null)
+        {
+            int thread = Environment.CurrentManagedThreadId;
+            listener = new ActivityListener
+            {
+                ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId != thread || activity.OperationName != "admission-evaluate") return;
+                    ++Count;
+                    try { beforeEvaluation?.Invoke(); }
+                    catch
+                    {
+                        // StartActivity has not returned a disposable to its
+                        // caller when a listener injects a refusal.
+                        activity.Stop();
+                        throw;
+                    }
+                },
+                ActivityStopped = activity =>
+                {
+                    if (Environment.CurrentManagedThreadId == thread && activity.OperationName == "admission-evaluate")
+                        afterEvaluation?.Invoke();
+                }
+            };
+            ActivitySource.AddActivityListener(listener);
+        }
+        public void Dispose() => listener.Dispose();
+    }
+
     [TestMethod]
     [DataRow(true)]
     [DataRow(false)]

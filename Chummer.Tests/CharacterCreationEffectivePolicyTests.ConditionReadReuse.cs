@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Content;
 using Chummer.Application.Owners;
@@ -140,6 +141,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 Assert.AreEqual(0, counts.Imports[1],
                     "Immutable queries lend selected and historical captures only after fresh reads.");
                 Assert.IsNotNull(binding.Authority.InitialCondition5412);
+                Assert.AreEqual(3, binding.Authority.InitialCondition5412.PhysicalFilled);
+                Assert.AreEqual(2, binding.Authority.InitialCondition5412.StunFilled);
                 return (binding, counts.Imports.ToArray(), counts.TotalImports);
             }
 
@@ -294,23 +297,58 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     private static void ConditionReadReuseHistory(ReadyContext context, FileWorkspaceStore store,
         IOwnerContextLeaseAccessor owners, OwnerContextStamp stamp, IOwnerContextLease lease)
     {
+        AssertArchiveQueryGate4846(context.Queries, expectedStateless: true);
+        (int Physical, int Stun) expected = (0, 0);
         foreach (var (physical, boxes) in new[] { (true, 1), (false, 2), (true, 3) })
         {
-            var request = ConditionReadReuseCorrection(context, store, owners, lease, physical, boxes);
+            var request = ConditionReadReuseCorrection(context, store, owners, lease, physical, boxes, expected);
             var preview = store.PreviewWizardMutation(owners, stamp, lease, request);
             Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome);
             Assert.IsNotNull(preview.Command);
             Assert.AreEqual(WorkspaceWizardOutcome.Applied,
                 store.CommitWizardMutation(owners, stamp, lease, preview.Command!).Outcome);
+            expected = physical ? (boxes, expected.Stun) : (expected.Physical, boxes);
         }
     }
 
     private static WorkspaceWizardRequest ConditionReadReuseCorrection(ReadyContext context, FileWorkspaceStore store,
-        IOwnerContextLeaseAccessor owners, IOwnerContextLease lease, bool physical, int boxes)
+        IOwnerContextLeaseAccessor owners, IOwnerContextLease lease, bool physical, int boxes,
+        (int Physical, int Stun)? expected = null)
     {
         var observed = store.ReadNaturalRecovery(owners, lease, context.WorkspaceId, context.Resolver,
-            (saved, sources, _, _) => (Saved: saved, Monitor: CharacterCurrentConditionMonitorQuery.Project(saved, sources)));
+            (saved, sources, _, _) =>
+            {
+                try
+                {
+                    return (Saved: saved, Monitor: CharacterCurrentConditionMonitorQuery.Project(saved, sources));
+                }
+                catch (InvalidDataException error)
+                {
+                    // Keep the canonical query as the positive control. Only a failed
+                    // read repeats its exact display projection to expose the reason
+                    // hidden by the monitor's generic exception; never substitute it.
+                    var sheet = CharacterSheetDerivedQuery.ParseConditionDisplay9590(saved, sources, recovery: null);
+                    var root = XDocument.Parse(saved.Document.Content.TrimStart('\uFEFF')).Root!;
+                    throw new InvalidDataException(
+                        $"Canonical condition history setup failed before {(physical ? "Physical" : "Stun")}={boxes}; "
+                        + $"revision={saved.ContentRevision}; ruleset={saved.Document.State.RulesetId}; "
+                        + $"settings={root.Element("settings")?.Value}; "
+                        + $"physicalFilled={root.Element("physicalcmfilled")?.Value}; "
+                        + $"stunFilled={root.Element("stuncmfilled")?.Value}; "
+                        + $"overflow={root.Element("physicalcmoverflow")?.Value}; "
+                        + $"sheet={sheet.UnavailableReason ?? "available"}; authority={sheet.AuthorityDigest is not null}; "
+                        + $"physicalMaximum={sheet.Condition?.PhysicalMaximum}; stunMaximum={sheet.Condition?.StunMaximum}.",
+                        error);
+                }
+            });
         Assert.IsTrue(observed.Monitor.SourceDerivedEditAvailable);
+        if (expected is { } damage)
+        {
+            Assert.AreEqual(damage.Physical, observed.Monitor.PhysicalFilled,
+                "The next canonical read must retain the preceding Physical correction.");
+            Assert.AreEqual(damage.Stun, observed.Monitor.StunFilled,
+                "The next canonical read must retain the preceding Stun correction.");
+        }
         var action = new WorkspaceConditionCorrection(
             physical, physical ? observed.Monitor.PhysicalFilled : observed.Monitor.StunFilled,
             physical ? checked(observed.Monitor.PhysicalTrack + observed.Monitor.PhysicalOverflow)

@@ -1,7 +1,10 @@
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
+using Chummer.Infrastructure.Files;
+using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using ReadyContext = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
+using SeparateMagicContext = Chummer.Tests.MagicResonanceCompletionTests.SeparateMagicContext;
 
 namespace Chummer.Tests;
 
@@ -9,13 +12,14 @@ namespace Chummer.Tests;
 public sealed class CharacterCreationMagicCompletionPlannerTests
 {
     [TestMethod]
-    [DataRow("Magician", "MAG")]
-    [DataRow("Technomancer", "RES")]
+    [DataRow("Magician", "B", "MAG")]
+    [DataRow("Technomancer", "B", "RES")]
+    [DataRow("Adept", "D", "MAG")]
     public void Magic_plan_fills_actual_ranked_tradition_or_stream_and_spell_or_form_slots_without_writes(
-        string talentName, string attributeId)
+        string talentName, string talentRank, string attributeId)
     {
         using var context = ReadyContext.CreateUnprepared(CharacterCreationBuildMethods.Priority);
-        MagicResonanceCompletionTests.SavePrerequisite(context, talentName, "B");
+        MagicResonanceCompletionTests.SavePrerequisite(context, talentName, talentRank);
         var (magic, qualities) = Load(context);
         CharacterCreationAttributeAllocation[] attributes = [new(attributeId, 1, 0)];
         var complete = MagicResonanceCompletionTests.CompleteSelections(magic,
@@ -32,6 +36,8 @@ public sealed class CharacterCreationMagicCompletionPlannerTests
         Assert.AreEqual(complete.Stream, plan.Selections.Stream);
         CollectionAssert.AreEquivalent(complete.Spells.ToArray(), plan.Selections.Spells.ToArray());
         CollectionAssert.AreEquivalent(complete.ComplexForms.ToArray(), plan.Selections.ComplexForms.ToArray());
+        CollectionAssert.AreEquivalent(complete.AdeptPowers.ToArray(), plan.Selections.AdeptPowers.ToArray());
+        Assert.AreEqual(0m, plan.Preview.AdeptPowerPointBudget.Remaining);
         Assert.AreEqual(0m, plan.Preview.SpellBudget.Remaining);
         Assert.AreEqual(0m, plan.Preview.ComplexFormBudget.Remaining);
         Assert.AreEqual(0m, plan.Preview.TraditionBudget.Remaining);
@@ -46,6 +52,91 @@ public sealed class CharacterCreationMagicCompletionPlannerTests
         Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
             direct.Value.Selections, plan.Selections));
         AssertUnchanged(context, files);
+    }
+
+    [TestMethod]
+    [DataRow(2, 0)]
+    [DataRow(4, 1)]
+    public void Separate_magic_plan_uses_adept_magic_rating_cap_and_preserves_manual_choices(
+        int sourceMinimum, int priorityPoints)
+    {
+        using var context = SeparateMagicContext.Create(sourceMinimum, exchange: false);
+        var (magic, qualities) = Load(context);
+        CharacterCreationAttributeAllocation[] attributes = [new("MAGAdept", priorityPoints, 0)];
+        int adeptMagic = sourceMinimum + priorityPoints;
+        Assert.AreNotEqual(magic.SelectedTalent.Magic, adeptMagic,
+            "Both directions must exercise a separate adept rating, not the ordinary MAG cap.");
+        var complete = MagicResonanceCompletionTests.CompleteSelections(magic,
+            magic.SelectedTalent.Magic, magicAdept: adeptMagic);
+        var manualSource = magic.Authority.AdeptPowers.Single(item => item.Name == "Adrenaline Boost" && item.IsEnabled);
+        var first = magic.Authority.AdeptPowers.Single(item => item.Name == "Combat Sense" && item.IsEnabled);
+        var second = magic.Authority.AdeptPowers.Single(item => item.Name == "Mystic Armor" && item.IsEnabled);
+        Assert.AreEqual(0.25m, manualSource.PointCost);
+        Assert.AreEqual(0.5m, first.PointCost);
+        Assert.AreEqual(0.5m, second.PointCost);
+        var manualPower = new CharacterCreationAdeptPowerAllocation(manualSource.Identity, 2);
+        var manual = complete with { AdeptPowers = [manualPower] };
+        var expected = manual with
+        {
+            AdeptPowers = [manualPower, new(first.Identity, adeptMagic), new(second.Identity, adeptMagic - 1)]
+        };
+        var direct = CharacterCreationMagicResonanceService.PreviewCompletion(magic, attributes, expected);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, direct.Outcome, string.Join(",", direct.Blockers));
+        var request = Request(magic, qualities, complete) with
+        {
+            ManualSelections = manual,
+            RankedAdeptPowers = [manualPower.Identity, first.Identity, second.Identity]
+        };
+        var files = Snapshot(context.Directory);
+
+        var result = CharacterCreationMagicCompletionPlanner.Plan(magic, qualities, attributes, [], request);
+
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, result.Outcome, string.Join(",", result.Blockers));
+        var plan = result.Value!;
+        Assert.IsTrue(plan.IsMagicComplete);
+        Assert.IsTrue(plan.HasChanges);
+        Assert.IsTrue(plan.Evaluations <= request.EvaluationLimit);
+        Assert.AreEqual(adeptMagic, plan.Preview.EffectiveAttributes.MagicAdept);
+        Assert.AreEqual(0m, plan.Preview.AdeptPowerPointBudget.Remaining);
+        Assert.IsNull(plan.Preview.MysticAdeptPowerPoints);
+        Assert.AreEqual(manualPower, plan.Selections.AdeptPowers.Single(item => item.Identity == manualPower.Identity));
+        Assert.AreEqual(manual.Tradition, plan.Selections.Tradition);
+        CollectionAssert.AreEquivalent(manual.Spells.ToArray(), plan.Selections.Spells.ToArray());
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+            direct.Value!.Selections, plan.Selections));
+        Assert.AreEqual(direct.Value.ProposalDigest, plan.Preview.ProposalDigest);
+        AssertUnchanged(context.Directory, files);
+    }
+
+    [TestMethod]
+    public void Separate_magic_plan_rejects_over_cap_manual_power_without_replacing_or_dropping_choices()
+    {
+        using var context = SeparateMagicContext.Create(2, exchange: false);
+        var (magic, qualities) = Load(context);
+        var complete = MagicResonanceCompletionTests.CompleteSelections(magic,
+            magic.SelectedTalent.Magic, magicAdept: 2);
+        var power = magic.Authority.AdeptPowers.Single(item => item.Name == "Combat Sense" && item.IsEnabled);
+        var manual = complete with { AdeptPowers = [new(power.Identity, 3)] };
+        var direct = CharacterCreationMagicResonanceService.PreviewCompletion(magic, [], manual);
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, direct.Outcome);
+        CollectionAssert.Contains(direct.Blockers.ToArray(), CharacterCreationMagicResonanceBlockers.OptionInvalid);
+        var request = Request(magic, qualities, complete) with { ManualSelections = manual };
+        var files = Snapshot(context.Directory);
+
+        var result = CharacterCreationMagicCompletionPlanner.Plan(magic, qualities, [], [], request);
+
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, result.Outcome);
+        CollectionAssert.Contains(result.Blockers.ToArray(), CharacterCreationMagicResonanceBlockers.OptionInvalid);
+        var plan = result.Value!;
+        Assert.IsFalse(plan.IsMagicComplete);
+        Assert.IsFalse(plan.HasChanges);
+        Assert.AreEqual(manual.AdeptPowers.Single(), plan.Selections.AdeptPowers.Single());
+        Assert.AreEqual(manual.Tradition, plan.Selections.Tradition);
+        CollectionAssert.AreEquivalent(manual.Spells.ToArray(), plan.Selections.Spells.ToArray());
+        Assert.IsTrue(CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+            direct.Value!.Selections, plan.Selections));
+        Assert.AreEqual(direct.Value.ProposalDigest, plan.Preview.ProposalDigest);
+        AssertUnchanged(context.Directory, files);
     }
 
     [TestMethod]
@@ -191,13 +282,33 @@ public sealed class CharacterCreationMagicCompletionPlannerTests
         return (magic.Value!, qualities.Value!);
     }
 
+    private static (CharacterCreationMagicResonanceCompletionInputs Magic, CharacterCreationQualitiesCompletionInputs Qualities)
+        Load(SeparateMagicContext context)
+    {
+        var magic = new CharacterCreationMagicResonanceService(context.Store, context.Resolver)
+            .LoadCompletionInputs(new(context.WorkspaceId));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, magic.Outcome, string.Join(",", magic.Blockers));
+        var queries = new XmlCharacterFileQueries(new CharacterFileService());
+        var qualities = new CharacterCreationQualitiesService(context.Store, context.Resolver,
+            new CharacterCreationPrerequisiteService(context.Store, queries, context.Resolver),
+            new CharacterCreationAttributesService(context.Store, context.Resolver)).LoadCompletionInputs(new(context.WorkspaceId));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, qualities.Outcome, string.Join(",", qualities.Blockers));
+        return (magic.Value!, qualities.Value!);
+    }
+
     private static Dictionary<string, byte[]> Snapshot(ReadyContext context)
-        => Directory.EnumerateFiles(context.Directory, "*", SearchOption.AllDirectories).ToDictionary(
-            path => Path.GetRelativePath(context.Directory, path), File.ReadAllBytes, StringComparer.Ordinal);
+        => Snapshot(context.Directory);
+
+    private static Dictionary<string, byte[]> Snapshot(string directory)
+        => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).ToDictionary(
+            path => Path.GetRelativePath(directory, path), File.ReadAllBytes, StringComparer.Ordinal);
 
     private static void AssertUnchanged(ReadyContext context, Dictionary<string, byte[]> before)
+        => AssertUnchanged(context.Directory, before);
+
+    private static void AssertUnchanged(string directory, Dictionary<string, byte[]> before)
     {
-        var after = Snapshot(context);
+        var after = Snapshot(directory);
         CollectionAssert.AreEquivalent(before.Keys.ToArray(), after.Keys.ToArray());
         foreach (var entry in before) CollectionAssert.AreEqual(entry.Value, after[entry.Key], entry.Key);
     }

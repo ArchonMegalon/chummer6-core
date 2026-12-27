@@ -1,12 +1,50 @@
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void QualityAnatomy_wounded_runner_keeps_saved_source_and_projects_damage_once(bool equipped)
+    {
+        using var fixture = new QualityArmsFixture4777();
+        if (equipped) AddQualityLoad4798(fixture, true);
+        fixture.Character.SetElementValue("physicalcmfilled", 3);
+        fixture.Character.SetElementValue("stuncmfilled", 2);
+        var original = fixture.Xml;
+        string originalSource = File.ReadAllText(fixture.QualityPath);
+        var saved = new WorkspaceStoredDocument(new CharacterWorkspaceId("quality-condition"),
+            new WorkspaceDocument(original, "sr5"), 1, 1, DateTimeOffset.UnixEpoch);
+        var resolver = QualityLoadResolver4798(fixture);
+        var neutral = CharacterSheetDerivedQuery.ParseUninjured3659(saved, resolver);
+        Assert.IsNull(neutral.UnavailableReason, neutral.UnavailableReason);
+        Assert.IsNotNull(neutral.Condition);
+        Assert.AreEqual(0, neutral.Condition.WoundModifier);
+        var actual = fixture.Read();
+        Assert.IsNull(actual.UnavailableReason, actual.UnavailableReason);
+        Assert.AreEqual(neutral.Condition.WithDamage(3, 2), actual.Condition);
+        var monitor = CharacterCurrentConditionMonitorQuery.Project(saved, resolver);
+        Assert.IsTrue(monitor.SourceDerivedEditAvailable);
+        Assert.AreEqual(3, monitor.PhysicalFilled);
+        Assert.AreEqual(2, monitor.StunFilled);
+        Assert.AreEqual(neutral.Condition.PhysicalMaximum, monitor.PhysicalTrack);
+        Assert.AreEqual(neutral.Condition.StunMaximum, monitor.StunTrack);
+        Assert.AreEqual(original, fixture.Xml);
+        Assert.AreEqual(original, saved.Document.Content);
+        Assert.AreEqual(originalSource, File.ReadAllText(fixture.QualityPath));
+
+        fixture.SetLimit("{arm} + 1");
+        Assert.ThrowsExactly<InvalidDataException>(() =>
+            CharacterCurrentConditionMonitorQuery.Project(saved, QualityLoadResolver4798(fixture)));
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
