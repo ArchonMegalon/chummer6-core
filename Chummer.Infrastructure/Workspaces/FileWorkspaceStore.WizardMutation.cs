@@ -44,7 +44,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             cancellationToken.ThrowIfCancellationRequested();
             return new ConditionPreview(this, owners, owner, lease, WorkspaceWizardTransaction.Freeze(request), codecs, cancellationToken);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException
             or ArgumentException or System.Xml.XmlException or System.Text.Json.JsonException or OverflowException)
         { return null; }
     }
@@ -228,7 +228,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             current.ValidateReadObservation(); cancellationToken.ThrowIfCancellationRequested();
             return IsCurrentSaveOwner(owners,expected,lease) ? result : Failed();
         }
-        catch (Exception e) when (e is IOException or InvalidOperationException or UnauthorizedAccessException
+        catch (Exception e) when (e is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException
             or ArgumentException or System.Xml.XmlException or OverflowException) { return Failed(); }
     }
     public WorkspaceWizardResult PreviewWizardMutation(IOwnerContextAccessor owners, OwnerContextStamp expected,
@@ -416,7 +416,9 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             // Publication completed. Do not turn cancellation into permission to retry.
             return new(WorkspaceWizardOutcome.Applied, Receipt: receipt);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+        // A drifted creation receipt is invalid data. Refuse before dispatch,
+        // or reconcile the original receipt if publication may have started.
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException
             or ArgumentException or System.Xml.XmlException or System.Text.Json.JsonException or OverflowException or OperationCanceledException)
         {
             if (!dispatched) return WizardRefused("The action was rejected before publication. Reopen the current review.");
@@ -428,7 +430,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceWizardMutationStoreCa
             var recovered = ObserveWizard(owners, expected, lease, request, null, false, CancellationToken.None, unboundCodecs);
             if (recovered.Applied) return recovered;
         }
-        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException) { }
+        catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException) { }
         return new(WorkspaceWizardOutcome.Unknown, Error: "The save result is unknown. Keep this operation identity and recover its receipt before another action.");
     }
     private WorkspaceWizardResult CorrectUnboundCondition(IOwnerContextAccessor owners, OwnerContextStamp expected,

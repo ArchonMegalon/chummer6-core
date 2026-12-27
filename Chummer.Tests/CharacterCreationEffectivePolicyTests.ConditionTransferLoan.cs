@@ -544,7 +544,10 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             int published = 0;
             var admission = new SessionConditionTransferCommit(intent, _ => ++published);
             using var imports = new ConditionReadReuseImports();
-            Assert.ThrowsExactly<InvalidDataException>(() => mutable.Commit(stamp.Owner, context.WorkspaceId.Value, admission));
+            var refused = Assert.ThrowsExactly<WorkspaceCurrentRuleEnvironmentUnavailableException>(
+                () => mutable.Commit(stamp.Owner, context.WorkspaceId.Value, admission));
+            CollectionAssert.AreEqual(new[] { "current-rule-environment-canonical-consumption-unavailable" },
+                refused.Blockers.ToArray());
             Assert.AreEqual(1, imports.Imports.Count, "Mutable fallback must stop in the ordinary outer admission.");
             Assert.IsTrue(imports.Imports[0] >= ConditionReadReuseArchiveCount(context));
             Assert.AreEqual(0, published);
