@@ -638,5 +638,85 @@ class HostedBundleTests(unittest.TestCase):
             shards.hosted_partition([])
 
 
+class HostedPartitionTests(unittest.TestCase):
+    def test_unknown_timings_preserve_exact_existing_placement(self):
+        batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(18)]
+        batches[0] = [case('phase2', *shards.RETAINED_PHASES[1].rsplit('.', 1))]
+        batches[17] = [case('phase1', *shards.RETAINED_PHASES[0].rsplit('.', 1))]
+        expected = [[17, 0], [1, 16], *[[i] for i in range(2, 16)]]
+        for timings in ({}, {'Unselected.Fixture.Method': 1000.0}):
+            with self.subTest(timings=timings), mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', timings):
+                self.assertEqual(expected, shards.hosted_partition(batches))
+
+    def test_clustered_expensive_rows_balance_without_changing_originals(self):
+        fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
+        method = 'LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit'
+        expensive = fixture + '.' + method
+        self.assertIn(expensive, shards.ROW_ISOLATED_METHODS)
+        batches = [[case(str(i), fixture, method if i % 16 < 4 else f'Synthetic{i}', f'row({i})')]
+                   for i in range(64)]
+        original = copy.deepcopy(batches)
+        heavy = [i for i in range(64) if i % 16 < 4]
+        unknown = [i for i in range(64) if i % 16 >= 4]
+        expected = [sorted([heavy[i], *unknown[i::16]]) for i in range(16)]
+        with mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', {expensive: 100.0}):
+            assignments = shards.hosted_partition(batches)
+            self.assertEqual(expected, assignments)
+            self.assertEqual(assignments, shards.hosted_partition(copy.deepcopy(batches)))
+        self.assertEqual(original, batches)
+        self.assertEqual(16, len(assignments))
+        self.assertEqual([4] * 16, list(map(len, assignments)))
+        self.assertCountEqual(range(64), [i for group in assignments for i in group])
+        self.assertCountEqual([row for batch in original for row in batch],
+                              [row for group in assignments for i in group for row in batches[i]])
+        loads = [sum(100 if batches[i][0]['fqn'] == expensive else 1 for i in group)
+                 for group in assignments]
+        self.assertEqual([103] * 16, loads)
+        self.assertEqual([3] * 16, [sum(i in unknown for i in group) for group in assignments])
+
+    def test_costs_count_distinct_methods_and_each_isolated_row_batch(self):
+        batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(32)]
+        batches[0] = [case(f'a-{i}', 'Synthetic.Fixture', 'A') for i in range(10)]
+        batches[1] = [case('b', 'Synthetic.Fixture', 'B'), case('c', 'Synthetic.Fixture', 'C')]
+        batches[2] = [case('d', 'Synthetic.Fixture', 'D'),
+                      *[case(f'e-{i}', 'Synthetic.Fixture', 'E') for i in range(2)]]
+        isolated = sorted(shards.ROW_ISOLATED_METHODS)[0]
+        for i in (4, 5):
+            batches[i] = [case(f'isolated-{i}', *isolated.rsplit('.', 1), display=f'row({i})')]
+        batches[6] = [case(f'unknown-{i}', 'Synthetic.Fixture', name)
+                      for i, name in enumerate(('UnknownA', 'UnknownA', 'UnknownB'))]
+        timings = {'Synthetic.Fixture.A': 100.0, 'Synthetic.Fixture.B': 60.0,
+                   'Synthetic.Fixture.C': 50.0, 'Synthetic.Fixture.D': 108.0,
+                   'Synthetic.Fixture.Method3': 109.5, isolated: 100.5}
+        expected = [[1, 31], [3, 30], [2, 29], [4, 27], [5, 28], [0, 26], [6, 25],
+                    *[[i, i + 9] for i in range(7, 16)]]
+        with mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', timings):
+            self.assertEqual(expected, shards.hosted_partition(batches))
+
+    def test_dependency_group_fits_even_when_cheapest_and_keeps_phase_order(self):
+        for count in (2, 3, 16, 17, 18, 31, 32, 33, 65):
+            batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(count)]
+            batches[0] = [case('phase2', *shards.RETAINED_PHASES[1].rsplit('.', 1))]
+            batches[-1] = [case('phase1', *shards.RETAINED_PHASES[0].rsplit('.', 1))]
+            for phase_seconds in (0.1, 60.0):
+                timings = {batch[0]['fqn']: 100.0 for batch in batches}
+                timings.update({name: phase_seconds for name in shards.RETAINED_PHASES})
+                with self.subTest(count=count, phase_seconds=phase_seconds), \
+                        mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', timings):
+                    assignments = shards.hosted_partition(batches)
+                    self.assertEqual(assignments, shards.hosted_partition(batches))
+                    self.assertEqual(min(16, count - 1), len(assignments))
+                    self.assertCountEqual(range(count), [i for group in assignments for i in group])
+                    self.assertLessEqual(max(map(len, assignments)) - min(map(len, assignments)), 1)
+                    host = next(group for group in assignments if count - 1 in group)
+                    self.assertEqual([count - 1, 0], host[:2])
+                    if phase_seconds == 60.0:
+                        # The pair's combined cost exceeds a single 100-second batch.
+                        self.assertIs(host, assignments[0])
+                    for group in assignments:
+                        singles = [i for i in group if i not in (0, count - 1)]
+                        self.assertEqual(sorted(singles), singles)
+
+
 if __name__ == '__main__':
     unittest.main()
