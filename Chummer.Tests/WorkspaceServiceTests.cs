@@ -648,10 +648,25 @@ public partial class WorkspaceServiceTests
             {"metadata":{"gameCode":"SR6","gameName":"Shadowrun Sixth World"},
              "actors":{"actor_1":{"name":"Hero Lab Runner","gameValues":{"buildMethod":"Priority"},"items":{}}}}
             """;
-        WorkspaceImportResult imported = CreatePortableRoundTripService().Import(
-            new(json, "sr6", WorkspaceDocumentFormat.Json));
+        WorkspaceService service = CreatePortableRoundTripService();
+        // Keep the original sparse case. An actor name alone cannot establish
+        // a completed character or the source versions of an export.
+        var refusal = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            service.Import(new(json, "sr6", WorkspaceDocumentFormat.Json)));
+        StringAssert.Contains(refusal.Message, "metatype");
+
+        string complete = PreservationHeroLabJson.Replace("Preserved HLO Runner", "Hero Lab Runner", StringComparison.Ordinal);
+        WorkspaceImportResult imported = service.Import(new(complete, "sr6", WorkspaceDocumentFormat.Json));
         Assert.AreEqual("Hero Lab Runner", imported.Summary.Name);
         Assert.AreEqual("sr6", imported.RulesetId);
+        Assert.IsTrue(service.Validate(imported.Id)!.IsValid);
+        var download = service.Download(imported.Id).Value!;
+        Assert.AreEqual(WorkspaceDocumentFormat.NativeXml, download.Format);
+        var fresh = CreatePortableRoundTripService();
+        var reopened = fresh.Import(new(Encoding.UTF8.GetString(Convert.FromBase64String(download.ContentBase64)),
+            null, download.Format));
+        Assert.IsTrue(fresh.Validate(reopened.Id)!.IsValid);
+        Assert.AreEqual(imported.Summary.Name, reopened.Summary.Name);
     }
 
     [DataTestMethod]

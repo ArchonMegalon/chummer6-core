@@ -102,6 +102,43 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     [TestMethod]
+    [DataRow(0, true)]
+    [DataRow(1, false)]
+    public void ProfileRead_refined_admission_preserves_scalar_budget_boundary(int extraAscii, bool admitted)
+    {
+        using var context = OriginalContext396();
+        const int budget = 4 * 1024 * 1024;
+        string special = new string(Enumerable.Range(0, 128).Select(value => (char)value).ToArray())
+            + "\u00e9\u2028\ud83d\ude00\ud800";
+        // Independent scalar oracle for the original conservative admission
+        // rule: two UTF-16 bytes plus either one or six JSON bytes per unit.
+        long specialBytes = special.Sum(character => character <= 0x7f
+            && !System.Text.Encodings.Web.JavaScriptEncoder.Default.WillEncode(character) ? 3L : 8L);
+        int escapedCount = 256 * 1024;
+        while ((budget - 2 - specialBytes - 8L * escapedCount) % 3 != 0) escapedCount--;
+        int asciiCount = (int)((budget - 2 - specialBytes - 8L * escapedCount) / 3);
+        string xml = new string('x', asciiCount + extraAscii) + special + new string('\u2603', escapedCount);
+        var inputs = ProfileReadInputs(LoadOriginal396(context), xml);
+        using var validator = new ProfileReadValidator();
+
+        Assert.IsTrue(8L * xml.Length + 2 > budget, "Exercise refined admission, not the worst-case shortcut.");
+        Assert.AreEqual(budget + 3L * extraAscii,
+            2 + 3L * (asciiCount + extraAscii) + specialBytes + 8L * escapedCount);
+        Assert.IsTrue(validator.Matches(inputs));
+        var encodings = ProfileReadEncodings(validator);
+        Assert.AreEqual(admitted, encodings.ContainsKey(xml),
+            "Keep the conservative boundary even when the actual default token could be smaller.");
+        if (admitted) CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(xml), encodings[xml]);
+        Assert.IsTrue(encodings.Sum(row => 2L * row.Key.Length + row.Value.Length) <= budget);
+        Assert.IsTrue(validator.Matches(inputs));
+        Assert.IsFalse(validator.Matches(inputs with
+        {
+            OriginalCharacter = inputs.OriginalCharacter! with { RawCharacterXml = xml[..^1] + "x" }
+        }), "The admission fast path must still observe equal-length drift at the end.");
+        Assert.IsTrue(validator.Matches(inputs));
+    }
+
+    [TestMethod]
     public void ProfileRead_scopes_keep_thread_nesting_and_expiry_boundaries()
     {
         using var context = OriginalContext396();

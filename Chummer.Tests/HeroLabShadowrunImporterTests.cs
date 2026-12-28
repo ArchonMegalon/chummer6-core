@@ -1,5 +1,8 @@
 #nullable enable annotations
 
+using System;
+using System.Globalization;
+using System.Xml.Linq;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Rulesets;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -247,6 +250,7 @@ public class HeroLabShadowrunImporterTests
       "player": "Foxtrot",
       "gameValues": {
         "alias": "Xml Ghost",
+        "metatype": "Human",
         "buildMethod": "Priority",
         "karma": "12",
         "nuyen": "3400",
@@ -274,4 +278,120 @@ public class HeroLabShadowrunImporterTests
         StringAssert.Contains(xml, "<adept>True</adept>");
         StringAssert.Contains(xml, "<tradition>Hermetic</tradition>");
     }
+
+    [DataTestMethod]
+    [DataRow("de-AT", "3400.50", "3400.50")]
+    [DataRow("en-US", "3400.50", "3400.50")]
+    [DataRow("de-AT", "\"3400.50\"", "3400.50")]
+    [DataRow("en-US", "\"3400.50\"", "3400.50")]
+    [DataRow("de-AT", "3400.50125", "3400.50125")]
+    [DataRow("de-AT", "\"3.40050e3\"", "3400.50")]
+    public void Online_decimal_values_use_invariant_text_without_rounding(string culture, string token, string expected)
+    {
+        CultureInfo original = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+            string json = NumericOnlineJson(token);
+            HeroLabImportSnapshot snapshot = HeroLabShadowrunImporter.ImportOnlineJson(json, "decimal.json");
+            Assert.AreEqual(decimal.Parse(expected, CultureInfo.InvariantCulture), snapshot.Progress.Nuyen);
+            Assert.AreEqual(5.70125m, snapshot.Progress.TotalEssence);
+            XElement root = XElement.Parse(HeroLabShadowrunImporter.ConvertOnlineJsonToNativeXml(json, "decimal.json"));
+            Assert.AreEqual(expected, root.Element("nuyen")!.Value);
+            Assert.AreEqual("12", root.Element("karma")!.Value);
+            Assert.AreEqual("5.70125", root.Element("totaless")!.Value);
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = original;
+        }
+    }
+
+    [DataTestMethod]
+    [DataRow("\"not-a-number\"")]
+    [DataRow("\"3400,50\"")]
+    [DataRow("\"3,400.50\"")]
+    [DataRow("\"\"")]
+    [DataRow("null")]
+    [DataRow("true")]
+    [DataRow("{}")]
+    [DataRow("1e100")]
+    [DataRow("1e-100")]
+    [DataRow("\"3400.50000000000000000000000001\"")]
+    [DataRow("3400.50000000000000000000000001")]
+    public void Online_present_invalid_decimal_is_refused_in_both_cultures(string token)
+    {
+        CultureInfo original = CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (string culture in new[] { "de-AT", "en-US" })
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
+                InvalidOperationException error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+                    HeroLabShadowrunImporter.ImportOnlineJson(NumericOnlineJson(token), "malformed.json"));
+                StringAssert.Contains(error.Message, "nuyen");
+                StringAssert.Contains(error.Message, "invariant decimal");
+            }
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = original;
+        }
+    }
+
+    [DataTestMethod]
+    [DataRow("12.5")]
+    [DataRow("\"12.5\"")]
+    [DataRow("2147483648")]
+    public void Online_unsupported_karma_is_refused_explicitly(string token)
+    {
+        string json = NumericOnlineJson("3400.50").Replace("\"karma\":12.0", "\"karma\":" + token, StringComparison.Ordinal);
+        InvalidOperationException error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            HeroLabShadowrunImporter.ImportOnlineJson(json, "karma.json"));
+        StringAssert.Contains(error.Message, "karma");
+        StringAssert.Contains(error.Message, "whole number");
+    }
+
+    [DataTestMethod]
+    [DataRow("\"bad\"")]
+    [DataRow("\"1,5\"")]
+    [DataRow("null")]
+    [DataRow("1.5")]
+    [DataRow("2147483648")]
+    public void Online_present_invalid_integer_is_refused_explicitly(string token)
+    {
+        string json = NumericOnlineJson("3400.50").Replace("\"karma\":12.0", "\"karma\":12.0,\"initiateGrade\":" + token, StringComparison.Ordinal);
+        InvalidOperationException error = Assert.ThrowsExactly<InvalidOperationException>(() =>
+            HeroLabShadowrunImporter.ImportOnlineJson(json, "integer.json"));
+        StringAssert.Contains(error.Message, "initiateGrade");
+    }
+
+    [DataTestMethod]
+    [DataRow("1", 1)]
+    [DataRow("\"1.0\"", 1)]
+    [DataRow("\"N\"", 1)]
+    public void Online_supported_integer_representations_remain_supported(string token, int expected)
+    {
+        string json = NumericOnlineJson("3400.50").Replace("\"karma\":12.0", "\"karma\":12.0,\"initiateGrade\":" + token, StringComparison.Ordinal);
+        Assert.AreEqual(expected, HeroLabShadowrunImporter.ImportOnlineJson(json, "integer.json").Progress.InitiateGrade);
+    }
+
+    [TestMethod]
+    public void Online_sr6_conversion_does_not_accept_sr5_metadata()
+    {
+        string json = NumericOnlineJson("3400.50")
+            .Replace("SR6", "SR5", StringComparison.Ordinal)
+            .Replace("Shadowrun Sixth World", "Shadowrun 5", StringComparison.Ordinal);
+        Assert.AreEqual(RulesetDefaults.Sr5, HeroLabShadowrunImporter.DetectRulesetFromOnlineJson(json));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            HeroLabShadowrunImporter.ConvertOnlineJsonToNativeXml(json, "sr5.json"));
+    }
+
+    private static string NumericOnlineJson(string nuyenToken) => $$"""
+        {"metadata":{"gameCode":"SR6","gameName":"Shadowrun Sixth World",
+          "hloVersion":"6.5.0","exportVersion":"2026.07"},
+         "actors":{"actor_1":{"name":"Decimal Runner","gameValues":{
+          "metatype":"Human","buildMethod":"Priority","karma":12.0,
+          "nuyen":{{nuyenToken}},"essence":"5.70125"},"items":{} } } }
+        """;
 }

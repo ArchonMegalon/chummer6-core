@@ -83,8 +83,10 @@ public sealed partial class FileWorkspaceStore
         using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
         // A post-publication or cold read earns its own calculation. Share it
         // only between environment and auxiliary validation of that one record.
-        using var projection = capture is null
-            ? LeasedCompletionProjection.ForSingleRead(this, owner, id, path) : null;
+        // An incoming capture can lack a usable local projection. The local
+        // binding still takes precedence. The lazy fallback can serve only this
+        // read of the same record and recovery with a stateless parser.
+        using var projection = LeasedCompletionProjection.ForSingleRead(this, owner, id, path);
         var read = ReadWorkspaceUnderLease(owner, id, path, out var ledger, continuationRead: true,
             privateClosureRead: true, reuseCurrentCaptureForRead: true, localCapture: capture,
             completionProjection: projection);

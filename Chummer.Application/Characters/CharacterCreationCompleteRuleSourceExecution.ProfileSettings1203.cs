@@ -366,9 +366,20 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             private const int MinimumLength = 1024;
             private const int MaximumEntries = 256;
             private const long MaximumRetainedBytes = 4 * 1024 * 1024;
+            private static readonly SearchValues<char> unescapedAscii = CreateUnescapedAscii();
             private readonly Dictionary<string, byte[]> encodings = new(ReferenceEqualityComparer.Instance);
             private long retainedBytes;
             private bool refinedPrimingAttempted;
+
+            private static SearchValues<char> CreateUnescapedAscii()
+            {
+                Span<char> characters = stackalloc char[128];
+                int count = 0;
+                for (int value = 0; value < 128; value++)
+                    if (!System.Text.Encodings.Web.JavaScriptEncoder.Default.WillEncode(value))
+                        characters[count++] = (char)value;
+                return SearchValues.Create(characters[..count]);
+            }
 
             internal void Prime(string value) => _ = GetOrEncode(value, refineAdmission: true);
 
@@ -401,14 +412,23 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                     if (!refineAdmission || refinedPrimingAttempted
                         || 3L * value.Length + 2 > available) return null;
                     refinedPrimingAttempted = true;
-                    long upperBound = 2L * value.Length + 2;
-                    foreach (char character in value)
+                    // Charge one JSON byte per code unit up front, then five
+                    // more for each unit outside the encoder's unescaped ASCII
+                    // set. This is the same bound as the scalar 1/6-byte scan,
+                    // but long ASCII and escaped runs use span searches instead
+                    // of an encoder call per character. Surrogates still cost six.
+                    long upperBound = 3L * value.Length + 2;
+                    ReadOnlySpan<char> remaining = value.AsSpan();
+                    while (!remaining.IsEmpty)
                     {
-                        // Everything except unescaped ASCII keeps the six-byte
-                        // bound, including each half of a surrogate pair.
-                        upperBound += character <= 0x7f
-                            && !System.Text.Encodings.Web.JavaScriptEncoder.Default.WillEncode(character) ? 1 : 6;
+                        int escapedStart = remaining.IndexOfAnyExcept(unescapedAscii);
+                        if (escapedStart < 0) break;
+                        remaining = remaining[escapedStart..];
+                        int unescapedStart = remaining.IndexOfAny(unescapedAscii);
+                        int escapedCount = unescapedStart < 0 ? remaining.Length : unescapedStart;
+                        upperBound += 5L * escapedCount;
                         if (upperBound > available) return null;
+                        remaining = remaining[escapedCount..];
                     }
                 }
                 // No caller options, mutable graph, or JsonElement enters this

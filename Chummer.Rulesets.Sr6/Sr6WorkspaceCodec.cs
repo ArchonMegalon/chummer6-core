@@ -120,9 +120,10 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
 
         return normalizedSectionId switch
         {
+            "progress" or "karmasummary" => ParseProgress(document),
             "build-lab" => BuildLabWorkspaceProjectionFactory.Create(
                 profile: ParseRequiredSection<CharacterProfileSection>("profile", document),
-                progress: ParseRequiredSection<CharacterProgressSection>("progress", document),
+                progress: ParseProgress(document),
                 rules: ParseRequiredSection<CharacterRulesSection>("rules", document),
                 build: ParseRequiredSection<CharacterBuildSection>("build", document),
                 skills: ParseRequiredSection<CharacterSkillsSection>("skills", document),
@@ -135,7 +136,34 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
     }
 
     public CharacterValidationResult Validate(WorkspacePayloadEnvelope envelope)
-        => _characterFileQueries.Validate(new CharacterDocument(ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml)));
+    {
+        CharacterDocument document = new(ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml));
+        CharacterValidationResult result = _characterFileQueries.Validate(document);
+        if (!result.IsValid)
+            return result;
+
+        XElement root = XDocument.Parse(document.Content).Root!;
+        foreach (string field in ProgressFields)
+        {
+            if (root.Element(field) is { } node && !WorkspaceDecimal.TryParseExact(node.Value, out _))
+                return new CharacterValidationResult(false, [.. result.Issues, new CharacterValidationIssue(
+                    Severity: "Error",
+                    Code: "InvalidProgressDecimal",
+                    Message: $"SR6 field '{field}' must be an exactly representable invariant decimal number.",
+                    Path: $"/character/{field}")]);
+        }
+        decimal karma = ReadProgressDecimal(root, "karma");
+        if (karma != decimal.Truncate(karma) || karma < int.MinValue || karma > int.MaxValue)
+        {
+            return new CharacterValidationResult(false, [.. result.Issues, new CharacterValidationIssue(
+                Severity: "Error",
+                Code: "UnsupportedKarma",
+                Message: "SR6 karma must be a whole number in the supported 32-bit range; fractional karma is not supported.",
+                Path: "/character/karma")]);
+        }
+
+        return result;
+    }
 
     public WorkspacePayloadEnvelope UpdateMetadata(WorkspacePayloadEnvelope envelope, UpdateWorkspaceMetadata command)
     {
@@ -231,6 +259,33 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
         {
             return null;
         }
+    }
+
+    private CharacterProgressSection ParseProgress(CharacterDocument document)
+    {
+        CharacterProgressSection progress = ParseRequiredSection<CharacterProgressSection>("progress", document);
+        XElement root = XDocument.Parse(document.Content).Root!;
+        // The shared legacy projection reads decimals in the current culture.
+        // SR6 native XML has invariant numeric text, including older HLO imports.
+        return progress with
+        {
+            Karma = ReadProgressDecimal(root, "karma"),
+            Nuyen = ReadProgressDecimal(root, "nuyen"),
+            StartingNuyen = ReadProgressDecimal(root, "startingnuyen"),
+            TotalEssence = ReadProgressDecimal(root, "totaless")
+        };
+    }
+
+    private static readonly string[] ProgressFields = ["karma", "nuyen", "startingnuyen", "totaless"];
+
+    private static decimal ReadProgressDecimal(XElement root, string field)
+    {
+        string? value = root.Element(field)?.Value;
+        if (value is null)
+            return 0m;
+        if (!WorkspaceDecimal.TryParseExact(value, out decimal parsed))
+            throw new System.Xml.XmlException($"SR6 node '/character/{field}' must be an invariant decimal number.");
+        return parsed;
     }
 
     private TSection ParseRequiredSection<TSection>(string sectionId, CharacterDocument document)
