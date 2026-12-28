@@ -650,7 +650,14 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
         Assert.IsNull(JsonNode.Parse(expectedRecord)!["RetainedRuleSources"]!["CurrentEnvironment"]);
         Assert.IsNull(JsonNode.Parse(expectedRecord)!["LocalHistory"]!["LastRestore"]);
-        writes.AssertSingleSaveAttempt(prepared);
+        // CompleteDisplayReceiptHistory4975 already checked the original digest.
+        // A refused enrollment must leave even a deliberately damaged capture untouched.
+        writes.AssertSingleSaveWrites(sourcePath);
+        string digestAfterRefusal = RetainedCharacterRuleSourceInputs.Digest(expectedSource);
+        if (change == "source")
+            Assert.AreNotEqual(prepared.Command.Proposal.RuleSourceCaptureDigest, digestAfterRefusal);
+        else
+            Assert.AreEqual(prepared.Command.Proposal.RuleSourceCaptureDigest, digestAfterRefusal);
     }
 
     private sealed class NativeCompletionStop1414 : Exception { }

@@ -206,6 +206,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
         internal void AssertNoSaveAttempt() => Assert.AreEqual(0, flushed.Count);
 
+        internal void AssertSingleSaveWrites(string capture)
+        {
+            CollectionAssert.AreEqual(new[] { capture, Record418(context) }, flushed.ToArray());
+            Assert.AreEqual(1, Workspace.Flushed);
+        }
+
         internal void AssertSingleSaveAttempt(ReviewedApplyPrepared4637 prepared,
             Dictionary<string, byte[]>? expectedAfterDenial = null)
         {
@@ -213,8 +219,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             string relative = Path.Combine(".retained-rule-sources", context.WorkspaceId.Value,
                 prepared.Original.LocalHistory!.IncarnationId, digest[7..] + ".bin");
             string capture = Path.Combine(context.Directory, "workspaces", relative);
-            CollectionAssert.AreEqual(new[] { capture, Record418(context) }, flushed.ToArray());
-            Assert.AreEqual(1, Workspace.Flushed);
+            AssertSingleSaveWrites(capture);
             byte[] bytes = File.ReadAllBytes(capture);
             Assert.AreEqual(digest, RetainedCharacterRuleSourceInputs.Digest(bytes));
 
