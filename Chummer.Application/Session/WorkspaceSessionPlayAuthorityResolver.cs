@@ -92,8 +92,13 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
 
     public SessionConditionTransferBinding ResolveContinuationWithOwnerLease(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
+        => ResolveContinuationWithOwnerLease(owners, expected, lease, characterId, CancellationToken.None);
+
+    public SessionConditionTransferBinding ResolveContinuationWithOwnerLease(IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
         => _observations?.ReadContinuationCurrent5699(owners, expected, lease, characterId,
-            (workspace, resolver, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, resolver, true, environment, current))
+            (workspace, resolver, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, resolver, true,
+                environment, current, cancellationToken), cancellationToken)
             ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
 
     public ISessionPlayOperationAuthority1139? BeginOperationWithOwnerLease1139(IOwnerContextLeaseAccessor owners,
@@ -116,8 +121,13 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
     }
 
     public SessionPlayAuthority ResolveWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
+        => ResolveWithOwnerLease(owners, expected, lease, characterId, CancellationToken.None);
+
+    public SessionPlayAuthority ResolveWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
         => _observations?.ReadCurrent5699(owners, expected, lease, characterId,
-            (workspace, sources, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, sources, true, environment, current))
+            (workspace, sources, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, sources, true,
+                environment, current, cancellationToken), cancellationToken)
             ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
 
     public SessionPlayAuthority Resolve(OwnerScope owner, string characterId)
@@ -134,7 +144,14 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
     public SessionPlayAuthority ResolveObserved5262(OwnerScope owner, string characterId, WorkspaceStoredDocument workspace,
         ICharacterSourceDataResolver sourceResolver, bool sourceAdmission, string? environmentDigest = null,
         CharacterCurrentRuleEnvironmentContext? importedCurrent5699 = null)
+        => ResolveObserved5262(owner, characterId, workspace, sourceResolver, sourceAdmission, environmentDigest,
+            importedCurrent5699, CancellationToken.None);
+
+    private SessionPlayAuthority ResolveObserved5262(OwnerScope owner, string characterId, WorkspaceStoredDocument workspace,
+        ICharacterSourceDataResolver sourceResolver, bool sourceAdmission, string? environmentDigest,
+        CharacterCurrentRuleEnvironmentContext? importedCurrent5699, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Identity(owner.NormalizedValue, "owner-required"); Identity(characterId, "character-required");
         Require(!owner.UsesLocalSingleUserValue || owner.IsLocalSingleUser, "trusted-local-owner-required");
         Conflict(workspace.Id.Value == characterId, "session-workspace-mismatch");
@@ -168,6 +185,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         IReadOnlyList<CharacterWeaponFireState> weapons = [];
         SessionPlayAmmunition? ammunition = null;
         CharacterSheetDerivedSection? nativeBaseline = null;
+        cancellationToken.ThrowIfCancellationRequested();
         // Keep imported, magical and Resonance projections on their existing paths.
         if (importedCurrent5699 is null && !CharacterSheetOwnerGraph.Flag(root, "magenabled", false)
             && !CharacterSheetOwnerGraph.Flag(root, "resenabled", false)
@@ -181,8 +199,10 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
                 nativeBaseline = candidate;
             else ammunitionDiagnostics5701.Clear(); // Preserve the established unavailable/AI projection below.
         }
+        cancellationToken.ThrowIfCancellationRequested();
         var derived = nativeBaseline ?? CharacterSheetDerivedQuery.ParsePlayAmmunition5701(workspace, sources, ammunitionDiagnostics5701,
             out weapons, out ammunition, importedCurrent5699);
+        cancellationToken.ThrowIfCancellationRequested();
         var trackers = new List<TrackerDefinition>();
         int? edge = Attribute(derived, "EDG");
         int edgeUsed = Integer(root, "edgeused", 0);
@@ -237,6 +257,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             }
             derived = neutral;
         }
+        cancellationToken.ThrowIfCancellationRequested();
         derived = WorkspaceDrugDoseLifecycle.ProjectSheetReview(workspace, owner, derived);
         bool dosePoolsApplied = false;
         if (retainedCondition5412 && wounds && derived.UnavailableReason is null)
@@ -272,6 +293,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         diagnostics.Add(new("effects-annotation-only", "effects", "Effect labels are private annotations; they do not authorize mechanical dice or tracker changes."));
         diagnostics.Add(SessionPlayAuthorityDiagnostics.Consumption);
         diagnostics.Add(new("external-sync-unavailable", "external-sync", "Local replica reconciliation has no remote transport or server receipt."));
+        cancellationToken.ThrowIfCancellationRequested();
         ammunition = SessionAmmunitionSettlementRules5712.RetainFeed(ammunition, document.AuxiliaryState.SessionPlaySettlement5712);
         diagnostics.AddRange(ammunitionDiagnostics5701);
         var version = new CharacterVersionReference(characterId, workspace.ContentRevision.ToString(CultureInfo.InvariantCulture),
@@ -317,6 +339,7 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
                     UnavailableReason = "The current saved condition and sustaining authority is required." }).ToArray() } };
         if (workspace.SavedRevision != workspace.ContentRevision && derived.SpiritFocusTests is { Count: > 0 })
             authority = authority with { Derived = SessionPlaySpiritFocus11098.Capture(authority.Derived, null) };
+        cancellationToken.ThrowIfCancellationRequested();
         return authority with { Binding = binding with { AuthorityDigest = Digest(authority) } };
     }
 

@@ -169,6 +169,67 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsTrue(CharacterCreationProfileInputRead8576.Matches(inputs));
     }
 
+    [TestMethod]
+    public void ProfileRead_capability_profile_digest_preserves_whitespace_freshness_and_mutable_observations()
+    {
+        using var context = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true);
+        var prepared = PrepareProfileSourcebooks935(context, v4: true, books: true);
+        var inputs = prepared.Inputs;
+        Assert.IsTrue(Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+            prepared.Execution.ExportPrivateInputs(), inputs.RuleSourceCaptureDigest!, out var capture));
+        Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromFull(inputs, out var original));
+        var source = inputs.Magic.Authority.MysticAdeptPowerPointPolicy!;
+        var tree = System.Xml.Linq.XElement.Parse(source.CanonicalSourceXml, System.Xml.Linq.LoadOptions.PreserveWhitespace);
+        var observations = new RetainedFastRejectReads<CharacterCreationSettingObservation>(
+            inputs.EffectivePolicy!.SettingObservations!.Settings);
+        string? previous = null;
+        string? priorityId = null;
+        for (int pass = 0; pass < 3; pass++)
+        {
+            // Same valid leaves, different preserved private profile bytes on a fresh execution.
+            if (pass != 0) tree.Add(new System.Xml.Linq.XText("\n  "));
+            if (pass == 2) observations.Items.Add(observations.Items.Single(row => row.SettingId == priorityId));
+            string xml = tree.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+            string expected = CharacterCreationFinalizationDigest.Compute(xml);
+            var current = inputs with
+            {
+                EffectivePolicy = inputs.EffectivePolicy! with
+                {
+                    SettingObservations = inputs.EffectivePolicy!.SettingObservations! with { Settings = observations }
+                },
+                Magic = inputs.Magic with
+                {
+                    Authority = inputs.Magic.Authority with
+                    {
+                        MysticAdeptPowerPointPolicy = source with { CanonicalSourceXml = xml }
+                    }
+                }
+            };
+            var request = SourcebookRequest800(current);
+            var resolution = capture!.CreateExecutionResolution(current.RuleSourceExecutionSchema);
+            Assert.IsNotNull(resolution);
+            var execution = new CharacterCreationCompleteRuleSourceExecution(current, request, resolution,
+                original!, capture.EffectivePolicyDigest);
+            var method = typeof(CharacterCreationCompleteRuleSourceExecution).GetMethod(
+                "ProfileSettingCapabilities1203", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            int reads = observations.Enumerations;
+            var capabilities = (IDictionary)method.Invoke(execution, null)!;
+            Assert.IsTrue(observations.Enumerations > reads, "Every fresh execution must reread mutable observations.");
+            Assert.IsTrue(capabilities.Count >= (pass == 2 ? 1 : 2), "Exercise independently validated profile leaves.");
+            foreach (DictionaryEntry entry in capabilities)
+            {
+                object capability = entry.Value!;
+                Assert.AreEqual(expected, capability.GetType().GetProperty("ProfileDigest")!.GetValue(capability));
+                if (pass == 0 && (string)capability.GetType().GetProperty("Field")!.GetValue(capability)! == "priorityarray")
+                    priorityId = (string)entry.Key;
+            }
+            Assert.IsNotNull(priorityId);
+            if (pass == 2) Assert.IsFalse(capabilities.Contains(priorityId), "Duplicate observations must still reject the leaf.");
+            if (previous is not null) Assert.AreNotEqual(previous, expected);
+            previous = expected;
+        }
+    }
+
     // These are digest/serialization fixtures, not source-admission receipts.
     // Include default-encoder escapes, non-ASCII, a surrogate pair and an unpaired
     // surrogate so the cached token must match the ordinary serializer exactly.

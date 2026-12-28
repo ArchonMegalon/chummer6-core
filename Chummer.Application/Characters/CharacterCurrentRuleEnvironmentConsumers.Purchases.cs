@@ -372,7 +372,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             {
                 if (!TryCurrentRetainedAmmunition(current, source, item, out var ammunition)
                     || !ammunition!.TryProjectSaved(node, request, settings, instance,
-                        out projectedXml, out unit, out total, out availability, out legality)) return null;
+                        out projectedXml, out unit, out total, out availability, out legality, current.Current)) return null;
                 weaponAuthority = ammunition.WeaponAuthorityDigest;
             }
             else if (CharacterCreationLegacySourceProjector.TryReadRetainedCareerFocus6511(item, out var retainedFocus))

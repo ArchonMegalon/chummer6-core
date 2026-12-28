@@ -43,9 +43,14 @@ internal static class CharacterCreationOriginalLoadout3478
         out CharacterCreationStockLoadoutProjection3478? result)
     {
         result = null;
-        if (!owners.MatchesCurrentStockLoadout5696(graph)) return false;
-        if (!TryCalculateStock5696(graph, owners.AuthorityDigest, owners.IsCapacityFreeAmmunition5701, out var calculated, owners)
-            || !owners.MatchesCurrentStockLoadout5696(graph)) return false;
+        if (!owners.MatchesCurrentWeaponLoadout5696(graph)) return false;
+        // Sum to Ten proves personal weapons and ordinary ammunition only.
+        // Leave the separate general gear, vehicle and ware capacity adapters unbound.
+        bool weaponsOnly = owners.IsSumToTenWeaponLoadout;
+        if (!TryCalculateStock5696(graph, owners.AuthorityDigest, owners.IsCapacityFreeAmmunition5701,
+                out var calculated, weaponsOnly ? null : owners)
+            || weaponsOnly && calculated is not { CapacityComplete: true, ArmorOwners: 0 }
+            || !owners.MatchesCurrentWeaponLoadout5696(graph)) return false;
         result = calculated;
         return true;
     }

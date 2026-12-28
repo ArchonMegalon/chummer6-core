@@ -48,6 +48,17 @@ public sealed partial class FileWorkspaceStore
     private sealed class OrdinaryRosterRecordRead(FileWorkspaceStore store) : IDisposable
     {
         private string? byteDigest;
+        private bool requireStableBytes;
+
+        // Small ordinary records are decoded anew on every physical read. They
+        // still need byte identity for the duration of a weapons projection.
+        internal void RequireStableBytes()
+        {
+            if (refused || byteDigest is null)
+                throw new IOException("No complete display record was observed.");
+            requireStableBytes = true;
+        }
+
         private PersistedWorkspaceRecord? record;
         private WorkspaceDocument? document;
         private string? recordDigest;
@@ -100,6 +111,8 @@ public sealed partial class FileWorkspaceStore
                         ? ReadExactContinuationRecord(json.RootElement)
                         : json.RootElement.Deserialize(WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
                     digest = input.HasFlushedFinalBlock ? Convert.ToHexStringLower(hash.Hash!) : null;
+                    if (requireStableBytes && byteDigest != digest)
+                        throw new IOException("Ordinary roster record changed during its read.");
                     byteDigest = digest;
                     return decoded;
                 }

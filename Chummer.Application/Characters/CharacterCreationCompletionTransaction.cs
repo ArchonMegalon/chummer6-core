@@ -253,9 +253,20 @@ public static partial class CharacterCreationCompletionTransaction
         Action<CharacterCreationRuleSourceExecutionContext>? capturedRuleSources = null,
         ICharacterCreationRuleSourceRecovery? recovery = null,
         CharacterCreationCampaignExecutionContext? campaign = null)
+        => TryBuild(admittedStore, owner, workspace, resolver, queries, request, cancellationToken,
+            out replacement, out receipt, out _, capturedRuleSources, recovery, campaign);
+
+    internal static bool TryBuild(IWorkspaceStore admittedStore, OwnerScope owner, WorkspaceStoredDocument workspace,
+        ICharacterSourceDataResolver resolver, ICharacterFileQueries queries,
+        CharacterCreationCompletionApplyRequest request, CancellationToken cancellationToken,
+        out WorkspaceDocument? replacement, out CharacterCreationFinalizationReceipt? receipt,
+        out CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? admittedReview,
+        Action<CharacterCreationRuleSourceExecutionContext>? capturedRuleSources = null,
+        ICharacterCreationRuleSourceRecovery? recovery = null,
+        CharacterCreationCampaignExecutionContext? campaign = null)
     {
         using var validation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
-        replacement = null; receipt = null;
+        replacement = null; receipt = null; admittedReview = null;
         CharacterCreationRuleSourceExecutionContext? captured = null;
         if ((request.Proposal.CampaignAuthority is null) != (campaign is null)
             || campaign is not null && !campaign.AuthorizesOriginal(owner.Value, workspace,
@@ -281,8 +292,10 @@ public static partial class CharacterCreationCompletionTransaction
             if (authority is null || projection is null || projection.Binding != request.Binding
                 || projection.ReviewDigest != request.CompletionReviewDigest
                 || projection.ProjectionDigest != request.ProjectionDigest) return false;
-            return TryMaterialize(workspace, request, authority!, projection, currentReview8568, captured,
-                cancellationToken, out replacement, out receipt, capturedRuleSources, recovery, campaign);
+            if (!TryMaterialize(workspace, request, authority!, projection, currentReview8568, captured,
+                    cancellationToken, out replacement, out receipt, capturedRuleSources, recovery, campaign)) return false;
+            admittedReview = currentReview8568;
+            return true;
         }
         finally { campaign?.VerifiedApply?.EndMaterialization(); }
     }
@@ -373,18 +386,33 @@ public static partial class CharacterCreationCompletionTransaction
         CharacterCreationCampaignExecutionContext? campaign, CancellationToken cancellationToken,
         CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
         WorkspaceDocument? currentDocument = null, long currentContentRevision = 0)
+        => TryReadValidatedArchive(id, archive, receipt, recovery, campaign, cancellationToken,
+            currentReview8568, currentDocument, currentContentRevision, out _);
+
+    // Export only immutable reconstructed inventory after the ordinary archive
+    // checks. Receipt-history issuance binds it to the complete stored observation.
+    internal static bool TryReadValidatedArchive(CharacterWorkspaceId id, CharacterCreationFinalizationArchive archive,
+        CharacterCreationFinalizationReceipt receipt, ICharacterCreationRuleSourceRecovery? recovery,
+        CharacterCreationCampaignExecutionContext? campaign, CancellationToken cancellationToken,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
+        WorkspaceDocument? currentDocument, long currentContentRevision, out string? completionXml)
     {
+        completionXml = null;
         if (!TryValidateArchive(id, archive, receipt, out var projection, recovery, campaign,
                 cancellationToken, currentReview8568)) return false;
-        if (currentDocument is null) return true;
-        // The projection never leaves this call. No caller can supply a prior
-        // validation or reuse it for another receipt, workspace or revision.
-        var state = currentDocument.AuxiliaryState;
-        return id == receipt.WorkspaceId
-            && ReferenceEquals(state.CharacterCreationFinalizationArchive, archive)
-            && state.CharacterCreationFinalizationReceipts is { Count: 1 } receipts
-            && ReferenceEquals(receipts[0].Receipt, receipt)
-            && IsValidCurrentDocument(currentDocument, currentContentRevision, recovery, projection);
+        if (currentDocument is not null)
+        {
+            // No caller can supply a prior projection or reuse validation for
+            // another receipt, workspace or revision.
+            var state = currentDocument.AuxiliaryState;
+            if (id != receipt.WorkspaceId
+                || !ReferenceEquals(state.CharacterCreationFinalizationArchive, archive)
+                || state.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+                || !ReferenceEquals(receipts[0].Receipt, receipt)
+                || !IsValidCurrentDocument(currentDocument, currentContentRevision, recovery, projection)) return false;
+        }
+        completionXml = projection?.CharacterXml;
+        return true;
     }
 
     private static bool TryValidateArchive(CharacterWorkspaceId id, CharacterCreationFinalizationArchive archive,
@@ -487,6 +515,7 @@ public static partial class CharacterCreationCompletionTransaction
                 {
                     if (!continuation.TryReadArchiveProjection(authority, receipt, campaign, restored,
                             cancellationToken, out projection) || projection is null) return false;
+                    CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
                 }
                 else if (recovery is CompletionReadbackObservation.Recovery readback
                     && readback.TryReadArchiveProjection(authority, receipt, campaign, restored,

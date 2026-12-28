@@ -572,6 +572,9 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         var profile = XElement.Parse(Inputs.Magic.Authority.MysticAdeptPowerPointPolicy!.CanonicalSourceXml,
             LoadOptions.PreserveWhitespace);
         if (profile.HasAttributes) return result;
+        // This freshly parsed tree stays private to read-only helpers; observers never receive it.
+        // Keep hashing lazy at the original Add argument position, after every leaf/observation check.
+        string? profileDigest = null;
         using var scope = (resolution.Resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
         var context = (scope ?? resolution.Resolver).TryCreateContext(Inputs.OriginalCharacter!.RawCharacterXml);
         // The same canonical selection consumer used by CreationSources718 must
@@ -645,7 +648,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                 && row.SourceValueDigest == digest).ToArray();
             if (observations is not [var observation]) return;
             result.Add(observation.SettingId, new(field, RelativePath1203(profile, leaf), digest,
-                CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
+                profileDigest ??= CharacterCreationFinalizationDigest.Compute(profile.ToString(SaveOptions.DisableFormatting)),
                 CharacterCreationFinalizationDigest.Compute(capability)));
         }
     }

@@ -38,6 +38,15 @@ public interface ISessionPlayAuthorityResolver
     SessionCalendarContinuation ResolveCalendarContinuation(OwnerScope owner, string characterId, SessionPlayAuthority before)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("calendar-continuation-source-unavailable"));
     SessionPlayAuthority Resolve(OwnerScope owner, string characterId);
+    // Compatibility implementations cooperate at the read boundaries. Sources
+    // with cancellable admission override these overloads to stop inside it.
+    SessionPlayAuthority Resolve(OwnerScope owner, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = Resolve(owner, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
     // Called only inside an empty journal's exclusive transaction. Existing
     // origins and pending histories must never acquire a new initial authority.
     SessionPlayAuthority ResolveInitial(OwnerScope owner, string characterId) => Resolve(owner, characterId);
@@ -46,11 +55,34 @@ public interface ISessionPlayAuthorityResolver
         => ResolveWithOwnerLease(owners, expected, lease, characterId);
     SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
+    SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ResolveContinuation(owner, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
     SessionConditionTransferBinding ResolveContinuationWithOwnerLease(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
         => ResolveContinuation(expected.Owner, characterId);
+    SessionConditionTransferBinding ResolveContinuationWithOwnerLease(IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ResolveContinuationWithOwnerLease(owners, expected, lease, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
     SessionPlayAuthority ResolveWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
         => Resolve(expected.Owner, characterId);
+    SessionPlayAuthority ResolveWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ResolveWithOwnerLease(owners, expected, lease, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
 }
 
 /// <summary>One exclusive, owner/character scoped transaction. The lock spans durable intent and result.</summary>

@@ -11,6 +11,7 @@ using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Session;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -19,8 +20,14 @@ namespace Chummer.Tests;
 
 public sealed partial class InitialEdgeTests
 {
+    internal static DurableSessionPlayService CreateNativePlayService4731(FileSessionLedgerStore journal,
+        FileWorkspaceStore store, ICharacterSourceDataResolver sources)
+        => new(journal, new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+            new ReadbackProfiles1601(), sources, new WorkspaceSessionPlaySource(store, sources)));
+
     private static (FileWorkspaceStore Store, WorkspaceStoredDocument Saved, Guid AmmunitionSource)
-        CreateManualPistol(CharacterCreationFinalizationServiceTests.ReadyContext fixture, bool buyAmmunition)
+        CreateManualPistol(CharacterCreationFinalizationServiceTests.ReadyContext fixture, bool buyAmmunition,
+            string buildMethod)
     {
         var manual = new CharacterCreationLoadoutService(fixture.Store, fixture.Resolver);
         var prepared = manual.Prepare(fixture.WorkspaceId);
@@ -44,7 +51,7 @@ public sealed partial class InitialEdgeTests
         var character = XElement.Parse(saved.Document.Content);
         Assert.AreEqual("sr5", saved.Document.RulesetId);
         Assert.AreEqual("SR5", character.Element("gameedition")!.Value);
-        Assert.AreEqual(CharacterCreationBuildMethods.Priority, character.Element("buildmethod")!.Value);
+        Assert.AreEqual(buildMethod, character.Element("buildmethod")!.Value);
         Assert.AreEqual("True", character.Element("created")!.Value);
         Assert.IsFalse(character.Elements("gears").Elements().Any());
         Assert.AreEqual("Colt America L36",
@@ -89,14 +96,113 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
-    [DataRow(false)]
-    [DataRow(true)]
-    public void First_play_admits_native_manual_light_pistol_with_optional_before_run_ammunition(bool buyAmmunition)
+    public void Current_environment_rejects_unproven_imported_ammunition_with_empty_or_malformed_extra()
     {
         using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
             includeGearReview: true, includeNonEmptyPurchases: false,
             buildMethod: CharacterCreationBuildMethods.Priority);
-        var (store, saved, _) = CreateManualPistol(fixture, buyAmmunition);
+        var (store, saved, _) = CreateManualPistol(fixture, buyAmmunition: true, CharacterCreationBuildMethods.Priority);
+        string savedXml = saved.Document.Content;
+        string savedAuxiliary = JsonSerializer.Serialize(saved.Document.AuxiliaryState);
+
+        // Bind the unchanged .chum5 bytes through ordinary versioned import capture,
+        // without inheriting completion or purchase receipts from the original workspace.
+        var imported = new WorkspaceStoredDocument(new(Guid.NewGuid().ToString("N")),
+            new WorkspaceDocument(savedXml, "sr5"), 1, 1, DateTimeOffset.UnixEpoch);
+        var provider = fixture.Resolver as ICharacterCreationRuleSourceCapture;
+        Assert.IsNotNull(provider);
+        Assert.IsTrue(provider.TryCaptureChummer5aRuleSources(savedXml,
+            Chummer5aLegacyImportCompatibility.ProfileV2, out var initialCapture, out _));
+        Assert.IsNotNull(initialCapture);
+        Assert.AreEqual(Chummer5aLegacyImportCompatibility.ProfileV2, initialCapture.CompatibilityProfile);
+        var current = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(
+            imported, initialCapture, fixture.Queries);
+        Assert.IsNotNull(current);
+        Assert.AreEqual(CharacterCurrentRuleStage.Career, current.Stage);
+        var capture = initialCapture.RecaptureCurrentEnvironment(savedXml,
+            current.SemanticsProfile, current.SemanticsFingerprint);
+        Assert.IsNotNull(capture);
+        var accepted = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(
+            imported, capture, fixture.Queries);
+        Assert.IsNotNull(accepted.Execution, string.Join(",", accepted.Blockers));
+
+        foreach (string shape in new[] { "empty", "missing", "whitespace", "nested" })
+        {
+            var character = XElement.Parse(savedXml, LoadOptions.PreserveWhitespace);
+            var extra = character.Element("gears")!.Elements("gear").Single().Element("extra")!;
+            Assert.AreEqual("Light Pistols", extra.Value, shape);
+            switch (shape)
+            {
+                case "empty": extra.ReplaceWith(new XElement("extra")); break;
+                case "missing": extra.Remove(); break;
+                case "whitespace": extra.Value = " \t\r\n"; break;
+                case "nested":
+                    extra.ReplaceWith(new XElement("extra", new XElement("category", "Light Pistols")));
+                    break;
+            }
+            string xml = character.ToString(SaveOptions.DisableFormatting);
+            var candidate = imported with
+            {
+                Document = imported.Document with { State = imported.Document.State with { Payload = xml } }
+            };
+            var recaptured = capture.RecaptureCurrentEnvironment(xml,
+                current.SemanticsProfile, current.SemanticsFingerprint);
+            Assert.IsNotNull(recaptured, shape);
+            Assert.AreEqual(capture.RequiredPackageSetDigest, recaptured.RequiredPackageSetDigest, shape);
+            var observed = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(
+                candidate, recaptured, fixture.Queries);
+            Assert.IsNotNull(observed, shape);
+            Assert.AreEqual(current.SemanticsProfile, observed.SemanticsProfile, shape);
+            Assert.AreEqual(current.SemanticsFingerprint, observed.SemanticsFingerprint, shape);
+            var rejected = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(
+                candidate, recaptured, fixture.Queries);
+            Assert.IsNull(rejected.Execution, shape);
+            Assert.IsTrue(rejected.Blockers.Count > 0, shape);
+        }
+
+        var after = store.Get(saved.Id).Value!;
+        Assert.AreEqual(savedXml, after.Document.Content);
+        Assert.AreEqual(savedAuxiliary, JsonSerializer.Serialize(after.Document.AuxiliaryState));
+        Assert.AreEqual(saved.ContentRevision, after.ContentRevision);
+        Assert.AreEqual(saved.SavedRevision, after.SavedRevision);
+    }
+
+    [TestMethod]
+    public void Sum_to_ten_weapon_proof_cannot_enable_stock_armor()
+    {
+        var graph = XElement.Parse("<character><weapons><weapon/></weapons><armors/></character>");
+        Assert.IsTrue(CharacterSheetOwnerGraph.IsWeaponInventoryWithoutArmor5696(graph));
+        graph.Element("armors")!.Add(new XElement("armor", new XElement("armor", 12)));
+        Assert.IsFalse(CharacterSheetOwnerGraph.IsWeaponInventoryWithoutArmor5696(graph));
+        graph.Element("armors")!.RemoveNodes();
+        graph.Add(new XElement("armors", new XElement("armor")));
+        Assert.IsFalse(CharacterSheetOwnerGraph.IsWeaponInventoryWithoutArmor5696(graph));
+        graph.Elements("armors").Remove();
+        graph.Element("weapons")!.RemoveNodes();
+        Assert.IsFalse(CharacterSheetOwnerGraph.IsWeaponInventoryWithoutArmor5696(graph));
+    }
+
+    [TestMethod]
+    public void Native_manual_weapon_methods_require_a_supported_ranked_method()
+    {
+        Assert.IsTrue(CharacterSheetOwnerGraph.SupportsNativeWeaponMethod(CharacterCreationBuildMethods.Priority));
+        Assert.IsTrue(CharacterSheetOwnerGraph.SupportsNativeWeaponMethod(CharacterCreationBuildMethods.SumToTen));
+        foreach (string method in new[] { "", "Priority ", "priority", "SumToTen ", "Karma", "LifeModules", "UnknownNativeMethod" })
+            Assert.IsFalse(CharacterSheetOwnerGraph.SupportsNativeWeaponMethod(method), method);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority, false)]
+    [DataRow(CharacterCreationBuildMethods.Priority, true)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, false)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, true)]
+    public void First_play_admits_native_manual_light_pistol_with_optional_before_run_ammunition(
+        string buildMethod, bool buyAmmunition)
+    {
+        using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
+            includeGearReview: true, includeNonEmptyPurchases: false,
+            buildMethod: buildMethod);
+        var (store, saved, _) = CreateManualPistol(fixture, buyAmmunition, buildMethod);
         var character = XElement.Parse(saved.Document.Content);
         string xmlBeforePlay = saved.Document.Content;
         string auxiliaryBeforePlay = JsonSerializer.Serialize(saved.Document.AuxiliaryState);
@@ -200,12 +306,14 @@ public sealed partial class InitialEdgeTests
     }
 
     [TestMethod]
-    public void Native_manual_purchased_ammunition_reload_settles_once_and_reopens_without_dispatch()
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_manual_purchased_ammunition_reload_settles_once_and_reopens_without_dispatch(string buildMethod)
     {
         using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
             includeGearReview: true, includeNonEmptyPurchases: false,
-            buildMethod: CharacterCreationBuildMethods.Priority);
-        var (store, saved, ammunitionSource) = CreateManualPistol(fixture, buyAmmunition: true);
+            buildMethod: buildMethod);
+        var (store, saved, ammunitionSource) = CreateManualPistol(fixture, buyAmmunition: true, buildMethod: buildMethod);
         Assert.IsNull(saved.Document.AuxiliaryState.SessionConditionTransfers);
         Assert.IsNull(saved.Document.AuxiliaryState.SessionPlaySettlement5712);
         var character = XElement.Parse(saved.Document.Content);
@@ -291,6 +399,15 @@ public sealed partial class InitialEdgeTests
             Assert.IsNull(operations.Single().Result!.Failure);
             Assert.IsNotNull(operations.Single().Result!.Snapshot);
             string operationsJson = JsonSerializer.Serialize(operations);
+            // Simulate a lost local result. A second confirmation of the original
+            // operation must read the stored result without consuming another round.
+            var repeated = play.ConfirmCharacterAmmunition5701(stamp.Owner, saved.Id.Value, reloadReview.Payload, true);
+            Assert.IsNull(repeated.Failure, repeated.Failure?.Code);
+            Assert.IsNotNull(repeated.Payload);
+            AssertManualAmmo(repeated.Payload.Play!.Ammunition, 6);
+            Assert.AreEqual(JsonSerializer.Serialize(reloaded.Payload), JsonSerializer.Serialize(repeated.Payload));
+            Assert.AreEqual(operationsJson, JsonSerializer.Serialize(
+                journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadOperations())));
             CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath),
                 "A confirmed local reload must leave the canonical save untouched until transfer.");
 
@@ -382,6 +499,18 @@ public sealed partial class InitialEdgeTests
                     observed, fixture.Resolver, Chummer5aLegacyImportCompatibility.ProfileV2);
                 var current = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(observed, capture, fixture.Queries);
                 Assert.IsNotNull(current);
+                // Prove the consumer boundary on the same freshly reopened runner.
+                // A successfully verified weapon must not unlock an unrelated focus.
+                var ownersForStock = CharacterSheetDerivedQuery.ResolveCurrentNativeOwners7846(current, fixture.Resolver);
+                Assert.IsNotNull(ownersForStock);
+                var stockGraph = XElement.Parse(observed.Document.Content, LoadOptions.PreserveWhitespace);
+                stockGraph.Elements("improvements").Remove();
+                stockGraph.Add(new XElement("improvements", ownersForStock.Effects.Select(row => new XElement(row))));
+                Assert.IsTrue(ownersForStock.MatchesCurrentWeaponLoadout5696(stockGraph));
+                Assert.AreEqual(buildMethod == CharacterCreationBuildMethods.Priority,
+                    ownersForStock.MatchesCurrentStockLoadout5696(stockGraph));
+                if (buildMethod == CharacterCreationBuildMethods.SumToTen)
+                    Assert.IsFalse(ownersForStock.HasNativeStockObservation8048);
                 var invalidCharacter = XElement.Parse(observed.Document.Content);
                 var clip = invalidCharacter.Element("weapons")!.Elements("weapon").Single()
                     .Element("clips")!.Elements("clip").Single();
@@ -407,6 +536,7 @@ public sealed partial class InitialEdgeTests
                 Assert.IsNull(rejected.Execution, "A nonempty clip must resolve to compatible saved ammunition gear.");
                 Assert.IsTrue(rejected.Blockers.Count > 0);
                 Assert.IsTrue(current.IsUnchanged);
+                AssertNativeManualAmmunitionRequiresProof(observed, capture, fixture.Queries);
                 return persisted.Authority;
             });
             CollectionAssert.AreEqual(canonicalAfterTransfer, File.ReadAllBytes(recordPath));
@@ -438,6 +568,74 @@ public sealed partial class InitialEdgeTests
             Assert.AreEqual(loadedRounds == 0 ? Guid.Empty : gearId, weapon.LoadedGearId);
             Assert.AreEqual(stock.TotalRounds, stock.AvailableRounds + weapon.LoadedRounds);
         }
+    }
+
+    private static void AssertNativeManualAmmunitionRequiresProof(WorkspaceStoredDocument observed,
+        CharacterCreationRuleSourceCapture capture, ICharacterFileQueries queries)
+    {
+        // Start from the reopened, loaded canonical runner. Keep its exact XML
+        // and retained source closure while independently removing native proof.
+        var admitted = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(observed, capture, queries);
+        Assert.IsNotNull(admitted.Execution, string.Join(",", admitted.Blockers));
+        var auxiliary = observed.Document.AuxiliaryState;
+        var archive = auxiliary.CharacterCreationFinalizationArchive;
+        Assert.IsNotNull(archive);
+        Assert.IsNotNull(archive.State.CharacterCreationPrerequisiteDraft);
+        Assert.HasCount(1, auxiliary.CharacterCreationFinalizationReceipts!);
+        foreach (var (proof, missing) in new[]
+        {
+            ("finalization archive", auxiliary with { CharacterCreationFinalizationArchive = null }),
+            ("finalization receipt", auxiliary with { CharacterCreationFinalizationReceipts = null }),
+            ("native history", auxiliary with
+            {
+                CharacterCreationFinalizationArchive = null,
+                CharacterCreationFinalizationReceipts = null
+            }),
+            ("untampered ranked grant archive", auxiliary with
+            {
+                CharacterCreationFinalizationArchive = archive with
+                {
+                    State = archive.State with { CharacterCreationPrerequisiteDraft = null }
+                }
+            })
+        })
+        {
+            var invalid = observed with
+            {
+                Document = observed.Document with
+                {
+                    State = observed.Document.State with { AuxiliaryState = missing }
+                }
+            };
+            Assert.AreEqual(observed.Document.Content, invalid.Document.Content);
+            Assert.IsTrue(capture.MatchesOriginalCharacter(invalid.Document.Content));
+            var rejected = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(invalid, capture, queries);
+            Assert.IsNull(rejected.Execution, "Loaded native ammunition requires its " + proof + ".");
+            Assert.IsTrue(rejected.Blockers.Count > 0);
+        }
+
+        // Recapture the changed method through the real readmission boundary;
+        // a stale character/capture mismatch would not test unknown-method refusal.
+        var unknownCharacter = XElement.Parse(observed.Document.Content);
+        unknownCharacter.Element("buildmethod")!.Value = "UnknownNativeMethod";
+        var unknown = observed with
+        {
+            Document = observed.Document with
+            {
+                State = observed.Document.State with
+                {
+                    Payload = unknownCharacter.ToString(SaveOptions.DisableFormatting)
+                }
+            }
+        };
+        var unknownAdmission = admitted.Execution.ReadmitProposedCurrentEnvironment(observed, capture, queries, unknown);
+        Assert.IsNull(unknownAdmission.AfterExecution, "An unknown method must not inherit ranked ammunition authority.");
+        Assert.IsTrue(unknownAdmission.Blockers.Count > 0);
+        CollectionAssert.DoesNotContain(unknownAdmission.Blockers.ToArray(), "current-rule-environment-before-binding-changed");
+        CollectionAssert.DoesNotContain(unknownAdmission.Blockers.ToArray(), "current-rule-environment-character-mismatch");
+        CollectionAssert.DoesNotContain(unknownAdmission.Blockers.ToArray(), "current-rule-environment-after-observation-unavailable");
+        CollectionAssert.DoesNotContain(unknownAdmission.Blockers.ToArray(), "current-rule-environment-after-retained-capture-unavailable");
+        CollectionAssert.DoesNotContain(unknownAdmission.Blockers.ToArray(), "current-rule-environment-after-binding-changed");
     }
 
     private sealed class NoAmbientManualWeapons : IRulesetWorkspaceCodecResolver

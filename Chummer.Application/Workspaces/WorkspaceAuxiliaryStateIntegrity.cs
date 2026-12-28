@@ -51,7 +51,25 @@ public static class WorkspaceAuxiliaryStateIntegrity
         CancellationToken cancellationToken,
         CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
         WorkspaceDocument? currentDocument)
+        => ValidateShape(workspaceId, currentContentRevision, state, recovery, cancellationToken,
+            currentReview8568, currentDocument, out _);
+
+    internal static bool TryReadCurrentCompletion(CharacterWorkspaceId workspaceId, long currentContentRevision,
+        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery, out string? completionXml)
     {
+        bool valid = ValidateShape(workspaceId, currentContentRevision, document.AuxiliaryState, recovery,
+            CancellationToken.None, null, document, out completionXml);
+        if (!valid) completionXml = null;
+        return valid;
+    }
+
+    private static bool ValidateShape(CharacterWorkspaceId workspaceId, long currentContentRevision,
+        WorkspaceDocumentAuxiliaryState state, ICharacterCreationRuleSourceRecovery? recovery,
+        CancellationToken cancellationToken,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
+        WorkspaceDocument? currentDocument, out string? completionXml)
+    {
+        completionXml = null;
         using var prelude8991 = CharacterCreationValidationTiming8991.BeginBucket(
             CharacterCreationValidationTiming8991.Bucket.IntegrityPrelude);
         cancellationToken.ThrowIfCancellationRequested();
@@ -75,8 +93,8 @@ public static class WorkspaceAuxiliaryStateIntegrity
                 || entry?.Receipt?.BuildMethod is CharacterCreationBuildMethods.Karma or CharacterCreationBuildMethods.LifeModules) == true)
             return false;
         if (state.CharacterCreationFinalizationArchive is { } archive
-            && (!CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidArchive(
-                    workspaceId, currentContentRevision, archive, state.CharacterCreationFinalizationReceipts, recovery, cancellationToken, currentReview8568, currentDocument)
+            && (!CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadValidatedArchive(
+                    workspaceId, currentContentRevision, archive, state.CharacterCreationFinalizationReceipts, recovery, cancellationToken, currentReview8568, currentDocument, out completionXml)
                 || !IsValidShape(workspaceId,
                     state.CharacterCreationFinalizationReceipts![0].Receipt.PreviousContentRevision,
                     archive.State, recovery, cancellationToken)))

@@ -104,6 +104,40 @@ internal sealed partial class RetainedCharacterRuleSourceInputs
             || recipe.StartsWith(FinishV4RecipePrefix11202, StringComparison.Ordinal);
     }
 
+    // Only the separately verified native completion envelope contributes
+    // these observations. Its historical recipe and bytes remain unchanged.
+    // Reconstruct just the sourcebook dependency for a new plain candidate.
+    // It must independently re-observe every input before current admission.
+    internal RetainedCharacterRuleSourceInputs ForNativePlaySourcebookObservation(string profile)
+    {
+        if (!IsPortable) throw Rejected();
+        if (HasSourcebookRecipe11202(DependencyRecipe1244)) return BindLegacyImport(profile);
+        if (CompatibilityProfile is not null) throw Rejected();
+
+        string tail = WithoutFreeSpriteRecipe5732(WithoutVehicleWorkshopRecipe2330(DependencyRecipe1244));
+        if (tail.StartsWith(CurrentGradesRecipePrefix5719, StringComparison.Ordinal))
+            tail = tail[CurrentGradesRecipePrefix5719.Length..];
+        string recipe = DependencyRecipe1244[..^tail.Length] + WithSourcebookRecipe11202(tail);
+        var candidate = new RetainedCharacterRuleSourceInputs(_catalog, CharacterXml, PolicyDigest, ProfileId,
+            _selection, _files, _existence, _inventories.Values, _portable, SourcePathSeparator,
+            recipe, NativeFocusGearCatalog1339);
+        return candidate.BindLegacyImport(profile);
+    }
+
+    // Current skill-limit availability can differ after the authorized
+    // metatype improvements are materialized. Only a fresh bounded observation
+    // may supply the new effective policy. The archive comparison below keeps
+    // all source bytes, selections, inventories, profile and recipe exact.
+    internal bool MatchesNativeCompletionObservation(string characterXml, RetainedCharacterRuleSourceInputs observation)
+    {
+        if (!IsPortable || CompatibilityProfile is null || observation.CharacterXml != characterXml) return false;
+        var expected = new RetainedCharacterRuleSourceInputs(_catalog, characterXml, observation.PolicyDigest, ProfileId,
+            _selection, _files, _existence, _inventories.Values, _portable, SourcePathSeparator,
+            DependencyRecipe1244, NativeFocusGearCatalog1339, CompatibilityProfile);
+        return expected.HasSameCurrentSourceClosure(observation)
+            && expected.Export().AsSpan().SequenceEqual(observation.Export());
+    }
+
     private static string ValidateDependencyRecipe1244(string recipe)
         => BaseDependencyRecipe2193(recipe) is LegacyDependencyRecipe1244 or EssenceDependencyRecipe1244
             or LifeModuleDependencyRecipe2040 or EssenceLifeModuleDependencyRecipe2040 ? recipe : throw Rejected();

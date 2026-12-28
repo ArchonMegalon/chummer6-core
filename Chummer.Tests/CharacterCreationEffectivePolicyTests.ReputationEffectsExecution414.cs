@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -16,6 +17,214 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    public void Reputation414_committed_copy_requires_full_inputs_retained_bytes_owner_parser_and_thread()
+    {
+        WithCommittedReputation414((fixture, command, _, _, reviewed, sources, history) =>
+        {
+            var request = command.Proposal;
+            var inputs = sources.Resolve(fixture.Original, request, default)!.Inputs;
+            var copy = reviewed.CopyCommittedReputationReview(fixture.Original, sources, fixture.Queries,
+                inputs, request, history, default);
+            Assert.IsNotNull(copy);
+            Assert.AreEqual(JsonSerializer.Serialize(reviewed.ReviewSnapshot), JsonSerializer.Serialize(copy));
+            // Same digest, different nested selections and equal-price provenance.
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original, sources, fixture.Queries,
+                inputs, request with { Selections = request.Selections with
+                    { InitialAmmunitionLoads3847 = [fixture.Load with { Rounds = 2 }] } }, history, default));
+            var loadout = inputs.Loadout!;
+            var changedInputs = inputs with { Loadout = loadout with
+            {
+                Authority = loadout.Authority with
+                {
+                    Options = loadout.Authority.Options.Select(row => row.SourceId != fixture.Knife.SourceId
+                        ? row : row with { SourceNodeXml = row.SourceNodeXml.Replace("Knife", "Other knife", StringComparison.Ordinal) }).ToArray()
+                }
+            } };
+            Assert.AreEqual(inputs.SnapshotDigest, changedInputs.SnapshotDigest);
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original, sources, fixture.Queries,
+                changedInputs, request, history, default));
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original with
+                { ContentRevision = fixture.Original.ContentRevision + 1 }, sources, fixture.Queries, inputs, request, history, default));
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original, sources, fixture.Queries,
+                inputs, request, MixedAmmoCampaign4731(fixture), default));
+            Assert.IsNull(reviewed.DetachForContinuation().CopyCommittedReputationReview(fixture.Original, sources,
+                fixture.Queries, inputs, request, history, default), "A detached continuation must first be freshly rebound.");
+
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(sources.ExportPrivateInputs(),
+                request.RuleSourceCaptureDigest!, out var restored));
+            var owner = fixture.Owners.Capture().Owner.Value;
+            var wrongOwner = new CharacterCreationRuleSourceExecutionContext(restored!, fixture.Queries, owner + "-other", fixture.Original);
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original, wrongOwner, fixture.Queries,
+                inputs, request, history, default));
+            var capture = new ChangedReputationCapture414(restored!) { Changed = true };
+            var changedSources = new CharacterCreationRuleSourceExecutionContext(capture, fixture.Queries, owner, fixture.Original);
+            Assert.AreEqual(restored!.IntegrityDigest, capture.IntegrityDigest);
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original, changedSources, fixture.Queries,
+                inputs, request, history, default));
+
+            var otherParser = new XmlCharacterFileQueries(new CharacterFileService());
+            AssertArchiveQueryGate4846(otherParser, expectedStateless: true);
+            var otherSources = new CharacterCreationRuleSourceExecutionContext(restored, otherParser, owner, fixture.Original);
+            Assert.IsNull(reviewed.CopyCommittedReputationReview(fixture.Original, otherSources, otherParser,
+                inputs, request, history, default), "Even another stateless parser must retain its own identity.");
+            var mutable = new XmlCharacterFileQueries(new MutableCharacterFileService4846 { ReportCreated = false });
+            AssertArchiveQueryGate4846(mutable, expectedStateless: false);
+            var mutableSources = new CharacterCreationRuleSourceExecutionContext(restored, mutable, owner, fixture.Original);
+            bool reused = true;
+            var fallback = ObserveReputation414(() => CharacterCreationCompletionReviewService.ReplayCommittedCampaign(
+                inputs, request, fixture.Original, mutableSources, history, default, reviewed, mutable, out reused));
+            Assert.IsFalse(reused);
+            Assert.AreEqual(1, fallback.Reviews);
+            Assert.AreEqual(JsonSerializer.Serialize(copy), JsonSerializer.Serialize(Success425(fallback.Result)));
+
+            CharacterCreationCompletionReview? crossThread = copy;
+            var thread = new Thread(() => crossThread = reviewed.CopyCommittedReputationReview(fixture.Original,
+                sources, fixture.Queries, inputs, request, history, default));
+            thread.Start();
+            thread.Join();
+            Assert.IsNull(crossThread);
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            Assert.Throws<OperationCanceledException>(() => reviewed.CopyCommittedReputationReview(fixture.Original,
+                sources, fixture.Queries, inputs, request, history, cancelled.Token));
+
+            ((IList<CharacterCreationGearSelection>)copy!.Request.Selections.Gear)[0] = copy.Request.Selections.Gear[0] with { Quantity = 99 };
+            var fresh = reviewed.CopyCommittedReputationReview(fixture.Original, sources, fixture.Queries,
+                inputs, request, history, default);
+            Assert.IsNotNull(fresh);
+            Assert.AreEqual(JsonSerializer.Serialize(reviewed.ReviewSnapshot), JsonSerializer.Serialize(fresh));
+            AssertMixedAmmoUnchanged4731(fixture);
+        });
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public void Reputation414_capture_changed_during_or_after_full_evaluation_cannot_seed_committed_reuse(bool duringEvaluation)
+    {
+        WithCommittedReputation414((fixture, command, _, _, _, sources, history) =>
+        {
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(sources.ExportPrivateInputs(),
+                command.Proposal.RuleSourceCaptureDigest!, out var restored));
+            var capture = new ChangedReputationCapture414(restored!);
+            var current = new CharacterCreationRuleSourceExecutionContext(capture, fixture.Queries,
+                fixture.Owners.Capture().Owner.Value, fixture.Original);
+            var inputs = current.Resolve(fixture.Original, command.Proposal, default)!.Inputs;
+            var evaluated = ObserveReputation414(() => CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.Evaluate(
+                inputs, command.Proposal, default, current, MixedAmmoCampaign4731(fixture)),
+                () => capture.Changed = duringEvaluation);
+            Assert.AreEqual(1, evaluated.Reviews);
+            var review = Success425(evaluated.Result);
+            // A change during evaluation cannot acquire a binding after restoration;
+            // a later change to the original capture must fail even with a clean recovered copy.
+            capture.Changed = !duringEvaluation;
+            Assert.IsNull(review.CopyCommittedReputationReview(fixture.Original, sources, fixture.Queries,
+                inputs, command.Proposal, history, default));
+            AssertMixedAmmoUnchanged4731(fixture);
+        });
+    }
+
+    [TestMethod]
+    public void Reputation414_committed_reuse_rechecks_capture_after_final_compilation()
+    {
+        WithCommittedReputation414((fixture, command, replacement, unusedReceipt, reviewed, sources, history) =>
+        {
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(sources.ExportPrivateInputs(),
+                command.Proposal.RuleSourceCaptureDigest!, out var restored));
+            var capture = new ChangedReputationCapture414(restored!);
+            var owner = fixture.Owners.Capture().Owner.Value;
+            var current = new CharacterCreationRuleSourceExecutionContext(capture, fixture.Queries, owner, fixture.Original);
+            var admitted = current.Resolve(fixture.Original, command.Proposal, default)!;
+            Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromFull(admitted.Inputs, out var original));
+            var authority = CharacterCreationCompleteAssessmentService.FromFullAuthority(admitted.Inputs, command.Proposal, admitted);
+            var effects = CharacterCreationSelectedEffectsConsumer.FromFull(admitted.Inputs, reviewed.ReviewSnapshot,
+                authority, essence1222: admitted);
+            Assert.IsNotNull(effects);
+            Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryDecode(replacement.AuxiliaryState
+                .CharacterCreationFinalizationArchive!.CompletionAuthority!.SelectedReplay, out var bootstrap, out _));
+            int settingsReads = 0;
+            capture.AfterSettingsRead = () => { if (++settingsReads == 2) capture.Changed = true; };
+            CharacterCreationReputationEffectsExecution? execution = null;
+            var observed = ObserveReputation414(() => CharacterCreationReputationEffectsExecution.TryEvaluate(
+                fixture.Original, bootstrap, command.Proposal,
+                capture, fixture.Queries, original!, authority, effects!, out execution, out _, campaign: history,
+                currentReview8562: reviewed, admittedOwnerId8725: owner));
+            Assert.AreEqual(2, settingsReads, "The change must occur at the post-compilation settings fence.");
+            Assert.AreEqual(0, observed.Reviews, "The genuine private handoff must have been used.");
+            Assert.IsFalse(observed.Result);
+            Assert.IsNull(execution);
+            AssertMixedAmmoUnchanged4731(fixture);
+        });
+    }
+
+    private static (T Result, int Reviews, int Selected, int Candidates, int CandidateReviews, int CandidateSelected)
+        ObserveReputation414<T>(Func<T> evaluate, Action? onReview = null)
+    {
+        int thread = Environment.CurrentManagedThreadId;
+        int reviews = 0, selected = 0, candidates = 0, candidateReviews = 0, candidateSelected = 0;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => Environment.CurrentManagedThreadId == thread
+                ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => Environment.CurrentManagedThreadId == thread
+                ? ActivitySamplingResult.AllData : ActivitySamplingResult.None,
+            ActivityStarted = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread) return;
+                bool candidate = false;
+                for (var parent = activity.Parent; parent is not null; parent = parent.Parent)
+                    candidate |= parent.OperationName == "CandidateArchiveReputation";
+                if (activity.OperationName == "CandidateArchiveReputation") candidates++;
+                if (activity.OperationName == "SelectedReplay") { selected++; if (candidate) candidateSelected++; }
+                if (activity.OperationName == "ReviewCore")
+                { reviews++; if (candidate) candidateReviews++; onReview?.Invoke(); }
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        var result = evaluate();
+        return (result, reviews, selected, candidates, candidateReviews, candidateSelected);
+    }
+
+    private sealed class ChangedReputationCapture414(CharacterCreationRuleSourceCapture inner) : CharacterCreationRuleSourceCapture
+    {
+        internal bool Changed { get; set; }
+        internal Action? AfterSettingsRead { get; set; }
+        public override string IntegrityDigest => inner.IntegrityDigest;
+        public override string EffectivePolicyDigest => inner.EffectivePolicyDigest;
+        public override CharacterCreationSourcebookSelectionAuthority? SourcebookSelection => inner.SourcebookSelection;
+        public override byte[] ExportPrivateInputs()
+        {
+            var bytes = inner.ExportPrivateInputs();
+            if (Changed) bytes[^1] ^= 1;
+            return bytes;
+        }
+        public override ICharacterSourceDataResolver CreateReplayResolver() => AfterSettingsRead is null
+            ? inner.CreateReplayResolver() : new ChangedReputationResolver414(inner.CreateReplayResolver(), AfterSettingsRead);
+        public override bool MatchesOriginalCharacter(string xml) => inner.MatchesOriginalCharacter(xml);
+        public override CharacterCreationRuleSourceResolution? CreateExecutionResolution() => inner.CreateExecutionResolution();
+        public override CharacterCreationRuleSourceResolution? CreateExecutionResolution(string? schema) => inner.CreateExecutionResolution(schema);
+    }
+
+    private sealed class ChangedReputationResolver414(ICharacterSourceDataResolver inner, Action afterSettingsRead)
+        : ICharacterSourceDataResolver
+    {
+        public ICharacterSourceDataContext? TryCreateContext(string xml)
+        {
+            var source = inner.TryCreateContext(xml);
+            if (source is null) return null;
+            var proxy = DispatchProxy.Create<ICharacterSourceDataContext, SupplementalPolicyProbe>();
+            ((SupplementalPolicyProbe)(object)proxy).Call = (method, args) =>
+            {
+                var result = method.Invoke(source, args);
+                if (method.Name == nameof(ICharacterSourceDataContext.TryResolveCareerReputationSettings)) afterSettingsRead();
+                return result;
+            };
+            return proxy;
+        }
+    }
+
     [TestMethod]
     [DataRow(true, true, 6, 1)]
     [DataRow(true, false, 6, 6)]
@@ -415,6 +624,182 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         AssertSame396(JsonSerializer.Serialize(read.Improvements), JsonSerializer.Serialize(finish.Calculation.Improvements));
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Reputation414_Talent_gear_reseeds_only_the_projected_granting_quality(bool cold)
+    {
+        using var context = TalentGearContext414(priorityC: cold);
+        var fixture = PrepareReputation414(context, useSavedSelections: true);
+        string original = JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value);
+        string compiled = fixture.Execution.CopyCompiledGraph().ToString(SaveOptions.DisableFormatting);
+        string compiledDeltas = JsonSerializer.Serialize(fixture.Execution.CopyDeltas());
+        if (cold)
+        {
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+                fixture.Capture.ExportPrivateInputs(), fixture.Capture.IntegrityDigest, out var restored));
+            Assert.AreNotSame(fixture.Capture, restored);
+            Assert.IsTrue(CharacterCreationReputationEffectsExecution.TryEvaluate(fixture.Original, fixture.Bootstrap,
+                fixture.Request, restored!, context.Queries, fixture.OriginalSource, fixture.Authority, fixture.Effects,
+                out var execution, out string error), error);
+            Assert.AreEqual(fixture.Execution.BindingDigest, execution!.BindingDigest);
+            fixture = fixture with { Capture = restored!, Execution = execution };
+        }
+        // Exercise the real ProjectEvaluated reputation handoff as well as its
+        // internal graph boundary. Neither path commits a workspace or grants authority.
+        var native = ProjectNative414(fixture, withReputation: true);
+        var graph = XDocument.Parse(native.CharacterXml, LoadOptions.None).Root!;
+        var compilerGear = fixture.Execution.CopyCompiledGraph().Element("gears")!.Elements("gear")
+            .Single(row => row.Element("parentid")?.Value is { Length: > 0 });
+        var gearDelta = native.OrderedDeltas.Single(row => row.DeltaId.StartsWith("talent-gear:", StringComparison.Ordinal));
+        var gear = graph.Element("gears")!.Elements("gear").Single(row => "talent-gear:" + row.Element("guid")!.Value == gearDelta.DeltaId);
+        var parent = graph.Element("qualities")!.Elements("quality").Single(row => row.Element("guid")!.Value == gear.Element("parentid")!.Value);
+        Assert.AreNotEqual(compilerGear.Element("guid")!.Value, gear.Element("guid")!.Value);
+        Assert.AreNotEqual(compilerGear.Element("parentid")!.Value, parent.Element("guid")!.Value);
+        Assert.IsTrue(native.OrderedDeltas.Any(row => row.DeltaId == "talent-quality:" + parent.Element("guid")!.Value));
+        Assert.AreEqual("0", gear.Element("cost")!.Value);
+        Assert.IsTrue(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
+            graph, native.OrderedDeltas, out var finish, out string failure), failure);
+        Assert.IsNotNull(finish);
+        AssertSame396(graph.ToString(SaveOptions.DisableFormatting), finish.CopyGraph().ToString(SaveOptions.DisableFormatting));
+        AssertSame396(JsonSerializer.Serialize(native.OrderedDeltas), JsonSerializer.Serialize(finish.CopyDeltas()));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        Assert.Throws<OperationCanceledException>(() => fixture.Execution.TryEvaluateFinalGraph(
+            fixture.Original, fixture.Bootstrap, fixture.Request, graph, native.OrderedDeltas, out _, out _, cancelled.Token));
+        AssertSame396(compiled, fixture.Execution.CopyCompiledGraph().ToString(SaveOptions.DisableFormatting));
+        AssertSame396(compiledDeltas, JsonSerializer.Serialize(fixture.Execution.CopyDeltas()));
+        AssertSame396(original, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value));
+    }
+
+    [TestMethod]
+    public void Reputation414_Talent_gear_refuses_changed_instances_associations_and_deltas()
+    {
+        using var context = TalentGearContext414();
+        var fixture = PrepareReputation414(context, useSavedSelections: true);
+        var native = ProjectNative414(fixture, withReputation: true);
+        // Share only the expensive, confirmed projection. Every mutation starts
+        // from the original XML and a fresh delta array, then rechecks the clean input.
+        string[] mutations =
+        [
+            "compiler-parent", "wrong-parent", "same-source-parent",
+            "reseeded-parent-and-delta", "orphaned-parent", "duplicate-parent",
+            "duplicate-parent-id", "duplicate-parent-field", "duplicate-qualities",
+            "duplicate-gear", "extra-gear-bound-to-parent", "extra-gear-uppercase-parent",
+            "extra-gear-duplicate-parent-field", "missing-gear", "gear-guid-and-delta",
+            "malformed-gear-guid", "malformed-parent-guid", "malformed-parent-reference",
+            "empty-parent-reference", "gear-content", "gear-cost",
+            "parent-content", "parent-source", "gear-delta-cost",
+            "parent-delta-cost", "gear-delta-anchors", "parent-delta-anchors",
+            "gear-delta-before", "gear-delta-after", "gear-delta-target",
+            "malformed-delta-guid", "duplicate-gear-delta", "duplicate-parent-delta",
+            "reordered-deltas",
+        ];
+        foreach (string change in mutations)
+        {
+            var graph = XDocument.Parse(native.CharacterXml, LoadOptions.None).Root!;
+            var deltas = native.OrderedDeltas.ToArray();
+            string original = JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value);
+            int gearIndex = Array.FindIndex(deltas, row => row.DeltaId.StartsWith("talent-gear:", StringComparison.Ordinal));
+            Assert.IsTrue(gearIndex >= 0);
+            var gear = graph.Element("gears")!.Elements("gear").Single(row => "talent-gear:" + row.Element("guid")!.Value == deltas[gearIndex].DeltaId);
+            var parent = graph.Element("qualities")!.Elements("quality").Single(row => row.Element("guid")!.Value == gear.Element("parentid")!.Value);
+            int parentIndex = Array.FindIndex(deltas, row => row.DeltaId == "talent-quality:" + parent.Element("guid")!.Value);
+            Assert.IsTrue(parentIndex >= 0);
+            const string substitutedId = "a414a414-a414-4414-8414-a414a414a414";
+            switch (change)
+            {
+                case "compiler-parent":
+                    gear.SetElementValue("parentid", fixture.Execution.CopyCompiledGraph().Element("gears")!.Elements("gear")
+                        .Single(row => row.Element("sourceid")!.Value == gear.Element("sourceid")!.Value).Element("parentid")!.Value);
+                    break;
+                case "wrong-parent":
+                    gear.SetElementValue("parentid", graph.Element("qualities")!.Elements("quality").First(row => row != parent).Element("guid")!.Value);
+                    break;
+                case "same-source-parent":
+                    var otherParent = new XElement(parent);
+                    otherParent.SetElementValue("guid", substitutedId);
+                    parent.AddAfterSelf(otherParent);
+                    gear.SetElementValue("parentid", substitutedId);
+                    break;
+                case "reseeded-parent-and-delta":
+                    parent.SetElementValue("guid", substitutedId);
+                    gear.SetElementValue("parentid", substitutedId);
+                    deltas[parentIndex] = deltas[parentIndex] with { DeltaId = "talent-quality:" + substitutedId };
+                    break;
+                case "orphaned-parent": parent.Remove(); break;
+                case "duplicate-parent": parent.AddAfterSelf(new XElement(parent)); break;
+                case "duplicate-parent-id":
+                    graph.Element("qualities")!.Elements("quality").First(row => row != parent)
+                        .SetElementValue("guid", parent.Element("guid")!.Value.ToUpperInvariant());
+                    break;
+                case "duplicate-parent-field": gear.Add(new XElement(gear.Element("parentid")!)); break;
+                case "duplicate-qualities": graph.Add(new XElement(graph.Element("qualities")!)); break;
+                case "duplicate-gear": gear.AddAfterSelf(new XElement(gear)); break;
+                case "extra-gear-bound-to-parent":
+                case "extra-gear-uppercase-parent":
+                case "extra-gear-duplicate-parent-field":
+                    var extraGear = new XElement(gear);
+                    extraGear.SetElementValue("guid", substitutedId);
+                    extraGear.SetElementValue("sourceid", substitutedId);
+                    if (change == "extra-gear-uppercase-parent")
+                        extraGear.SetElementValue("parentid", parent.Element("guid")!.Value.ToUpperInvariant());
+                    if (change == "extra-gear-duplicate-parent-field")
+                        extraGear.AddFirst(new XElement("parentid", substitutedId));
+                    gear.AddAfterSelf(extraGear);
+                    break;
+                case "missing-gear": gear.Remove(); break;
+                case "gear-guid-and-delta":
+                    gear.SetElementValue("guid", substitutedId);
+                    deltas[gearIndex] = deltas[gearIndex] with { DeltaId = "talent-gear:" + substitutedId };
+                    break;
+                case "malformed-gear-guid": gear.SetElementValue("guid", "not-a-guid"); break;
+                case "malformed-parent-guid": parent.SetElementValue("guid", "not-a-guid"); break;
+                case "malformed-parent-reference": gear.SetElementValue("parentid", "not-a-guid"); break;
+                case "empty-parent-reference": gear.SetElementValue("parentid", Guid.Empty.ToString("D")); break;
+                case "gear-content": gear.SetElementValue("name", gear.Element("name")!.Value + " "); break;
+                case "gear-cost": gear.SetElementValue("cost", "1"); break;
+                case "parent-content": parent.SetElementValue("name", parent.Element("name")!.Value + " "); break;
+                case "parent-source": parent.SetElementValue("sourceid", substitutedId); break;
+                case "gear-delta-cost": deltas[gearIndex] = deltas[gearIndex] with { NuyenCost = 1 }; break;
+                case "parent-delta-cost": deltas[parentIndex] = deltas[parentIndex] with { KarmaCost = 1 }; break;
+                case "gear-delta-anchors": deltas[gearIndex] = deltas[gearIndex] with { SourceAnchorIds = ["substituted-anchor"] }; break;
+                case "parent-delta-anchors": deltas[parentIndex] = deltas[parentIndex] with { SourceAnchorIds = ["substituted-anchor"] }; break;
+                case "gear-delta-before": deltas[gearIndex] = deltas[gearIndex] with { BeforeValue = "changed" }; break;
+                case "gear-delta-after": deltas[gearIndex] = deltas[gearIndex] with { AfterValue = "changed" }; break;
+                case "gear-delta-target": deltas[gearIndex] = deltas[gearIndex] with { TargetId = substitutedId }; break;
+                case "malformed-delta-guid": deltas[gearIndex] = deltas[gearIndex] with { DeltaId = "talent-gear:not-a-guid" }; break;
+                case "duplicate-gear-delta": deltas = [.. deltas, deltas[gearIndex] with { Order = deltas[^1].Order + 1 }]; break;
+                case "duplicate-parent-delta": deltas = [.. deltas, deltas[parentIndex] with { Order = deltas[^1].Order + 1 }]; break;
+                case "reordered-deltas":
+                    (deltas[parentIndex], deltas[gearIndex]) =
+                        (deltas[gearIndex] with { Order = deltas[parentIndex].Order }, deltas[parentIndex] with { Order = deltas[gearIndex].Order });
+                    break;
+                default: Assert.Fail(change); break;
+            }
+            Assert.IsFalse(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
+                graph, deltas, out var rejected, out _), change);
+            Assert.IsNull(rejected);
+            AssertSame396(original, JsonSerializer.Serialize(context.Store.Get(context.WorkspaceId).Value));
+            Assert.IsTrue(fixture.Execution.TryEvaluateFinalGraph(fixture.Original, fixture.Bootstrap, fixture.Request,
+                XDocument.Parse(native.CharacterXml).Root!, native.OrderedDeltas, out _, out string error), error);
+        }
+    }
+
+    private static ReadyContext TalentGearContext414(bool priorityC = false)
+        => ReadyContext.Create(true, talentValue: "Technomancer", includeNonEmptyPurchases: true,
+            talentRank: priorityC ? "C" : "B", rankAssignments: priorityC ? new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [CharacterCreationPriorityCategoryIds.Attributes] = "A",
+                [CharacterCreationPriorityCategoryIds.Skills] = "B",
+                [CharacterCreationPriorityCategoryIds.Talent] = "C",
+                [CharacterCreationPriorityCategoryIds.Resources] = "D",
+                [CharacterCreationPriorityCategoryIds.Heritage] = "E"
+            } : null,
+            // Keep a second, independently selected quality for the wrong-parent
+            // and duplicate-id cases. Use the supported reputation fixture's selection.
+            qualityName: "Erased", prepareSource: _ => { });
+
     private static ReadyContext ReputationContext414(bool preserved = true, bool erased = true, bool unknown = false,
         Action<XElement>? extra = null, bool orderedHistory = false, bool includeGearReview = false)
         => ReadyContext.Create(includeGearReview, includeNonEmptyPurchases: erased, qualityName: erased ? "Erased" : null, beforeDrafts: root =>
@@ -571,7 +956,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         return new(original, bootstrap, inputs, request, review.Value!, capture, source!, authority, effects, execution!);
     }
 
-    private static CharacterCreationCompletionFinalizationProjection ProjectNative414(ReputationCase414 fixture)
+    private static CharacterCreationCompletionFinalizationProjection ProjectNative414(ReputationCase414 fixture, bool withReputation = false)
     {
         var inputs = fixture.Inputs;
         var review = fixture.Review;
@@ -593,7 +978,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 review.Contacts!.GroupKarma), inputs.Contacts.CarryoverPolicy,
             review.Balances.RemainingCreationKarma!.Value, review.Balances.RemainingNuyen!.Value,
             new CharacterCreationCompletionFinalizationProjector.FullAwakenedGraphInputs(inputs.Magic, review.UpstreamBudget.Magic))
-        { Loadout = review.Loadout, AmmunitionAssignments = fixture.Request.Selections.AmmunitionAssignments, SkillGroupOrderAuthority = groupOrder };
+        {
+            Loadout = review.Loadout, AmmunitionAssignments = fixture.Request.Selections.AmmunitionAssignments,
+            SkillGroupOrderAuthority = groupOrder,
+            Reputation = withReputation ? new(fixture.Execution, fixture.Bootstrap, fixture.Request) : null
+        };
         var source = fixture.Capture.CreateReplayResolver().TryCreateContext(fixture.Original.Document.Content)!;
         CharacterCreationStartingNuyenSource? cash;
         if (fixture.Request.Selections.StartingLifestyleId is Guid selected)

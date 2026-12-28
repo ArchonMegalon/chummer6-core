@@ -134,6 +134,48 @@ internal sealed partial class CharacterSheetOwnerGraph
         return result;
     }
 
+    // Cover personal owners exactly once with either a projected fire state or
+    // the same source-proved ammo-free blade exclusion used by sheet custody.
+    // Mounted states must remain with their separate, already proved consumer.
+    internal bool TryGetPersonalWeaponFireCover5701(XElement calculation,
+        IReadOnlyList<CharacterWeaponFireState> fire, out HashSet<Guid> ammoFreeWeaponIds)
+    {
+        ammoFreeWeaponIds = [];
+        if (!MatchesAmmunitionGraph5701(calculation)) return false;
+        var remainingFire = fire.Select(state => state.Identity.WeaponId).ToHashSet();
+        if (remainingFire.Contains(Guid.Empty) || remainingFire.Count != fire.Count) return false;
+        var personalIds = new HashSet<Guid>();
+        var excluded = new List<XElement>();
+        foreach (var weapon in calculation.Elements("weapons").Elements("weapon"))
+        {
+            if (weapon.Elements("guid").ToArray() is not [var identity]
+                || identity.HasAttributes || identity.HasElements
+                || !Guid.TryParse(identity.Value, out var id) || id == Guid.Empty
+                || !personalIds.Add(id)) return false;
+            if (!remainingFire.Remove(id)) excluded.Add(weapon);
+        }
+        if (remainingFire.Count != 0) return false;
+        if (excluded.Count == 0) return MatchesAmmunitionGraph5701(calculation);
+        if (context is not ICharacterSheetOwnerSourceContext sources
+            || !TryReadCurrentStockAuthority(out var authority, validate: true)) return false;
+        string authorityDigest = CharacterCreationFinalizationDigest.Compute(authority);
+        var witnesses = new List<(XElement Weapon, CharacterSheetOwnerSource Source)>();
+        foreach (var weapon in excluded)
+        {
+            if (!SessionPlayWeaponAuthority.TryGetAmmoFreeStockBlade3828(calculation, weapon,
+                    authority, sources, out var witness) || witness is null) return false;
+            witnesses.Add((weapon, witness));
+        }
+        if (!TryReadCurrentStockAuthority(out var after, validate: true)
+            || CharacterCreationFinalizationDigest.Compute(after) != authorityDigest) return false;
+        foreach (var witness in witnesses)
+            if (!SessionPlayWeaponAuthority.TryGetAmmoFreeStockBlade3828(calculation, witness.Weapon,
+                    after, sources, out var latest) || latest != witness.Source) return false;
+        if (!MatchesAmmunitionGraph5701(calculation)) return false;
+        ammoFreeWeaponIds = excluded.Select(weapon => Id(weapon, "guid")).ToHashSet();
+        return true;
+    }
+
     internal bool IsCapacityFreeAmmunition5701(XElement node)
         => node.Name == "gear" && node.Parent?.Name == "gears" && node.Parent.Parent?.Name == "character"
             && owners.Any(owner => owner.Kind == "Gear"

@@ -24,12 +24,13 @@ internal sealed class CharacterCreationReputationEffectsExecution
     private readonly XElement finalImprovements;
     private readonly AmmunitionIdentity[] ammunitionIdentities;
     private readonly InitialLoadProof? initialLoads;
+    private readonly TalentGearProof? talentGear;
 
     private CharacterCreationReputationEffectsExecution(CharacterCreationOriginalCharacterSource original,
         CharacterCreationCompletionReviewRequest request, CharacterCareerReputationSettings settings,
         XElement candidate, IReadOnlyList<CharacterCreationFinalizationDelta> deltas,
         XElement finalImprovements, GraphEvaluation creation, string bindingDigest,
-        AmmunitionIdentity[] ammunitionIdentities, InitialLoadProof? initialLoads)
+        AmmunitionIdentity[] ammunitionIdentities, InitialLoadProof? initialLoads, TalentGearProof? talentGear)
     {
         this.original = original;
         requestDigest = CharacterCreationFinalizationDigest.Compute(request);
@@ -39,6 +40,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
         this.finalImprovements = new(finalImprovements);
         this.ammunitionIdentities = ammunitionIdentities;
         this.initialLoads = initialLoads;
+        this.talentGear = talentGear;
         Creation = creation;
         BindingDigest = bindingDigest;
     }
@@ -116,14 +118,16 @@ internal sealed class CharacterCreationReputationEffectsExecution
             var ruleSources = new CharacterCreationRuleSourceExecutionContext(capture, queries, admittedOwnerId8725, observation);
             var review = currentReview8562?.CopyReputationReview8562(
                 capture, queries, admitted.Inputs, request, campaign, cancellationToken);
+            bool reusedCommittedReview = false;
             if (review is not null) CharacterCreationCompletionCost3340.Log.Checkpoint(8562);
             if (review is null)
             {
-                // Independent selected/committed replay and any changed inputs
-                // retain the original full admission/evaluation path.
+                // Selected replay remains independent. Committed reputation alone
+                // may borrow an exact detached review after fresh source admission.
                 var reviewed = campaign is { IsCommittedReplay: true }
                     ? CharacterCreationCompletionReviewService.ReplayCommittedCampaign(
-                        admitted.Inputs, request, observation, ruleSources, campaign, cancellationToken)
+                        admitted.Inputs, request, observation, ruleSources, campaign, cancellationToken,
+                        currentReview8562, queries, out reusedCommittedReview)
                     : CharacterCreationCompletionReviewService.Review(admitted.Inputs, request,
                         cancellationToken, ruleSources, campaign);
                 if (reviewed.Outcome != CharacterCreationFoundationOutcomes.Success) return false;
@@ -131,7 +135,9 @@ internal sealed class CharacterCreationReputationEffectsExecution
             }
             if (review is null
                 || !TryBuildFinalImprovements(admitted.Inputs, review, original, ruleSources,
-                    out var finalImprovements, out var finalAmmunitionGraph, out var finalLoads, cancellationToken)
+                    out var finalImprovements, out var finalAmmunitionGraph, out var finalLoads,
+                    out var finalSelectedDeltas, cancellationToken)
+                || !TryBindTalentGear(candidate, deltas, finalAmmunitionGraph!, finalSelectedDeltas, out var talentGear)
                 || !TryBindInitialLoads(deltas, finalLoads, finalAmmunitionGraph!, out var initialLoads)
                 || !TryBindAmmunition(review, request, authority, candidate,
                     finalAmmunitionGraph!, effects, initialLoads is not null, out var ammunitionIdentities, cancellationToken)
@@ -155,9 +161,15 @@ internal sealed class CharacterCreationReputationEffectsExecution
                 || settings != finalSettings || !string.Equals(ruleState, finalRuleState, StringComparison.Ordinal)
                 || request.RuleSourceCaptureDigest != capture.IntegrityDigest
                 || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(request, suppliedRequest)) return false;
+            // Compilation must not outlive any binding that admitted the copy.
+            // A failed final check cannot fall back to a previously copied result.
+            if (reusedCommittedReview
+                && (currentReview8562!.CopyCommittedReputationReview(observation, ruleSources, queries,
+                        admitted.Inputs, request, campaign!, cancellationToken) is not { } currentCopy
+                    || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(review, currentCopy))) return false;
             cancellationToken.ThrowIfCancellationRequested();
             execution = new(original, request, settings, candidate, deltas, finalImprovements!, creation!, binding,
-                ammunitionIdentities, initialLoads);
+                ammunitionIdentities, initialLoads, talentGear);
             error = string.Empty;
             return true;
         }
@@ -228,11 +240,13 @@ internal sealed class CharacterCreationReputationEffectsExecution
         CharacterCreationRuleSourceExecutionContext ruleSources,
         out XElement? improvements, out XElement? finalAmmunitionGraph,
         out IReadOnlyList<CharacterCreationCompleteRuleSourceExecution.PhysicalLoadDelta3847>? finalLoads,
+        out List<CharacterCreationFinalizationDelta> selectedDeltas,
         CancellationToken cancellationToken)
     {
         improvements = null;
         finalAmmunitionGraph = null;
         finalLoads = null;
+        selectedDeltas = [];
         if (review.Skills is null || review.UpstreamBudget is null || review.Lifestyles is null
             || review.Contacts is null || inputs.Skills.PrerequisiteDraft.HeritageSelection is not { } heritage)
             return false;
@@ -276,7 +290,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
         CharacterCreationCompletionFinalizationProjector.CompilePrerequisiteSelection(
             root, graph.Prerequisite, ruleSourceExecutionSchema: graph.RuleSourceExecutionSchema);
         int order = 0;
-        if (CharacterCreationCompletionFinalizationProjector.CompileSelectedGraph(document, graph, [], ref order,
+        if (CharacterCreationCompletionFinalizationProjector.CompileSelectedGraph(document, graph, selectedDeltas, ref order,
                 cancellationToken) is not null || root.Element("improvements") is not { } generated) return false;
         improvements = new(generated);
         // Finish applies the source-proven initial load after compiling selections.
@@ -296,6 +310,7 @@ internal sealed class CharacterCreationReputationEffectsExecution
     {
         if (finalDeltas.Length < deltas.Length
             || finalDeltas.Zip(finalDeltas.Skip(1)).Any(pair => pair.First.Order >= pair.Second.Order)
+            || !MatchesTalentGear(finalGraph, finalDeltas)
             || finalDeltas.Count(row => row.Kind == "ammunition-assignment") != ammunitionIdentities.Length
             || !MatchesAmmunitionGraph(finalGraph, ammunitionIdentities, finalized: true)
             || finalDeltas.Count(row => row.Kind == "ammunition-load") != (initialLoads?.FinalIds.Count ?? 0)
@@ -321,6 +336,13 @@ internal sealed class CharacterCreationReputationEffectsExecution
     private bool SameCompiledDelta(CharacterCreationFinalizationDelta expected,
         CharacterCreationFinalizationDelta actual, XElement finalGraph)
     {
+        if (expected.DeltaId.StartsWith("talent-gear:", StringComparison.Ordinal))
+        {
+            var identity = talentGear?.Identities.SingleOrDefault(row => row.CompilerDelta.DeltaId == expected.DeltaId);
+            return identity is not null
+                && CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    identity.FinalDelta with { Order = 0 }, actual with { Order = 0 });
+        }
         if (expected.Kind == "ammunition-load")
         {
             if (initialLoads is null || !initialLoads.FinalIds.TryGetValue(expected.DeltaId, out var id)
@@ -361,6 +383,111 @@ internal sealed class CharacterCreationReputationEffectsExecution
         }
         return CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
             expected with { Order = 0 }, actual with { Order = 0, DeltaId = expected.DeltaId });
+    }
+
+    private sealed record TalentGearIdentity(CharacterCreationFinalizationDelta CompilerDelta,
+        CharacterCreationFinalizationDelta FinalDelta, Guid FinalParent);
+
+    private sealed record TalentGearProof(TalentGearIdentity[] Identities, XElement[] Gear, XElement[] Qualities,
+        CharacterCreationFinalizationDelta[] Deltas);
+
+    private static bool IsTalentDelta(CharacterCreationFinalizationDelta delta)
+        => delta.DeltaId.StartsWith("talent-gear:", StringComparison.Ordinal)
+            || delta.DeltaId.StartsWith("talent-quality:", StringComparison.Ordinal);
+
+    private static bool TryNativeId(string? value, out Guid id)
+        => Guid.TryParseExact(value, "D", out id) && id != Guid.Empty;
+
+    private static XElement? UniqueNativeInstance(XElement graph, string container, string kind, string id)
+    {
+        if (!TryNativeId(id, out var native) || graph.Elements(container).Count() != 1) return null;
+        // A second spelling or location of the same GUID is still ambiguous.
+        var matches = graph.Descendants("guid")
+            .Where(row => Guid.TryParse(row.Value, out var parsed) && parsed == native).ToArray();
+        return matches.Length == 1 && matches[0].Value == id && matches[0].Parent is { } instance
+            && instance.Name == kind && instance.Parent == graph.Element(container) ? instance : null;
+    }
+
+    private static bool TryBindTalentGear(XElement compiled, CharacterCreationFinalizationDelta[] compiledDeltas,
+        XElement projected, IReadOnlyList<CharacterCreationFinalizationDelta> projectedDeltas, out TalentGearProof? proof)
+    {
+        proof = null;
+        var left = compiledDeltas.Where(IsTalentDelta).ToArray();
+        var right = DetachDeltas(projectedDeltas.Where(IsTalentDelta).ToArray());
+        bool IsGear(CharacterCreationFinalizationDelta delta) => delta.DeltaId.StartsWith("talent-gear:", StringComparison.Ordinal);
+        if (!left.Any(IsGear) && !right.Any(IsGear)) return true;
+        if (left.Length != right.Length || left.Select(row => row.DeltaId).Distinct(StringComparer.Ordinal).Count() != left.Length
+            || right.Select(row => row.DeltaId).Distinct(StringComparer.Ordinal).Count() != right.Length) return false;
+        var identities = new List<TalentGearIdentity>();
+        var gearSources = new HashSet<string>(StringComparer.Ordinal);
+        var qualitySources = new HashSet<string>(StringComparer.Ordinal);
+        // The left graph/deltas were authenticated against the effects consumer above.
+        // The right pair comes only from the independent source-bound Finish compiler,
+        // never from the final graph being checked or a source-ID-only parent lookup.
+        for (int i = 0; i < left.Length; i++)
+        {
+            bool gear = IsGear(left[i]);
+            string prefix = gear ? "talent-gear:" : "talent-quality:";
+            if (!right[i].DeltaId.StartsWith(prefix, StringComparison.Ordinal)
+                || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                    left[i] with { Order = 0 }, right[i] with { Order = 0, DeltaId = left[i].DeltaId })) return false;
+            string beforeId = left[i].DeltaId[prefix.Length..], afterId = right[i].DeltaId[prefix.Length..];
+            var before = UniqueNativeInstance(compiled, gear ? "gears" : "qualities", gear ? "gear" : "quality", beforeId);
+            var after = UniqueNativeInstance(projected, gear ? "gears" : "qualities", gear ? "gear" : "quality", afterId);
+            if (before is null || after is null || before.Element("sourceid")?.Value != left[i].TargetId
+                || after.Element("sourceid")?.Value != right[i].TargetId) return false;
+            var normalized = new XElement(after);
+            normalized.Element("guid")!.Value = beforeId;
+            if (gear)
+            {
+                string? parent = before.Element("parentid")?.Value;
+                if (!TryNativeId(parent, out _)) return false;
+                int parentIndex = Array.FindIndex(left, row => row.DeltaId == "talent-quality:" + parent);
+                if (parentIndex < 0 || !right[parentIndex].DeltaId.StartsWith("talent-quality:", StringComparison.Ordinal)
+                    || after.Elements("parentid").Count() != 1
+                    || after.Element("parentid")!.Value != right[parentIndex].DeltaId["talent-quality:".Length..]) return false;
+                // Translate just this proven association in a disposable comparison.
+                // The serialized graph, costs, source payloads and anchors stay exact.
+                normalized.Element("parentid")!.Value = parent!;
+                if (!TryNativeId(after.Element("parentid")!.Value, out var grantedBy)) return false;
+                identities.Add(new(left[i], right[i], grantedBy));
+                gearSources.Add(left[i].TargetId);
+                qualitySources.Add(left[parentIndex].TargetId);
+            }
+            if (!SameProjectedNode(before, normalized)) return false;
+        }
+        XElement[] SourceGroup(string container, string kind, HashSet<string> sources)
+            => projected.Elements(container).Single().Elements(kind)
+                .Where(row => sources.Contains(row.Element("sourceid")?.Value ?? string.Empty))
+                .Select(row => new XElement(row)).ToArray();
+        proof = new(identities.ToArray(), SourceGroup("gears", "gear", gearSources),
+            SourceGroup("qualities", "quality", qualitySources), DetachDeltas(right));
+        return true;
+    }
+
+    private bool MatchesTalentGear(XElement graph, CharacterCreationFinalizationDelta[] actualDeltas)
+    {
+        if (talentGear is null) return !actualDeltas.Any(row => row.DeltaId.StartsWith("talent-gear:", StringComparison.Ordinal));
+        var actual = actualDeltas.Where(IsTalentDelta).ToArray();
+        if (actual.Length != talentGear.Deltas.Length || !actual.Zip(talentGear.Deltas).All(pair =>
+            CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(
+                pair.First with { Order = 0 }, pair.Second with { Order = 0 }))) return false;
+        // Find every association, including alternate spellings of a GUID and
+        // repeated parent fields. The selected XML must still match exactly.
+        var parents = talentGear.Identities.Select(row => row.FinalParent).ToHashSet();
+        bool Matches(string container, string kind, XElement[] expected)
+        {
+            if (graph.Elements(container).Count() != 1) return false;
+            var sources = expected.Select(row => row.Element("sourceid")!.Value).ToHashSet(StringComparer.Ordinal);
+            var instances = graph.Element(container)!.Elements(kind)
+                .Where(row => sources.Contains(row.Element("sourceid")?.Value ?? string.Empty)
+                    || kind == "gear" && row.Elements("parentid").Any(field =>
+                        Guid.TryParse(field.Value, out var parent) && parents.Contains(parent))).ToArray();
+            return instances.Length == expected.Length && instances.Zip(expected).All(pair =>
+                SameProjectedNode(pair.First, pair.Second)
+                && UniqueNativeInstance(graph, container, kind, pair.Second.Element("guid")!.Value) == pair.First);
+        }
+        return Matches("gears", "gear", talentGear.Gear) && Matches("qualities", "quality", talentGear.Qualities);
     }
 
     // The effects compiler and Finish run the same ordered transfers with

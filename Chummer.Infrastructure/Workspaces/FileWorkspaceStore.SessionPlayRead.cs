@@ -10,8 +10,9 @@ public sealed partial class FileWorkspaceStore
 {
     private SessionPlayReadScope? BeginSessionPlayReadScope(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, CharacterWorkspaceId id, string path,
-        PersistedWorkspaceRecord record, PlayOperationRead1139? playOperation)
+        PersistedWorkspaceRecord record, PlayOperationRead1139? playOperation, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Only the closed immutable query implementation can lend its admitted
         // recovery through this synchronous Play read. Other readers keep their
         // ordinary independent admission. Nothing crosses the workspace lease.
@@ -32,10 +33,10 @@ public sealed partial class FileWorkspaceStore
             DelegatedGmHistorySegmentStarts = record.DelegatedGmHistorySegmentStarts ?? [],
             HasDelegatedGmHistory = ledger.Count > 0
         };
-        var evaluation = playOperation?.Bind(path, record, saved, environment, default)
+        var evaluation = playOperation?.Bind(path, record, saved, environment, cancellationToken)
             ?? new PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation(expected.Owner.NormalizedValue,
                 new(id, document, saved.LastUpdatedUtc, revision, savedRevision), environment,
-                _retainedCharacterQueries, CharacterCreationFinalizationDigest.Compute(record), saved);
+                _retainedCharacterQueries, CharacterCreationFinalizationDigest.Compute(record), saved, cancellationToken);
         return new(this, owners, expected, lease, path, record, saved, environment, evaluation, playOperation is null);
     }
 
@@ -60,14 +61,23 @@ public sealed partial class FileWorkspaceStore
             recovery = value;
         }
 
-        internal WorkspaceStoreReadResult Read(out GearCurrentEnvironment? current)
+        internal WorkspaceStoreReadResult Read(out GearCurrentEnvironment? current, CancellationToken cancellationToken = default)
         {
             current = null;
+            cancellationToken.ThrowIfCancellationRequested();
             if (retired || readStarted) throw WorkspacePrivateRuleSourceClosure.Rejected();
             readStarted = true;
             store.CheckInitialPlayOwner(owners, expected, lease);
-            var read = store.ReadWorkspaceUnderLease(expected.Owner, captured.Id, path, out _, privateClosureRead: true,
-                reuseCurrentCaptureForRead: true, currentRead: evaluation, sessionPlayRead: this);
+            // Share only the selected replay for the freshly decoded record.
+            // Retire it before the outer observation and its live fences.
+            WorkspaceStoreReadResult read;
+            using (var completionProjection = LeasedCompletionProjection.ForSingleRead(store, expected.Owner, captured.Id, path))
+            {
+                read = store.ReadWorkspaceUnderLease(expected.Owner, captured.Id, path, out _, privateClosureRead: true,
+                    reuseCurrentCaptureForRead: true, currentRead: evaluation, cancellation: cancellationToken, sessionPlayRead: this,
+                    completionProjection: completionProjection);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             if (!read.Success || read.Value is not { } saved || recovery is null
                 || saved.LastUpdatedUtc != captured.LastUpdatedUtc || saved.ContentRevision != captured.ContentRevision
                 || saved.SavedRevision != captured.SavedRevision
@@ -75,12 +85,12 @@ public sealed partial class FileWorkspaceStore
                 || !recovery.TryRecoverRuleSourceCapture(environment.CaptureDigest, out var capture) || capture is null)
                 return UnavailableRead();
             var execution = evaluation.Evaluate(expected.Owner.NormalizedValue, saved, capture, environment,
-                store._retainedCharacterQueries!, default, out var blockers);
+                store._retainedCharacterQueries!, cancellationToken, out var blockers);
             if (execution is null || blockers.Count != 0) return UnavailableRead();
             current = new(store, path, owners, lease, expected, record, saved, recovery, capture, execution);
             // Same pre-projection live source/owner/record fence as before. The
             // caller also retains ValidateCompleteReadObservation after projecting.
-            current.ValidateReadObservation();
+            current.ValidateReadObservation(cancellationToken);
             return read;
         }
 

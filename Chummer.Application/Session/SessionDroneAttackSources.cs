@@ -1,9 +1,18 @@
 using System.Globalization;
 using System.Xml.Linq;
+using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Session;
 
 namespace Chummer.Application.Session;
+
+// Only the concrete source context accepts detached workspace proof for one read.
+// Public XML-only catalog queries cannot supply or retain this authority.
+internal interface ISessionDroneAttackSourceContext
+{
+    bool TryResolveDroneAutosoftCatalog(string characterXml,
+        Lazy<CharacterCreationPriorityGrantAuthority3563?> priorityGrants, out CharacterDroneAutosoftCatalog? catalog);
+}
 
 /// <summary>Conservative stock, local autonomous attack evidence. No equipment or running state is changed.</summary>
 public static class SessionDroneAttackSources
@@ -16,6 +25,12 @@ public static class SessionDroneAttackSources
     public static IReadOnlyList<SessionDroneAttackSource> Capture(string xml, CharacterDroneAutosoftCatalog catalog,
         IReadOnlyList<XElement> vehicles, IReadOnlyList<XElement> weapons, IReadOnlyList<XElement> ranges,
         XElement modifiers, Chummer.Application.Characters.ICharacterSourceDataContext? factoryContext)
+        => Capture(xml, catalog, vehicles, weapons, ranges, modifiers, factoryContext, null);
+
+    internal static IReadOnlyList<SessionDroneAttackSource> Capture(string xml, CharacterDroneAutosoftCatalog catalog,
+        IReadOnlyList<XElement> vehicles, IReadOnlyList<XElement> weapons, IReadOnlyList<XElement> ranges,
+        XElement modifiers, ICharacterSourceDataContext? factoryContext,
+        Lazy<CharacterCreationPriorityGrantAuthority3563?>? priorityGrants)
     {
         var root = Chummer.Application.Characters.CharacterGearEquipmentCapture.Parse(xml).Root!;
         var result = new List<SessionDroneAttackSource>();
@@ -96,7 +111,7 @@ public static class SessionDroneAttackSources
                     blocker = "The mounted weapon has an empty magazine.";
                 }
                 else if (SessionPlayWeaponAuthority.TryReadLoadedDroneAttack(root, xml, factoryContext,
-                    weapon.Id, out var ammunitionBlocker))
+                    weapon.Id, out var ammunitionBlocker, priorityGrants?.Value))
                 {
                     readiness = SessionDroneAttackReadiness.Ready;
                     blocker = null;

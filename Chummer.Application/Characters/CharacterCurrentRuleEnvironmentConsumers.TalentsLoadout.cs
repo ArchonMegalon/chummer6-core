@@ -730,6 +730,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         bool importedAmmunition5701 = importedStock5696
             && RowsTalents1949(root, "weapons", "weapon").Any(row => row.Elements("clips").Any(clips => clips.HasElements));
         IReadOnlyList<CharacterWeaponFireState> importedFire5701 = [];
+        HashSet<Guid> ammoFreeWeapons5701 = [];
         if (importedStock5696)
         {
             RequireTalents1949(importedOwners5696!.MatchesCurrentStockLoadout5696(root), "loadout-imported-stock-owner-kernel-unavailable");
@@ -738,19 +739,28 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 importedFire5701 = importedOwners5696.ProjectAmmunition5701(root, [], out var custody5701);
                 // The shared custody projection also contains source-proved mounted
                 // weapons. This basket reconciles only the personal weapon owners.
-                importedFire5701 = importedFire5701.Where(state => RowsTalents1949(root, "weapons", "weapon")
+                var personalWeapons5701 = RowsTalents1949(root, "weapons", "weapon");
+                RequireTalents1949(importedFire5701.Select(state => state.Identity.WeaponId).Distinct().Count() == importedFire5701.Count
+                    && importedFire5701.All(state => state.Identity.WeaponId != Guid.Empty
+                        && personalWeapons5701.Concat(mountedDroneWeapons11123)
+                            .Any(weapon => Guid.TryParse(TextTalents1949(weapon, "guid"), out var id)
+                                && id == state.Identity.WeaponId)), "weapon-current-ammunition-unsupported");
+                importedFire5701 = importedFire5701.Where(state => personalWeapons5701
                     .Any(weapon => Guid.TryParse(TextTalents1949(weapon, "guid"), out var id)
                         && id == state.Identity.WeaponId)).ToArray();
                 RequireTalents1949(custody5701 is not null
-                    && importedFire5701.Count == RowsTalents1949(root, "weapons", "weapon").Length,
+                    && importedOwners5696.TryGetPersonalWeaponFireCover5701(root, importedFire5701, out ammoFreeWeapons5701),
                     "weapon-current-ammunition-unsupported");
             }
         }
-        bool NativePriorityWeaponOwner()
+        // Priority and SumToTen share the finalized ranked grant authority and
+        // native owner compiler. Keep the separate Karma/LifeModules authority
+        // paths outside this admission; a supported method is not owner proof.
+        bool NativeRankedWeaponOwner()
             => importedOwners5696 is null && current.Stage == CharacterCurrentRuleStage.Career
                 && current.Current.Document.RulesetId == "sr5"
                 && UsesNativeLifecycleMechanics9569(current)
-                && TextTalents1949(root, "buildmethod") == CharacterCreationBuildMethods.Priority;
+                && CharacterSheetOwnerGraph.SupportsNativeWeaponMethod(TextTalents1949(root, "buildmethod"));
 
         CharacterSheetOwnerGraph? ResolveNativeOwners()
             => CharacterSheetDerivedQuery.ResolveCurrentNativeOwners7846(current,
@@ -769,8 +779,17 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         CharacterSheetOwnerGraph? nativeAmmunitionOwners = null;
         IReadOnlyList<CharacterWeaponFireState> nativeFire = [];
         if (RowsTalents1949(root, "weapons", "weapon").Any(row => row.Elements("clips").Any(clips => clips.HasElements))
-            && NativePriorityWeaponOwner())
+            && NativeRankedWeaponOwner())
         {
+            // Missing native history can otherwise look like a legacy runner
+            // with no priority grants. Require the ranked prerequisites here,
+            // before resolving and revalidating their actual sources and owners.
+            var rankedState = current.Current.Document.AuxiliaryState;
+            RequireTalents1949(rankedState.CharacterCreationFinalizationArchive?.State.CharacterCreationPrerequisiteDraft is { } rankedDraft
+                && rankedState.CharacterCreationFinalizationReceipts is { Count: 1 } rankedReceipts
+                && rankedReceipts[0].Receipt.BuildMethod == rankedDraft.BuildMethod
+                && rankedDraft.BuildMethod == TextTalents1949(root, "buildmethod"),
+                "native-ammunition-ranked-proof-unavailable");
             // Native Career keeps its own retained owner provenance. Reuse the
             // stock calculation kernel, never an imported-character capability.
             var owners = ResolveNativeOwners()
@@ -782,11 +801,9 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             // custody compiler binds exact ammunition owners/sources/categories,
             // canonical clips and fire settings, including shared-stock totals.
             nativeFire = owners.ProjectAmmunition5701(graph, [], out var custody);
-            var weapons = RowsTalents1949(root, "weapons", "weapon");
-            RequireTalents1949(custody is not null && nativeFire.Count == weapons.Length
-                && weapons.All(weapon => nativeFire.Count(fire => fire.Identity.WeaponId
-                    == Guid.Parse(TextTalents1949(weapon, "guid"))) == 1)
-                && owners.MatchesCurrentStockLoadout5696(graph), "weapon-current-ammunition-unsupported");
+            RequireTalents1949(custody is not null
+                && owners.TryGetPersonalWeaponFireCover5701(graph, nativeFire, out ammoFreeWeapons5701)
+                && owners.MatchesCurrentWeaponLoadout5696(graph), "weapon-current-ammunition-unsupported");
             nativeAmmunitionOwners = owners;
         }
         // Nested weapons/mods/accessories require their own current consumer. An empty
@@ -891,6 +908,9 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             var line = lines.Single(item => item.SourceId == SourceGuidTalents1949(row));
             XElement definition = ParseTalents1949(line.SourceNodeXml);
             Guid instanceId = Guid.Parse(TextTalents1949(row, "guid"));
+            // Catalog, shape, legality and value checks above still include blades;
+            // only the same owner's attested ammo-free identities have no fire state.
+            if (ammoFreeWeapons5701.Contains(instanceId)) continue;
             CharacterWeaponFireState fire;
             if (importedAmmunition5701)
                 fire = importedFire5701.Single(fireState5701 => fireState5701.Identity.WeaponId == instanceId);
@@ -1037,7 +1057,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             if (unsupportedNative is ["unarmedimprovementsapplytoweapons"]
                 && evaluated.StockLoadout3478 is null
                 && RowsTalents1949(root, "weapons", "weapon").Length != 0
-                && NativePriorityWeaponOwner())
+                && NativeRankedWeaponOwner())
             {
                 var owners = nativeAmmunitionOwners ?? ResolveNativeOwners();
                 if (owners is not null)

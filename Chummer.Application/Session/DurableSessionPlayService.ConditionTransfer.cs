@@ -119,8 +119,10 @@ public sealed partial class DurableSessionPlayService
     }
 
     private SessionPlayAuthority ResolveCurrentWithContinuation(ISessionPlayReader reader, OwnerScope owner, string characterId,
-        Action<SessionConditionTransferBinding>? observe = null, ISessionPlayOperationAuthority1139? operation = null)
+        Action<SessionConditionTransferBinding>? observe = null, ISessionPlayOperationAuthority1139? operation = null,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         // Check the durable fence before any current-source read or new action.
         if (reader.ReadFocusContinuations7490().LastOrDefault(x => x.Receipt is null) is { } focus) throw FocusPending7490(focus);
         var pending = reader.ReadConditionTransfers().LastOrDefault(t => t.Receipt is null);
@@ -139,14 +141,16 @@ public sealed partial class DurableSessionPlayService
         if (observe is null && reader.ReadConditionTransfers().Count == 0 && reader.ReadNaturalRecoveries().Count == 0
             && reader.ReadFocusContinuations7490().Count == 0 && reader.ReadCalendarContinuations().Count == 0)
         {
-            var direct = operation?.Resolve() ?? authority.Resolve(owner, characterId);
+            var direct = operation?.Resolve() ?? authority.Resolve(owner, characterId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (reader.ReadOperations().Count == 0 || direct.Binding.Version == reader.ReadOrigin()!.Authority.Binding.Version)
                 return SessionPlayAuthorityDiagnostics.AtBoundary(reader.ReadOrigin()!.Authority, direct);
         }
         // An adopted/continued authority cannot donate evidence to this operation.
         operation?.Dispose();
-        var current = observe is null ? authority.ResolveContinuation(owner, characterId)
+        var current = observe is null ? authority.ResolveContinuation(owner, characterId, cancellationToken)
             : authority.ResolveRecoveryCurrent(owner, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateAuthority(current.Authority, owner, characterId);
         var origin = reader.ReadOrigin()!;
         var expected = reader.ReadConditionTransfers().Where(x => x.Receipt is not null).Select(x => x.Receipt!.ContinuedAuthority)
@@ -175,6 +179,7 @@ public sealed partial class DurableSessionPlayService
             Conflict(current.CurrentWizardReceipts?.Count(x => x.OperationId == calendar.Receipt.OperationId
                 && Digest(x) == Digest(calendar.Receipt)) == 1, "calendar-continuation-canonical-receipt-changed");
         var validated = ValidateContinuation(reader, current.Authority, current);
+        cancellationToken.ThrowIfCancellationRequested();
         observe?.Invoke(current);
         return validated;
     }

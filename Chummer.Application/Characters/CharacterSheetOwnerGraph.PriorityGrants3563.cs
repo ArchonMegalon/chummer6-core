@@ -11,6 +11,7 @@ internal sealed partial class CharacterSheetOwnerGraph
     private readonly int prioritySourceThread8565 = Environment.CurrentManagedThreadId;
     private PrioritySourceObservation8110? creationPriorityObservation8565;
     private bool creationPriorityInvalid8565;
+    private bool nativeSumToTenGrants3563;
 
 
     private readonly HashSet<XElement> priorityGrantRows3563 = [];
@@ -78,7 +79,12 @@ internal sealed partial class CharacterSheetOwnerGraph
         }
         // Actual owners matched above to the source-replayed native selection.
         // A saved Heritage label alone never adds an owner to this set.
-        if (!proof.IsImported5693) nativePriorityQualityOwners9569.UnionWith(matched);
+        if (!proof.IsImported5693)
+        {
+            nativePriorityQualityOwners9569.UnionWith(matched);
+            // TryResolve matched the saved method and every grant to the native draft.
+            nativeSumToTenGrants3563 = Text(root, "buildmethod", "") == CharacterCreationBuildMethods.SumToTen;
+        }
         sourceEvidence.Add(digest);
         if (priorityRoot8566 is not null)
         {

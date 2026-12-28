@@ -30,3 +30,15 @@ public interface IWorkspaceCurrentWeaponsObservation
     CommandResult<CharacterWeaponsSection> GetWeapons(
         IOwnerContextLease lease, CancellationToken cancellationToken = default);
 }
+
+/// <summary>
+/// Optional snapshot and weapons projection from one admitted display observation.
+/// Every read still admits the live owner, record and sources; no mutation authority.
+/// </summary>
+public interface IWorkspaceCurrentWeaponsSnapshotObservation
+{
+    CommandResult<WorkspaceWeaponsSnapshot> GetWeaponsSnapshot(
+        IOwnerContextLease lease, CancellationToken cancellationToken = default);
+}
+
+public sealed record WorkspaceWeaponsSnapshot(WorkspaceDocumentSnapshot Snapshot, CharacterWeaponsSection Weapons);

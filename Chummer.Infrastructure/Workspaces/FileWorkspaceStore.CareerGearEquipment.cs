@@ -459,14 +459,16 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
 
     private bool TryReadGearCatalog(OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
         GearCurrentEnvironment? current, out CharacterCareerGearEquipmentCatalog? catalog, string? slot,
-        CancellationToken cancellationToken = default, bool displayObservation = false)
+        CancellationToken cancellationToken = default, bool displayObservation = false,
+        Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants = null)
         => current is null
             ? displayObservation
-                ? CharacterCareerGearEquipmentTransaction.TryReadForDisplay(owner, saved, sources, CareerGearEquipmentRuntimeDigest, out catalog, slot)
+                ? CharacterCareerGearEquipmentTransaction.TryReadForDisplay(owner, saved, sources, CareerGearEquipmentRuntimeDigest,
+                    out catalog, slot, capturePriorityGrants)
                 : CharacterCareerGearEquipmentTransaction.TryRead(owner, saved, sources, CareerGearEquipmentRuntimeDigest, out catalog, slot)
             : displayObservation
                 ? CharacterCareerGearEquipmentTransaction.TryReadCurrentEnvironmentForDisplay(owner, saved, current.Capture, current.Execution,
-                    _retainedCharacterQueries!, CareerGearEquipmentRuntimeDigest, out catalog, slot, cancellationToken)
+                    _retainedCharacterQueries!, CareerGearEquipmentRuntimeDigest, out catalog, slot, cancellationToken, capturePriorityGrants)
                 : CharacterCareerGearEquipmentTransaction.TryReadCurrentEnvironment(owner, saved, current.Capture, current.Execution,
                     _retainedCharacterQueries!, CareerGearEquipmentRuntimeDigest, out catalog, slot, cancellationToken);
 
@@ -552,10 +554,30 @@ public sealed partial class FileWorkspaceStore : ICharacterCareerGearEquipmentAt
             using var current = environment;
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved))
                 return new(CharacterCareerGearEquipmentOutcome.Unavailable);
+            bool HasCurrentOwner() => ownerContext is IOwnerContextLeaseAccessor authority
+                && ownerLease is not null && ownerStamp.IsValid && ownerStamp.Owner == owner
+                && ownerLease.Stamp == ownerStamp && authority.Capture() == ownerStamp;
+            // Invoke only against the source context for this exact saved content.
+            // Neither the callback nor its detached history proof escapes this leased read.
+            CharacterCreationPriorityGrantAuthority3563? CapturePriorityGrants(ICharacterSourceDataContext context)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // Use the receipt history validated for this exact read when present.
+                // The bound history still checks the record and active source observation.
+                var proof = CharacterCreationPriorityGrantAuthority3563.Capture(saved, context,
+                    saved.CreationReceiptHistory3659 is null ? current?.Recovery : null);
+                cancellationToken.ThrowIfCancellationRequested();
+                // This path carries native confirmations, not imported selection inference.
+                return proof is { IsImported5693: true } ? null : proof;
+            }
+            Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants =
+                HasCurrentOwner() ? CapturePriorityGrants : null;
             if (!TryReadGearCatalog(owner, saved, sources, current, out var catalog, ReadContinuationSlotUnderLease(path),
-                cancellationToken, displayObservation: true))
+                cancellationToken, displayObservation: true, capturePriorityGrants: capturePriorityGrants))
                 return new(CharacterCareerGearEquipmentOutcome.Unavailable, Error: "gear_saved_source_or_incarnation_unavailable");
             current?.ValidateCompleteReadObservation(cancellationToken);
+            if (capturePriorityGrants is not null && !HasCurrentOwner())
+                return new(CharacterCareerGearEquipmentOutcome.Unavailable);
             cancellationToken.ThrowIfCancellationRequested();
             return new(CharacterCareerGearEquipmentOutcome.Available, catalog);
         }

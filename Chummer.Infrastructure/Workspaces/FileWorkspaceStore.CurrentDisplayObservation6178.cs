@@ -38,7 +38,8 @@ public sealed partial class FileWorkspaceStore
     private sealed class CurrentDisplayObservation6178(
         FileWorkspaceStore store, IOwnerContextAccessor owners, OwnerContextStamp expectedOwner,
         CharacterWorkspaceId id, IRulesetWorkspaceCodecResolver codecs) : IWorkspaceCurrentDisplayObservation,
-        IWorkspaceCurrentConditionMonitorObservation, IWorkspaceCurrentWeaponsObservation
+        IWorkspaceCurrentConditionMonitorObservation, IWorkspaceCurrentWeaponsObservation,
+        IWorkspaceCurrentWeaponsSnapshotObservation
     {
         private readonly object gate = new();
         private bool retired;
@@ -89,6 +90,8 @@ public sealed partial class FileWorkspaceStore
         {
             // BindRecord ran under this observation's gate and the live leases.
             // This call's independently read record must still be that same record.
+            // Each admission/validation borrows a new wrapper; only the detached
+            // archive calculation survives between uses, never a history proof.
             if (retired || owner != NormalizeCurrentDisplayStorageOwner(expectedOwner.Owner) || recordDigest is null
                 || recordDigest != CharacterCreationFinalizationDigest.Compute(record,
                     WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord))
@@ -160,6 +163,16 @@ public sealed partial class FileWorkspaceStore
             var result = Read(lease, projection, cancellationToken);
             return result.Success && projection.Weapons is { } weapons
                 ? new(true, weapons, null, WorkspaceOperationOutcome.Success)
+                : new(false, null, result.Error, result.Outcome);
+        }
+
+        public CommandResult<WorkspaceWeaponsSnapshot> GetWeaponsSnapshot(
+            IOwnerContextLease lease, CancellationToken cancellationToken = default)
+        {
+            var projection = new DisplayRead(DisplayPart.Weapons);
+            var result = Read(lease, projection, cancellationToken);
+            return result.Success && result.Value is { } snapshot && projection.Weapons is { } weapons
+                ? new(true, new(snapshot, weapons), null, WorkspaceOperationOutcome.Success)
                 : new(false, null, result.Error, result.Outcome);
         }
 

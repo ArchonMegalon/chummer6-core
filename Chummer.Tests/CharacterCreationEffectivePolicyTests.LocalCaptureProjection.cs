@@ -1,6 +1,9 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Chummer.Application.Characters;
+using Chummer.Application.Session;
 using Chummer.Contracts.Owners;
+using Chummer.Contracts.Session;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
@@ -11,6 +14,112 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void LocalCaptureProjection_initial_Play_read_reuses_completion_replays_independently_and_refuses_source_tamper(bool orderedHistory)
+    {
+        using var context = DisplayReceiptHistoryContext4975(orderedHistory);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, orderedHistory);
+        RetainLeasedProjection(context, prepared.Owners, context.Queries);
+        var committed = PersistedBytes925(context);
+        using (var record = JsonDocument.Parse(File.ReadAllBytes(Record418(context))))
+        {
+            var retained = record.RootElement.GetProperty("RetainedRuleSources");
+            Assert.AreEqual(JsonValueKind.Object, retained.GetProperty("CurrentEnvironment").ValueKind);
+            Assert.IsTrue(!retained.TryGetProperty("PrivateClosureBinding", out var binding)
+                || binding.ValueKind == JsonValueKind.Null, "Exercise the retained native read, without portable closure admission.");
+        }
+        string sourcePath = LeasedProjectionSource(context, prepared, current: false);
+        byte[] originalSource = File.ReadAllBytes(sourcePath), changedSource = originalSource.ToArray();
+        changedSource[^1] ^= 1;
+        DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
+        var replayPhases = new List<string>();
+        int validations = 0, projections = 0, tamperWrites = 0;
+        bool tamperAfterValidation = false;
+        string? projectedDocument = null, projectedEnvironment = null;
+        // Isolate the real initial Play store read from the session projector's
+        // other legitimate replay phases by returning an opaque projection marker.
+        var marker = new SessionPlayAuthority(
+            new(prepared.Owners.Current.NormalizedValue,
+                new(context.WorkspaceId.Value, "completed", "sr5", "test-runtime"), "source", "authority"),
+            [], null!, false, [], []);
+        using var listener = CompletionReadbackListener5035(() => true, () =>
+        {
+            Activity? phase = Activity.Current;
+            while (phase is not null && phase.OperationName is not ("record-current-environment" or "auxiliary-validation"))
+                phase = phase.Parent;
+            replayPhases.Add(phase?.OperationName ?? "outside-store-validation");
+        }, () => validations++, _ =>
+        {
+            if (!tamperAfterValidation) return;
+            tamperAfterValidation = false;
+            tamperWrites++;
+            File.WriteAllBytes(sourcePath, changedSource);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+        });
+        var source = new WorkspaceSessionPlaySource(store, context.Resolver);
+
+        Assert.AreSame(marker, ReadInitial(source));
+        AssertReadCounts(1, 1);
+        AssertPersistedBytes925(context, committed);
+        Assert.AreSame(marker, ReadInitial(source));
+        AssertReadCounts(2, 2);
+        AssertPersistedBytes925(context, committed);
+
+        try
+        {
+            tamperAfterValidation = true;
+            var rejected = Assert.ThrowsExactly<SessionPlayException>(() => ReadInitial(source));
+            Assert.AreEqual("session-current-source-admission-unavailable", rejected.Failure.Code);
+            Assert.AreEqual(1, tamperWrites, "Tamper must occur after the cached completion validation.");
+            AssertReadCounts(3, 2);
+            Assert.AreEqual(originalSource.LongLength, new FileInfo(sourcePath).Length);
+            Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
+            var tampered = committed.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            tampered[Path.GetRelativePath(Path.Combine(context.Directory, "workspaces"), sourcePath)] = changedSource;
+            AssertPersistedBytes925(context, tampered);
+        }
+        finally
+        {
+            File.WriteAllBytes(sourcePath, originalSource);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+        }
+
+        var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        Assert.AreSame(marker, ReadInitial(new WorkspaceSessionPlaySource(reopened, context.Resolver)));
+        AssertReadCounts(4, 3);
+        AssertPersistedBytes925(context, committed);
+        writes.AssertSingleSaveAttempt(prepared);
+
+        SessionPlayAuthority ReadInitial(WorkspaceSessionPlaySource reader)
+            => DisplayLease4975(prepared.Owners, lease => reader.ReadInitial(prepared.Owners,
+                prepared.Owners.Capture(), lease, context.WorkspaceId.Value, (saved, _, environment, _) =>
+                {
+                    projections++;
+                    Assert.AreEqual(context.WorkspaceId, saved.Id);
+                    Assert.AreEqual(prepared.Original.ContentRevision + 1, saved.ContentRevision);
+                    Assert.IsFalse(string.IsNullOrEmpty(environment));
+                    string document = JsonSerializer.Serialize(saved.Document);
+                    projectedDocument ??= document;
+                    projectedEnvironment ??= environment;
+                    Assert.AreEqual(projectedDocument, document);
+                    Assert.AreEqual(projectedEnvironment, environment);
+                    return marker;
+                }));
+
+        void AssertReadCounts(int reads, int expectedProjections)
+        {
+            CollectionAssert.AreEqual(Enumerable.Repeat("record-current-environment", reads).ToArray(),
+                replayPhases.ToArray(), "Each read must replay admission once; completion must borrow that calculation.");
+            Assert.AreEqual(reads, validations, "Every read must still run completion validation.");
+            Assert.AreEqual(expectedProjections, projections, "Changed sources must be refused before projection.");
+            Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+        }
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]

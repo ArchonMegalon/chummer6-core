@@ -5,15 +5,292 @@ using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Content;
+using Chummer.Contracts.Session;
 using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
+using Chummer.Rulesets.Hosting;
+using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    public void ReviewedAmmo4731_direct_store_reuses_only_reputation_review_and_cold_read_still_replays()
+    {
+        using var verifiedReads = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807();
+        WithCommittedReputation414((fixture, command, expected, receipt, reviewed, sources, history) =>
+        {
+            var authority = expected.AuxiliaryState.CharacterCreationFinalizationArchive!.CompletionAuthority!;
+            Assert.IsTrue(CharacterCreationCompletionReplayCodec.TryDecode(authority.SelectedReplay,
+                out var bootstrap, out var witness));
+            var ordinary = ObserveReputation414(() => CharacterCreationCompletionTransaction.ProjectSelected(
+                fixture.Original, bootstrap, witness, command.Proposal, authority.StartingCashSource,
+                command.StartingCash, ruleSources: sources, campaign: history));
+            var reused = ObserveReputation414(() => CharacterCreationCompletionTransaction.ProjectSelected(
+                fixture.Original, bootstrap, witness, command.Proposal, authority.StartingCashSource,
+                command.StartingCash, ruleSources: sources, campaign: history, currentReview8563: reviewed));
+            Assert.AreEqual(JsonSerializer.Serialize(Success425(ordinary.Result)), JsonSerializer.Serialize(Success425(reused.Result)));
+            Assert.AreEqual(1, ordinary.Reviews, "Count actual ReviewCore executions, including reputation's direct call.");
+            Assert.AreEqual(0, reused.Reviews);
+            Assert.AreEqual(1, ordinary.Selected);
+            Assert.AreEqual(ordinary.Selected, reused.Selected, "Independent selected replay must be unchanged.");
+
+            var apply = CharacterCreationCampaignExecutionContext.Capture(fixture.Authority, CharacterCreationCampaignPhase.Apply);
+            Assert.IsNull(apply.VerifiedApply);
+            var written = ObserveReputation414(() => fixture.Store.CommitCompletion(command, fixture.Resolver, fixture.Queries, apply));
+            Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(Success425(written.Result)));
+            Assert.IsTrue(written.Candidates >= 3, "Both TryBuild admissions and writer shape validation need the handoff.");
+            Assert.AreEqual(0, written.CandidateReviews);
+            Assert.AreEqual(written.Candidates, written.CandidateSelected, "Every candidate still independently replays.");
+
+            var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var read = ObserveReputation414(() => cold.Get(fixture.Original.Id));
+            Assert.IsTrue(read.Result.Success, read.Result.Error);
+            Assert.IsTrue(read.Reviews > 0, "A cold reader has no private review to borrow.");
+            Assert.IsTrue(read.Selected > 0);
+            Assert.AreEqual(expected.Content, read.Result.Value!.Document.Content);
+            Assert.AreEqual(expected.AuxiliaryStateDigest, read.Result.Value.Document.AuxiliaryStateDigest);
+            Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(read.Result.Value.Document
+                .AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt));
+            var projection = Success425(reused.Result);
+            AssertMixedAmmoGraph4731(read.Result.Value.Document.Content, fixture, projection,
+                MixedAmmoIds4731(fixture, reviewed.ReviewSnapshot, projection.ReviewDigest));
+        });
+        Assert.AreEqual(0, verifiedReads.SuccessfulReads,
+            "Reviewed setup, direct Apply and cold replay must not count as verified Apply archive reads.");
+    }
+
+    [TestMethod]
+    public void ReviewedAmmo4731_native_load_explicit_keep_preserves_stock_through_reviewed_completion()
+    {
+        WithMixedAmmo4731(fixture =>
+        {
+            var request = fixture.Request with { Selections = fixture.Request.Selections with
+            {
+                Loadout = new([new(fixture.Gun.OptionId)], []),
+                InitialAmmunitionLoads3847 = null
+            } };
+            var choices = NativeLoadChoices4731(fixture, request);
+            var ready = choices.LoadOptions!.Single(row => row.Selection.Rounds == 1);
+            var keep = choices.LoadOptions.Single(row => row.Selection.Rounds == 0);
+            Assert.AreEqual(ready.ObservedWeaponId, keep.ObservedWeaponId);
+            Assert.AreEqual(ready.Selection with { Rounds = 0 }, keep.Selection);
+            Assert.IsNull(keep.Selection.WeaponId);
+            Assert.IsNull(keep.Selection.AmmunitionId);
+            Assert.AreEqual(7, keep.AvailableRounds);
+
+            var kept = request with { Selections = request.Selections with
+                { InitialAmmunitionLoads3847 = [keep.Selection] } };
+            var evaluated = Success425(CharacterCreationCompletionReviewService.Review(fixture.Inputs, kept,
+                ruleSources: fixture.Execution, campaign: MixedAmmoCampaign4731(fixture)));
+            Assert.IsTrue(evaluated.CompleteAssessment!.SatisfiesComplete);
+            Assert.IsTrue(evaluated.Ammunition!.IsReviewed);
+            Assert.IsFalse(evaluated.Ammunition.IsReady, "Keep reviews an empty gun; it does not load it.");
+            Assert.AreEqual(0, evaluated.Ammunition.Weapons.Single().LoadedRounds);
+            Assert.AreEqual(7, evaluated.Ammunition.Ammunition.Single().AvailableRounds);
+
+            AssertNativeLoadCompletion4731(fixture, kept, weaponCount: 1, loadedRounds: 0);
+        });
+    }
+
+    [TestMethod]
+    public void ReviewedAmmo4731_native_load_two_compatible_weapons_share_stock_through_reviewed_completion()
+    {
+        WithMixedAmmo4731(fixture =>
+        {
+            var gunSource = XElement.Parse(fixture.Gun.SourceNodeXml);
+            string category = gunSource.Element("ammocategory")?.Value ?? gunSource.Element("category")!.Value;
+            var second = fixture.Inputs.Loadout!.Authority.Options.OrderBy(row => row.SourceId).FirstOrDefault(row =>
+            {
+                if (!row.IsSelectable || row.Kind != CharacterCreationLoadoutKinds.Weapon
+                    || row.SourceId == fixture.Gun.SourceId || row.Category != fixture.Gun.Category) return false;
+                var source = XElement.Parse(row.SourceNodeXml);
+                return source.Element("type")?.Value == "Ranged"
+                    && (source.Element("ammocategory")?.Value ?? source.Element("category")?.Value) == category
+                    && (source.Element("mode")?.Value.Split('/') ?? []).Any(mode => mode is "SS" or "SA")
+                    && System.Text.RegularExpressions.Regex.IsMatch(source.Element("ammo")?.Value ?? "", @"^\d+\(c\)$");
+            });
+            Assert.IsNotNull(second, "The native catalogue must offer a second distinct compatible pistol with a simple clip.");
+            var request = fixture.Request with { Selections = fixture.Request.Selections with
+            {
+                Loadout = new([new(fixture.Gun.OptionId), new(second.OptionId)], []),
+                InitialAmmunitionLoads3847 = null
+            } };
+            var choices = NativeLoadChoices4731(fixture, request);
+            var loads = choices.LoadOptions!.Where(row => row.Selection.Rounds == 1)
+                .Select(row => row.Selection).ToArray();
+            Assert.AreEqual(2, loads.Length);
+            CollectionAssert.AreEquivalent(new[] { fixture.Gun.SourceId, second.SourceId },
+                loads.Select(row => row.WeaponSourceId).ToArray());
+            Assert.IsTrue(loads.All(row => row.WeaponId is null && row.AmmunitionId is null
+                && row.AmmunitionSourceId == fixture.Load.AmmunitionSourceId));
+            var stock = choices.Ammunition.Single();
+            Assert.IsTrue(choices.Weapons.All(row => row.AmmunitionId == stock.GearId),
+                "Both native custody evaluations must identify the same compatible stock.");
+            var partial = Success425(CharacterCreationCompletionReviewService.Review(fixture.Inputs,
+                request with { Selections = request.Selections with { InitialAmmunitionLoads3847 = [loads[0]] } },
+                ruleSources: fixture.Execution, campaign: MixedAmmoCampaign4731(fixture)));
+            Assert.IsFalse(partial.Ammunition!.IsReviewed, "One load review cannot cover both weapons.");
+            CollectionAssert.AreEqual(new[] { CharacterCreationAmmunitionEvaluation.NotReady }, partial.Ammunition.Blockers.ToArray());
+            var selected = request with { Selections = request.Selections with { InitialAmmunitionLoads3847 = loads } };
+            var evaluated = Success425(CharacterCreationCompletionReviewService.Review(fixture.Inputs, selected,
+                ruleSources: fixture.Execution, campaign: MixedAmmoCampaign4731(fixture)));
+            Assert.IsTrue(evaluated.CompleteAssessment!.SatisfiesComplete);
+            Assert.IsTrue(evaluated.Ammunition!.IsReady, string.Join(",", evaluated.Ammunition.Blockers));
+            Assert.AreEqual(2, evaluated.Ammunition.Weapons.Count);
+            Assert.IsTrue(evaluated.Ammunition.Weapons.All(row => row.LoadedRounds == 1));
+            Assert.AreEqual(5, evaluated.Ammunition.Ammunition.Single().AvailableRounds);
+            AssertNativeLoadCompletion4731(fixture, selected, weaponCount: 2, loadedRounds: 2);
+        });
+    }
+
+    [TestMethod]
+    public void ReviewedAmmo4731_native_load_missing_review_stays_unreviewed_and_forged_instance_ids_are_rejected()
+    {
+        WithMixedAmmo4731(fixture =>
+        {
+            var request = fixture.Request with { Selections = fixture.Request.Selections with
+            {
+                Loadout = new([new(fixture.Gun.OptionId)], []),
+                InitialAmmunitionLoads3847 = null
+            } };
+            var choices = NativeLoadChoices4731(fixture, request);
+            var keep = choices.LoadOptions!.Single(row => row.Selection.Rounds == 0).Selection;
+            var forged = Guid.Parse("00000000-0000-0000-0000-000000004731");
+            Assert.AreNotEqual(forged, choices.Weapons.Single().WeaponId);
+            Assert.AreNotEqual(forged, choices.Ammunition.Single().GearId);
+            // An unloaded proposal is valid policy input, but it supplies no
+            // reviewed ammunition choice. Keep must be an explicit selection.
+            Assert.IsFalse(choices.IsReviewed);
+            foreach (var load in new[] { keep with { WeaponId = forged }, keep with { AmmunitionId = forged } })
+                AssertNativeLoadReviewRejected4731(fixture, request with { Selections = request.Selections with
+                    { InitialAmmunitionLoads3847 = [load] } }, "forged Keep instance");
+        });
+    }
+
+    private static CharacterCreationAmmunitionEvaluation NativeLoadChoices4731(MixedAmmoCase4731 fixture,
+        CharacterCreationCompletionReviewRequest request)
+    {
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4, request.RuleSourceExecutionSchema);
+        Assert.AreEqual(CharacterCreationAmmunitionEvaluation.ChoicesV1, request.EquipmentReviewSchema);
+        var evaluated = Success425(CharacterCreationCompletionReviewService.Review(fixture.Inputs, request,
+            ruleSources: fixture.Execution, campaign: MixedAmmoCampaign4731(fixture)));
+        Assert.IsTrue(evaluated.CompleteAssessment!.SatisfiesComplete);
+        var choices = evaluated.Ammunition;
+        Assert.IsNotNull(choices);
+        Assert.IsFalse(choices.IsReviewed);
+        CollectionAssert.AreEqual(new[] { CharacterCreationAmmunitionEvaluation.NotReady }, choices.Blockers.ToArray());
+        Assert.IsNotNull(choices.LoadOptions);
+        Assert.AreEqual(7, choices.Ammunition.Single().TotalRounds);
+        Assert.AreEqual(7, choices.Ammunition.Single().AvailableRounds);
+        AssertMixedAmmoUnchanged4731(fixture);
+        return choices;
+    }
+
+    private static void AssertNativeLoadReviewRejected4731(MixedAmmoCase4731 fixture,
+        CharacterCreationCompletionReviewRequest request, string scenario)
+    {
+        var result = fixture.Service.PrepareCompletionReviewWithCampaign(fixture.Owners.Capture(),
+            fixture.Original.Id, request, fixture.Cash, MixedAmmoCampaign4731(fixture));
+        Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, result.Outcome, scenario + ": " + string.Join(",", result.Blockers));
+        Assert.IsNull(result.Value, scenario);
+        AssertMixedAmmoUnchanged4731(fixture);
+    }
+
+    private static void AssertNativeLoadCompletion4731(MixedAmmoCase4731 fixture,
+        CharacterCreationCompletionReviewRequest request, int weaponCount, int loadedRounds)
+    {
+        var owner = fixture.Owners.Capture();
+        var calculation = Success425(fixture.Service.PrepareCompletionReviewWithCampaign(owner,
+            fixture.Original.Id, request, fixture.Cash, MixedAmmoCampaign4731(fixture)));
+        var reviewed = Success425(fixture.Service.CompleteCompletionReviewWithCampaign(owner,
+            fixture.Original.Id, request, fixture.Cash, calculation, MixedAmmoCampaign4731(fixture)));
+        Assert.AreEqual(JsonSerializer.Serialize(request), JsonSerializer.Serialize(reviewed.Proposal));
+        Assert.AreEqual(loadedRounds, reviewed.Projection.OrderedDeltas.Count(row => row.Kind == "ammunition-load"));
+        var command = Command(reviewed) with { IdempotencyKey = "native-load4731-" + weaponCount };
+        var receipt = Success425(fixture.Service.ApplyReviewedWithCampaign(owner, reviewed, command,
+            CharacterCreationCampaignExecutionContext.Capture(fixture.Authority, CharacterCreationCampaignPhase.Apply)));
+        var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+        var result = cold.Get(fixture.Original.Id);
+        Assert.IsTrue(result.Success, result.Error);
+        var saved = result.Value!;
+        Assert.AreEqual(reviewed.Projection.CharacterXml, saved.Document.Content);
+        Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+        // This is the writer's actual receipt history, never a hand-built ledger.
+        Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(saved.Document.AuxiliaryState
+            .CharacterCreationFinalizationReceipts!.Single().Receipt));
+        var root = XElement.Parse(saved.Document.Content);
+        var weapons = root.Element("weapons")!.Elements("weapon").ToArray();
+        var stock = root.Element("gears")!.Elements("gear").Single();
+        Assert.AreEqual(weaponCount, weapons.Length);
+        Assert.AreEqual(fixture.Load.AmmunitionSourceId.ToString("D"), stock.Element("sourceid")!.Value);
+        Assert.AreEqual(7m, (decimal)stock.Element("qty")!);
+        var clips = weapons.SelectMany(row => row.Elements("clips").Elements("clip")).ToArray();
+        Assert.AreEqual(loadedRounds, clips.Sum(row => (int)row.Element("count")!));
+        Assert.IsTrue(clips.All(row => row.Element("id")!.Value == stock.Element("guid")!.Value));
+        foreach (var delta in reviewed.Projection.OrderedDeltas.Where(row => row.Kind == "ammunition-load"))
+            Assert.IsTrue(weapons.Any(weapon => delta.TargetId == $"weapon:{weapon.Element("guid")!.Value}"
+                + $":ammunition:{stock.Element("guid")!.Value}"));
+
+        // Admit the real receipt-bearing save and current sources directly. A Play
+        // journal/Origin is not needed to vary native completion load choices.
+        var captured = NativeSessionPlayInitialization.Capture(saved, fixture.Resolver, Chummer5aLegacyImportCompatibility.ProfileV2);
+        var current = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(saved, captured, fixture.Queries);
+        Assert.IsNotNull(current);
+        var capture = captured.RecaptureCurrentEnvironment(saved.Document.Content, current.SemanticsProfile, current.SemanticsFingerprint);
+        Assert.IsNotNull(capture);
+        var admitted = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(saved, capture, fixture.Queries);
+        Assert.IsNotNull(admitted.Execution, string.Join(",", admitted.Blockers));
+
+        // Keep the real receipt history while replacing its actual current stock
+        // owner. Freshly capturing the altered XML cannot authorize that forgery.
+        string before = JsonSerializer.Serialize(saved);
+        var forged = Guid.Parse("00000000-0000-0000-0000-000000004731");
+        Assert.AreNotEqual(forged, Guid.Parse(stock.Element("guid")!.Value));
+        stock.Element("guid")!.Value = forged.ToString("D");
+        string xml = root.ToString(SaveOptions.DisableFormatting);
+        var candidate = saved with { Document = saved.Document with
+            { State = saved.Document.State with { Payload = xml } } };
+        var recaptured = capture.RecaptureCurrentEnvironment(xml, current.SemanticsProfile, current.SemanticsFingerprint);
+        Assert.IsNotNull(recaptured);
+        var denied = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(candidate, recaptured, fixture.Queries);
+        Assert.IsNull(denied.Execution);
+        Assert.IsTrue(denied.Blockers.Count > 0);
+        Assert.AreEqual(before, JsonSerializer.Serialize(saved));
+        Assert.AreEqual(before, JsonSerializer.Serialize(cold.Get(saved.Id).Value));
+        Assert.AreEqual(0, fixture.Owners.ActiveLeases);
+    }
+
+    private static void WithCommittedReputation414(Action<MixedAmmoCase4731, CharacterCreationCompletionApplyRequest,
+        WorkspaceDocument, CharacterCreationFinalizationReceipt, CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion,
+        CharacterCreationRuleSourceExecutionContext, CharacterCreationCampaignExecutionContext> inspect)
+        => WithMixedAmmo4731(fixture =>
+        {
+            var stamp = fixture.Owners.Capture();
+            var calculation = Success425(fixture.Service.PrepareCompletionReviewWithCampaign(stamp,
+                fixture.Original.Id, fixture.Request, fixture.Cash, MixedAmmoCampaign4731(fixture)));
+            var review = Success425(fixture.Service.CompleteCompletionReviewWithCampaign(stamp,
+                fixture.Original.Id, fixture.Request, fixture.Cash, calculation, MixedAmmoCampaign4731(fixture)));
+            var command = Command(review) with { IdempotencyKey = "committed-reputation414" };
+            var apply = CharacterCreationCampaignExecutionContext.Capture(fixture.Authority, CharacterCreationCampaignPhase.Apply);
+            Assert.IsNull(apply.VerifiedApply);
+            CharacterCreationRuleSourceExecutionContext? captured = null;
+            Assert.IsTrue(CharacterCreationCompletionTransaction.TryBuild(fixture.Store, stamp.Owner, fixture.Original,
+                fixture.Resolver, fixture.Queries, command, default, out var replacement, out var receipt, out var reviewed,
+                value => captured = value, campaign: apply));
+            Assert.IsNotNull(reviewed);
+            Assert.IsNotNull(captured);
+            Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(captured.ExportPrivateInputs(),
+                command.Proposal.RuleSourceCaptureDigest!, out var restored));
+            var sources = new CharacterCreationRuleSourceExecutionContext(restored!, fixture.Queries, stamp.Owner.Value, fixture.Original);
+            inspect(fixture, command, replacement!, receipt!, reviewed, sources,
+                CharacterCreationCampaignExecutionContext.RecoverCommitted(apply.CaptureCommitted(receipt!)));
+        });
+
     [TestMethod]
     public void ReviewedAmmo4731_initial_round_survives_review_completion_and_Career_apply()
     {
@@ -204,6 +481,57 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
     [TestMethod]
     public void ReviewedAmmo4731_native_Troll_mixed_Knife_and_ready_sidearm_confirm_and_apply_with_both_weapons()
+        => WithReviewedMixedAmmoFirstPlay4731();
+
+    [TestMethod]
+    public void ReviewedAmmo4731_native_Troll_saved_metadata_edit_before_first_Play_preserves_historical_completion_and_Origin()
+        => WithReviewedMixedAmmoFirstPlay4731((fixture, completed) =>
+        {
+            // Typed advancement requires a current environment. The unbound
+            // Career contact writer cannot recover this committed campaign's
+            // completion archive. Use the supported metadata edit + save path
+            // to advance the saved revision without inventing a Career receipt.
+            var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var codec = new Sr5WorkspaceCodec(fixture.Queries,
+                new XmlCharacterSectionQueries(new CharacterSectionService(fixture.Resolver)),
+                new XmlCharacterMetadataCommands(new CharacterFileService()));
+            var workspaces = new WorkspaceService(store, new RulesetWorkspaceCodecResolver([codec]),
+                new WorkspaceImportRulesetDetector());
+            var owner = fixture.Owners.Capture();
+            const string alias = "Troll after completion, before first Play";
+            var edited = workspaces.UpdateMetadata(owner.Owner, completed.Id, completed.ContentRevision,
+                new UpdateWorkspaceMetadata(null, alias, null));
+            Assert.IsTrue(edited.Success, edited.Error);
+            Assert.IsNotNull(edited.Value);
+            Assert.AreEqual(completed.ContentRevision + 1, edited.Value.ContentRevision);
+            Assert.AreEqual(completed.SavedRevision, edited.Value.SavedRevision);
+            var checkpoint = workspaces.Save(owner.Owner, completed.Id, edited.Value.ContentRevision);
+            Assert.IsTrue(checkpoint.Success, checkpoint.Error);
+            Assert.IsNotNull(checkpoint.Value);
+            Assert.AreEqual(edited.Value.ContentRevision, checkpoint.Value.ContentRevision);
+            Assert.AreEqual(checkpoint.Value.ContentRevision, checkpoint.Value.SavedRevision);
+
+            var read = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries).Get(completed.Id);
+            Assert.IsTrue(read.Success, read.Error);
+            var saved = read.Value!;
+            Assert.AreEqual(checkpoint.Value.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+            Assert.AreEqual(alias, XElement.Parse(saved.Document.Content).Element("alias")!.Value);
+            Assert.AreEqual(JsonSerializer.Serialize(completed.Document.AuxiliaryState),
+                JsonSerializer.Serialize(saved.Document.AuxiliaryState),
+                "A legal metadata edit must keep the original finalization receipt and archive unchanged.");
+            Assert.AreEqual(completed.LocalHistory!.IncarnationId, saved.LocalHistory!.IncarnationId);
+            Assert.AreEqual(0L, saved.LocalHistory.ImportedThroughRevision);
+            Assert.IsNull(saved.LocalHistory.LastRestore);
+            Assert.IsNull(saved.LocalHistory.LocalAdoption);
+            var historical = saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt;
+            Assert.AreEqual(completed.ContentRevision, historical.ContentRevision);
+            Assert.IsTrue(historical.ContentRevision < saved.ContentRevision);
+            return saved;
+        });
+
+    private static void WithReviewedMixedAmmoFirstPlay4731(
+        Func<MixedAmmoCase4731, WorkspaceStoredDocument, WorkspaceStoredDocument>? beforeFirstPlay = null)
     {
         WithMixedAmmo4731(fixture =>
         {
@@ -520,6 +848,167 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             });
             AssertIdentityFiles809(fixture.Directory, persisted);
             Assert.AreEqual(0, fixture.Owners.ActiveLeases);
+
+            if (beforeFirstPlay is not null)
+            {
+                saved = beforeFirstPlay(fixture, saved);
+                AssertMixedAmmoGraph4731(saved.Document.Content, fixture, review.Projection, finalIds);
+                Assert.IsTrue(receipt.ContentRevision < saved.ContentRevision);
+                cold.WithRetainedRuleSources(owner.Owner, saved.Id, fixture.Queries, references, recovery =>
+                {
+                    recovery.RetainCommittedCampaign(committedCampaign);
+                    var entries = saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!;
+                    Assert.IsTrue(CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidArchive(
+                        saved.Id, saved.ContentRevision, archive, entries, recovery));
+                    // Even an older, resealed receipt must prove its exact historical XML.
+                    var forgedAuthority = archive.CompletionAuthority! with
+                        { RawCharacterXml = archive.CompletionAuthority.RawCharacterXml + "\n" };
+                    forgedAuthority = forgedAuthority with
+                        { AuthorityDigest = CharacterCreationCompletionTransaction.AuthorityDigest(forgedAuthority) };
+                    var forgedReceipt = receipt with { CompletionAuthorityDigest = forgedAuthority.AuthorityDigest };
+                    forgedReceipt = forgedReceipt with
+                        { ReceiptDigest = CharacterCreationFinalizationDigest.ComputeReceiptDigest(forgedReceipt) };
+                    var forgedEntries = new[] { entries.Single() with { Receipt = forgedReceipt } };
+                    Assert.IsTrue(CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidLedger(
+                        saved.Id, saved.ContentRevision, forgedEntries));
+                    Assert.IsFalse(CharacterCreationFinalizationReceiptLedgerIntegrity.IsValidArchive(
+                        saved.Id, saved.ContentRevision, archive with { CompletionAuthority = forgedAuthority },
+                        forgedEntries, recovery));
+                    return true;
+                });
+                foreach (var pair in persisted.Where(pair => pair.Key.EndsWith(".bin", StringComparison.Ordinal)))
+                    Assert.IsTrue(pair.Value.AsSpan().SequenceEqual(File.ReadAllBytes(pair.Key)),
+                        "Saving metadata must preserve the historical source bytes.");
+                persisted = IdentityFiles809(fixture.Directory);
+            }
+
+            // This is the real V4 reviewed completion: retained historical inputs
+            // and a committed campaign, but no current Play environment yet.
+            Assert.IsTrue(references.Any(row => row.CaptureDigest == fixture.Inputs.RuleSourceCaptureDigest));
+            Assert.IsTrue(!manifest.TryGetProperty("CurrentEnvironment", out var environment)
+                || environment.ValueKind == JsonValueKind.Null);
+            using (var beforePlayRecord = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(
+                fixture.Directory, "workspaces", saved.Id.Value + ".json"))))
+            {
+                var beforePlayManifest = beforePlayRecord.RootElement.GetProperty("RetainedRuleSources");
+                Assert.IsTrue(!beforePlayManifest.TryGetProperty("CurrentEnvironment", out var currentEnvironment)
+                    || currentEnvironment.ValueKind == JsonValueKind.Null);
+            }
+            var lookup = new OwnerBoundCharacterCreationFinalizationService(cold, fixture.Owners,
+                fixture.Queries, fixture.Resolver).LookupReceipt(owner, new(saved.Id, command.IdempotencyKey));
+            Assert.AreEqual(CharacterCreationFinalizationOutcomes.Replayed, lookup.Outcome);
+            Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(lookup.Value));
+
+            var ambient = new NoAmbientReviewedAmmo4731();
+            var journal = new FileSessionLedgerStore(fixture.Directory);
+            Assert.IsNull(journal.Inspect(owner.Owner, saved.Id.Value, reader => reader?.ReadOrigin()));
+            Assert.AreEqual(0, journal.Inspect(owner.Owner, saved.Id.Value, reader => reader?.ReadOperations().Count ?? 0));
+            string retainedPath = Path.Combine(fixture.Directory, "workspaces", ".retained-rule-sources",
+                saved.Id.Value, saved.LocalHistory!.IncarnationId, fixture.Inputs.RuleSourceCaptureDigest![7..] + ".bin");
+            byte[] retainedBytes = File.ReadAllBytes(retainedPath);
+            var retainedTime = File.GetLastWriteTimeUtc(retainedPath);
+            var altered = retainedBytes.ToArray();
+            altered[^1] ^= 1;
+            try
+            {
+                // Same length and timestamp: admission must prove the retained bytes.
+                File.WriteAllBytes(retainedPath, altered);
+                File.SetLastWriteTimeUtc(retainedPath, retainedTime);
+                var denied = ReadPlay(FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries), journal);
+                Assert.IsNotNull(denied.Failure);
+                Assert.IsNull(denied.Payload);
+                Assert.AreEqual(0, ambient.Attempts);
+                Assert.IsNull(journal.Inspect(owner.Owner, saved.Id.Value, reader => reader?.ReadOrigin()));
+                Assert.AreEqual(0, journal.Inspect(owner.Owner, saved.Id.Value, reader => reader?.ReadOperations().Count ?? 0));
+                Assert.IsTrue(altered.AsSpan().SequenceEqual(File.ReadAllBytes(retainedPath)));
+            }
+            finally
+            {
+                File.WriteAllBytes(retainedPath, retainedBytes);
+                File.SetLastWriteTimeUtc(retainedPath, retainedTime);
+            }
+            foreach (var pair in persisted) Assert.IsTrue(pair.Value.AsSpan().SequenceEqual(File.ReadAllBytes(pair.Key)));
+
+            AssertPlay(ReadPlay(FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries), journal));
+            var origin = journal.Inspect(owner.Owner, saved.Id.Value, reader => reader?.ReadOrigin());
+            Assert.IsNotNull(origin);
+            Assert.AreEqual(owner.Owner.NormalizedValue, origin.Authority.Binding.OwnerId);
+            Assert.AreEqual(saved.Id.Value, origin.Authority.Binding.Version.CharacterId);
+            string originJson = JsonSerializer.Serialize(origin);
+
+            var reopened = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var reopenedJournal = new FileSessionLedgerStore(fixture.Directory);
+            AssertPlay(ReadPlay(reopened, reopenedJournal));
+            Assert.AreEqual(originJson, JsonSerializer.Serialize(
+                reopenedJournal.Inspect(owner.Owner, saved.Id.Value, reader => reader?.ReadOrigin())));
+            Assert.HasCount(0, reopenedJournal.Inspect(owner.Owner, saved.Id.Value, reader => reader!.ReadOperations()));
+            var after = reopened.WithCurrentRuleEnvironment(fixture.Owners, owner, saved.Id, (observed, _) => observed);
+            Assert.AreEqual(saved.Document.Content, after.Document.Content);
+            Assert.AreEqual(JsonSerializer.Serialize(saved.Document.AuxiliaryState), JsonSerializer.Serialize(after.Document.AuxiliaryState));
+            Assert.AreEqual(saved.ContentRevision, after.ContentRevision);
+            Assert.AreEqual(saved.SavedRevision, after.SavedRevision);
+            AssertMixedAmmoGraph4731(after.Document.Content, fixture, review.Projection, finalIds);
+            using var afterRecord = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(
+                fixture.Directory, "workspaces", saved.Id.Value + ".json")));
+            var afterManifest = afterRecord.RootElement.GetProperty("RetainedRuleSources");
+            Assert.AreNotEqual(JsonValueKind.Null, afterManifest.GetProperty("CurrentEnvironment").ValueKind);
+            // Local capture activates a new incarnation. Every historical input
+            // must survive byte for byte under that incarnation and the same owner.
+            string activeIncarnation = after.LocalHistory!.IncarnationId;
+            Assert.AreEqual(activeIncarnation, afterManifest.GetProperty("IncarnationId").GetString());
+            var activeReferences = afterManifest.GetProperty("References")
+                .Deserialize<CharacterCreationRetainedRuleSourceReference[]>()!;
+            foreach (var original in references)
+            {
+                var activated = activeReferences.Single(row => row.CaptureDigest == original.CaptureDigest);
+                Assert.AreEqual(original with { IncarnationId = activeIncarnation }, activated);
+                string Sources(string incarnation) => Path.Combine(fixture.Directory, "workspaces",
+                    ".retained-rule-sources", saved.Id.Value, incarnation, original.CaptureDigest[7..] + ".bin");
+                Assert.IsTrue(persisted[Sources(original.IncarnationId)].AsSpan()
+                    .SequenceEqual(File.ReadAllBytes(Sources(activeIncarnation))), "Historical source bytes changed.");
+            }
+            Assert.AreEqual(JsonSerializer.Serialize(committedCampaign), JsonSerializer.Serialize(
+                afterManifest.GetProperty("CommittedCampaign").Deserialize<CharacterCreationCommittedCampaign>()));
+            foreach (var pair in persisted.Where(pair => pair.Key.EndsWith(".bin", StringComparison.Ordinal)))
+                Assert.IsTrue(pair.Value.AsSpan().SequenceEqual(File.ReadAllBytes(pair.Key)));
+            // The activated workspace requires current-environment admission, verified above.
+            // Independently validate the historical receipt against the saved private bytes.
+            using (var recovery = new FileWorkspaceStore.RetainedRuleSourceWorkspace(
+                reopened, owner.Owner, saved.Id, activeIncarnation, fixture.Queries, activeReferences,
+                observationOnly: true))
+            {
+                Assert.IsTrue(recovery.ValidateRetainedRuleSources());
+                recovery.RetainCommittedCampaign(committedCampaign);
+                Assert.IsTrue(CharacterCreationCompletionTransaction.IsValidArchive(saved.Id,
+                    after.Document.AuxiliaryState.CharacterCreationFinalizationArchive!, receipt, recovery));
+            }
+            Assert.AreEqual(0, ambient.Attempts, "First Play and reopen must use the committed retained sources.");
+            Assert.AreEqual(0, fixture.Owners.ActiveLeases);
+
+            SessionApiResult<SessionDashboardProjection> ReadPlay(FileWorkspaceStore store, FileSessionLedgerStore ledger)
+            {
+                Assert.IsTrue(fixture.Owners.TryAcquire(owner, out var lease));
+                using (lease)
+                    return InitialEdgeTests.CreateNativePlayService4731(ledger, store, ambient)
+                        .WithOwnerLease(fixture.Owners, owner, lease!).GetCharacterProjection(owner.Owner, saved.Id.Value);
+            }
+
+            void AssertPlay(SessionApiResult<SessionDashboardProjection> result)
+            {
+                Assert.IsNull(result.Failure, result.Failure?.Code);
+                Assert.IsNotNull(result.Payload);
+                var play = result.Payload.Overlay.Play!;
+                Assert.HasCount(0, play.History);
+                Assert.IsNotNull(play.Ammunition);
+                var weapon = play.Ammunition.Weapons.Single(row => row.WeaponId == finalIds.WeaponId);
+                Assert.AreEqual(finalIds.AmmunitionId, weapon.LoadedGearId);
+                Assert.AreEqual(1, weapon.LoadedRounds);
+                var stock = play.Ammunition.Inventory.Single();
+                Assert.AreEqual(finalIds.AmmunitionId, stock.GearId);
+                Assert.AreEqual(fixture.Load.AmmunitionSourceId, stock.SourceId);
+                Assert.AreEqual(7, stock.TotalRounds);
+                Assert.AreEqual(6, stock.AvailableRounds);
+            }
         });
     }
 
@@ -897,6 +1386,9 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual(2, weapons.Select(row => Guid.Parse(row.Element("guid")!.Value)).Distinct().Count());
         var knife = weapons.Single(row => Guid.Parse(row.Element("sourceid")!.Value) == fixture.Knife.SourceId);
         var gun = weapons.Single(row => Guid.Parse(row.Element("sourceid")!.Value) == fixture.Gun.SourceId);
+        var completedWeapons = XElement.Parse(projection.CharacterXml).Element("weapons")!.Elements("weapon");
+        CollectionAssert.AreEquivalent(completedWeapons.Select(row => row.Element("guid")!.Value).ToArray(),
+            weapons.Select(row => row.Element("guid")!.Value).ToArray(), "Both completed weapon IDs must survive.");
         Assert.IsFalse(knife.Descendants("clip").Any());
         var ammunition = root.Element("gears")!.Elements("gear").Single();
         Assert.AreEqual(fixture.Load.AmmunitionSourceId, Guid.Parse(ammunition.Element("sourceid")!.Value));
@@ -910,6 +1402,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.AreEqual($"weapon:{expected.WeaponId}:ammunition:{expected.AmmunitionId}", loadDelta.TargetId);
         Assert.AreEqual("0", loadDelta.BeforeValue);
         Assert.AreEqual("1", loadDelta.AfterValue);
+    }
+
+    private sealed class NoAmbientReviewedAmmo4731 : ICharacterSourceDataResolver
+    {
+        internal int Attempts;
+        public ICharacterSourceDataContext? TryCreateContext(string characterXml) { Attempts++; return null; }
+        public ICharacterSourceDataResolver? ForCreationSourceExecution(string? schema) { Attempts++; return null; }
     }
 
     private sealed record MixedAmmoCase4731(string Directory, FileWorkspaceStore Store, ICharacterFileQueries Queries,

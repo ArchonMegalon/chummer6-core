@@ -929,7 +929,8 @@ public sealed partial class FileWorkspaceStore :
         CharacterCreationCampaignExecutionContext? completionCampaign = null,
         CompletionReadbackHandoff? completionReadback = null,
         LeasedCompletionProjection? completionProjection = null,
-        ConditionTransferWriteAdmission? conditionTransferAdmission = null)
+        ConditionTransferWriteAdmission? conditionTransferAdmission = null,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? completionReview = null)
     {
         cancellation.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
@@ -1025,7 +1026,7 @@ public sealed partial class FileWorkspaceStore :
                         ? WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
                             workspaceId, candidateRevision, candidate, validationRecovery, cancellation)
                         : WorkspaceAuxiliaryStateIntegrity.IsValidShape(
-                            workspaceId, candidateRevision, candidate.AuxiliaryState, validationRecovery, cancellation)))
+                            workspaceId, candidateRevision, candidate.AuxiliaryState, validationRecovery, cancellation, completionReview)))
                     throw new IOException("Completion result does not match its archived identity.");
             }
         }
@@ -1554,7 +1555,8 @@ public sealed partial class FileWorkspaceStore :
         CompletionReadbackHandoff? completionReadback = null,
         CurrentDisplayObservation6178? displayObservation = null,
         PrivateClosureRestoreAdmission? localCapture = null,
-        LeasedCompletionProjection? completionProjection = null)
+        LeasedCompletionProjection? completionProjection = null,
+        InitialNativePlayCompletion? initialNativeCompletion = null)
     {
         using var openTiming = StartupActivities8910.StartActivity("workspace-open");
         using var completionRead = completionReadback?.Open(this, owner, id, path);
@@ -1672,7 +1674,7 @@ public sealed partial class FileWorkspaceStore :
         nativePlayRead?.ValidateRecord(owner, id, record, currentRead, sessionPlayRead, ordinaryRosterRead);
         try { recovered = OpenRecordRuleSources(owner, id, record, reuseCurrentCaptureForRead: reuseCurrentCaptureForRead,
             currentRead: currentRead, cancellation: cancellation, newWorkspaceStorageSemantics: nativePlayRead?.Semantics,
-            completionProjection: completionProjection); }
+            completionProjection: completionProjection, displayObservation: displayObservation); }
         catch (Exception error) when (IsRetainedRuleSourceFailure(error)) { return CorruptRead(); }
         // Only the closed display operation may extend this recovery lifetime
         // through projection. Other readers retain their existing ownership.
@@ -1725,8 +1727,11 @@ public sealed partial class FileWorkspaceStore :
         WorkspaceStoredDocument? provenObservation = null;
         using (var leasedProjection = validateHistory && ReferenceEquals(authorityRecovery, recovery)
             ? completionProjection?.Bind(record, document, recovery, cancellation, requiresLegacyMigration) : null)
+        using (var nativeProjection = validateHistory && ReferenceEquals(authorityRecovery, recovery) && leasedProjection is null
+            ? initialNativeCompletion?.BindInitial(record, document, recovery, cancellation, requiresLegacyMigration) : null)
         {
-            var validationRecovery = (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? authorityRecovery;
+            var validationRecovery = (ICharacterCreationRuleSourceRecovery?)nativeProjection
+                ?? (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? authorityRecovery;
             if (validateHistory
                 && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
                     || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, validationRecovery,

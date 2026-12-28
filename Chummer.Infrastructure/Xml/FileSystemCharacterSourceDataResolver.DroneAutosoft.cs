@@ -6,7 +6,7 @@ namespace Chummer.Infrastructure.Xml;
 
 public sealed partial class FileSystemCharacterSourceDataResolver
 {
-    private sealed partial class SourceDataContext
+    private sealed partial class SourceDataContext : Chummer.Application.Session.ISessionDroneAttackSourceContext
     {
         public bool TryResolveDroneAutosoftCatalog(string characterXml, out CharacterDroneAutosoftCatalog? catalog)
             => TryResolveDroneCatalog(characterXml, true, out catalog);
@@ -14,10 +14,18 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         public bool TryResolveDroneEquipmentCatalog(string characterXml, out CharacterDroneAutosoftCatalog? catalog)
             => TryResolveDroneCatalog(characterXml, false, out catalog);
 
-        private bool TryResolveDroneCatalog(string characterXml, bool includeAttacks, out CharacterDroneAutosoftCatalog? catalog)
+        bool Chummer.Application.Session.ISessionDroneAttackSourceContext.TryResolveDroneAutosoftCatalog(
+            string characterXml, Lazy<CharacterCreationPriorityGrantAuthority3563?> priorityGrants,
+            out CharacterDroneAutosoftCatalog? catalog)
+            => TryResolveDroneCatalog(characterXml, true, out catalog, priorityGrants, retainCatalog: false);
+
+        private bool TryResolveDroneCatalog(string characterXml, bool includeAttacks, out CharacterDroneAutosoftCatalog? catalog,
+            Lazy<CharacterCreationPriorityGrantAuthority3563?>? priorityGrants = null, bool retainCatalog = true)
         {
             using IDisposable sourceInputScope = _sourceInputs.Enter();
-            var retainedKey1833 = RetainedCatalogKey1833("drone-autosoft");
+            // Workspace proof and the resulting readiness belong only to this call.
+            // Never reuse an XML-only result or publish proof-bearing results to the cache.
+            var retainedKey1833 = retainCatalog ? RetainedCatalogKey1833("drone-autosoft") : null;
             bool ranges1833 = includeAttacks && _sourceInputs.CanReadDroneAttackRanges11100;
             if (retainedKey1833 is not null && droneCatalog1833 is { } retained1833
                 && retained1833.Key == retainedKey1833 && retained1833.Ranges == ranges1833
@@ -59,7 +67,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (hasWeapons && ranges1833
                 && TryReadDroneAttackRanges11100(out var ranges, out var modifiers))
                 catalog = catalog with { Attacks = Chummer.Application.Session.SessionDroneAttackSources.Capture(
-                    characterXml, catalog, vehicles, weapons, ranges, modifiers, this) };
+                    characterXml, catalog, vehicles, weapons, ranges, modifiers, this, priorityGrants) };
             if (_sourceInputs.HasSourceDrift) return false;
             if (retainedKey1833 is not null && retainedKey1833 == RetainedCatalogKey1833("drone-autosoft")
                 && ranges1833 == (includeAttacks && _sourceInputs.CanReadDroneAttackRanges11100))
