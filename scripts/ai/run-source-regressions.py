@@ -62,6 +62,28 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52071101843 grouped three full retained-store journeys into one
+    # 45-minute session. Keep every original row and its exact VSTest name.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Wizard_cancellation_while_queued_does_not_publish",
+    # These cases also prepare and persist a complete runner per row.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionReadReuse_claimed_write_lends_history_but_rechecks_sources_after_flush",
+    # Each transfer fault needs its own real finalized runner, retained
+    # damage history and staged write. Never share a failed transaction
+    # with a subsequent fault or group their setup under one session.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_claim_keeps_both_fresh_final_evaluations_after_callbacks",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_returning_final_after_callback_cannot_publish_changed_authority",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_late_callbacks_cannot_publish_mutated_storage",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
     "Campaign528_malformed_committed_identity_returns_corrupt_read_without_breaking_List",
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
@@ -494,12 +516,122 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
             "elapsed_seconds": time.monotonic() - start})
 
 
-def hosted_partition(batches):
-    """Distribute whole batches; the two dependent hosts stay on one runner.
+# Seconds per original batch, from the TRX start and finish times in Core
+# runs 52137000413 and 52174876878. Use 52031838876 and 51995987106 only
+# where those have no observation. Include individual methods with a sample
+# of at least six minutes. Round the median to 30 seconds. Separately isolated
+# DataRows each incur the estimate. These costs only affect placement.
+HOSTED_METHOD_SECONDS: dict[str, float] = {
+    "Chummer.Tests.CharacterCreationCompletionApplyTests.Composite89_nonempty_stage_edit_preserves_paid_choices_and_cold_finish": 420,
+    "Chummer.Tests.CharacterCreationCompletionApplyTests.Composite89_selected_current_source_byte_drift_rejects_old_preview": 420,
+    "Chummer.Tests.CharacterCreationCompletionApplyTests.Composite89_stage_atomic_fault_preserves_history_and_exact_replay": 510,
+    "Chummer.Tests.CharacterCreationCompletionApplyTests.Composite89_stage_edit_readmits_retained_lifestyle_inputs_without_rewriting_history": 420,
+    "Chummer.Tests.CharacterCreationCompletionApplyTests.Composite89_stage_owner_ABA_or_source_loss_refuses_without_write": 1230,
+    "Chummer.Tests.CharacterCreationCompletionApplyTests.Draft67_successive_saves_cold_reads_and_lookups_replay_each_entry_once": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_budget_and_contextless_refuse_but_reduction_succeeds": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_full_draft_reprices_requested_attribute_preserves_origins_and_cold_retry": 810,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_later_ordinary_skills_receipt_retains_exact_attribute_origin_and_current_projection": 450,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_point_exchange": 2070,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_reallocation": 1440,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_reduction": 1590,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Attributes774_manual_replacement_preserves_exact_choices_and_replays_cold_retained_zero": 1560,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CalculationRecovery4769_live_phases_and_committed_replay_cannot_supply_calculation_history": 420,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CalculationRecovery4769_mismatched_receipt_is_rejected": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CalculationRecovery4769_prospective_receipt_preserves_independent_prior_draft_history": 450,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Campaign518_current_character_must_keep_finalization_native_identity_and_retained_sources": 720,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Campaign518_new_apply_still_checks_live_authority_after_temp_flush": 360,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Campaign518_post_replace_diagnostic_fault_and_exact_retry_do_not_reapply_or_reauthorize": 420,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Campaign518_private_history_mismatch_is_not_repaired_from_public_archive": 870,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Campaign518_source_backed_finalization_cold_local_read_and_existing_Career_writer": 600,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CampaignDraft550_cold_private_record_damage_fails_closed": 450,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CampaignDraft550_successive_drafts_and_Career_keep_private_history_without_granting_live_permission": 840,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Campaign_archive_without_campaign_XML_refuses_fresh_initiation_and_preserves_receipts": 570,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CompletionReadback5035_completed_display_cached_replay_still_checks_sources_after_validation": 780,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay": 570,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CompletionReadback5035_retained_source_changed_after_immediate_auxiliary_validation_hides_receipt": 750,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.CompletionReadback5035_verified_save_acknowledges_without_historical_replay_then_cold_read_replays_once": 330,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Composite897_SumToTen_private_Draft_observation_preserves_capture_identity_with_selection": 600,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Composite897_SumToTen_private_Draft_observation_preserves_capture_identity_without_selection": 480,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionReadReuse_claimed_write_lends_history_but_rechecks_sources_after_flush": 1620,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift": 2070,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionTransferLoan_claim_keeps_both_fresh_final_evaluations_after_callbacks": 1920,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionTransferLoan_claim_skips_only_preparation_pairs_and_cannot_authorize_reentrant_writes": 1530,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush": 1200,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionTransferLoan_late_callbacks_cannot_publish_mutated_storage": 1470,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionTransferLoan_mutable_queries_keep_fallback_refusal_before_claim_or_intent": 1890,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ConditionTransferLoan_returning_final_after_callback_cannot_publish_changed_authority": 1620,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.HistoryPricing747_altered_references_or_historical_snapshot_refuse_actual_review_and_apply": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.HistoryPricing747_history_does_not_authorize_current_campaign_source_owner_or_revision": 960,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.HistoryPricing747_second_draft_prices_current_attributes_and_preserves_exact_cold_history": 1230,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.HistoryPricing747_second_draft_prices_current_attributes_and_preserves_exact_cold_history_V4": 1380,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Identity809_invalid_retained_history_is_unavailable_without_rewriting": 360,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Identity841_public_draft_review_replays_history_in_each_fresh_operation": 420,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Initiative886_legacy_caps_preserve_mechanics_but_change_exact_source": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Initiative886_private_draft_paid_rebase_retains_v4_and_reopens_without_live_sources": 330,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Initiative925_committed_v4_complete_retry_requires_genuine_complete_and_reconciles_before_refusal": 1380,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit": 1800,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LeasedProjection_canceled_previews_and_late_write_faults_cannot_publish_or_reuse_calculation": 2250,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LeasedProjection_late_retained_source_drift_refuses_result_and_next_operation_replays": 2100,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LeasedProjection_mutable_parser_drift_after_validation_cannot_borrow_completed_projection": 1320,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureProjection_changed_retained_inputs_cannot_borrow_or_revive_the_projection": 450,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureProjection_completed_decode_and_admission_replay_once_with_the_same_results": 960,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureProjection_mutable_parser_falls_back_to_replay_and_observes_changed_answers": 660,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureStoreProjection_late_retained_input_change_refuses_before_target_replacement": 780,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureStoreProjection_same_store_confirm_reuses_until_publication_and_reopens_independently": 2010,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.MutableQueries4846_immutable_and_injected_parsers_commit_once_and_revalidate_archive": 2040,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.MutableQueries4846_parser_drift_after_selected_capture_refuses_projection_before_archive_issue": 690,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.MutableQueries4846_same_wrapper_changed_answers_reject_prior_projection_without_commit_or_retry": 1200,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.OwnerRecovery425_Cash_review_and_real_finalization_preserve_owner_draft_lookup": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.OwnerRecovery425_Next_lookup_rechecks_same_length_tampered_or_missing_sidecar": 780,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Persistence418_real_finalization_retains_its_source_and_original_draft_baselines": 600,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.PrivateWire654_import_rejects_bad_closure_even_with_recomputed_transport_identity": 540,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.PrivateWire654_real_second_Draft_after_edit_and_Career_preserve_exact_history_through_private_wire": 1050,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ProfileAttributes993_canonical_paid_and_zero_targets_reexecute_full_and_selected": 360,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_completed_display_cancellation_or_disposal_cannot_revive_calculation": 870,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_completed_display_mutation_retires_observation_after_restoration": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_completed_display_replays_once_across_leases_and_detaches_returned_graphs": 1020,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_completed_stateless_SR5_cold_reads_each_validate_archive_once": 420,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_equal_copy_sharing_mutated_archive_data_cannot_reuse_history": 330,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_later_V4_writer_replays_candidate_once_and_rejects_mismatched_current_identities": 750,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_mutable_parser_changed_answers_do_not_reuse_prior_read_history": 960,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_replaced_content_owner_or_history_cannot_inherit_receipt_proof": 930,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReceiptHistory4975_retained_source_changed_after_auxiliary_validation_hides_completed_read": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.RejectedLoad4743_Final_graph_and_deltas_reject_changed_load_or_ambiguous_proof_without_assignments": 420,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Retained_natural_recovery_cancellation_while_queued_returns_unknown_without_publication": 1560,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedAmmo4731_initial_round_survives_review_completion_and_Career_apply": 810,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedAmmo4731_native_Troll_mixed_Knife_and_ready_sidearm_confirm_and_apply_with_both_weapons": 1440,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedApply4637_denial_consumes_genuine_Complete_review_without_mutation": 480,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedApply4637_published_Complete_V4_consumer_V5_commits_fresh_once": 420,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedRecovery_Complete_Apply_first_Reserve_retains_history_and_original_after_reopen": 1950,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens": 2010,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sourcebooks800_real_bootstrap_current_and_selected_cold_replay_filter_identity": 540,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_attribute_rebase_keeps_schema_books_and_exact_cold_history": 540,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_linked_with_selection": 510,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_linked_without_selection": 510,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_local_with_selection": 540,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_local_without_selection": 390,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.VerifiedArchive4807_verified_calculation_rejects_foreign_identity_and_cannot_retry": 540,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.VerifiedArchive4807_verified_review_rechecks_changes_after_temp_flush_without_commit_or_replay": 720,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Wizard_cancellation_while_queued_does_not_publish": 1020,
+    "Chummer.Tests.CharacterSr5NaturalRecoveryTransactionTests.Calendar_edit_is_refused_before_mutation_and_recovery_can_cancel_after_reopen": 390,
+    "Chummer.Tests.CharacterSr5NaturalRecoveryTransactionTests.Retained_complete_reuses_only_preparation_and_preserves_final_fences": 1230,
+    "Chummer.Tests.InitialEdgeTests.Interrupted_reserve_refuses_missing_mismatched_or_uncertain_evidence": 450,
+    "Chummer.Tests.InitialEdgeTests.Native_session_recovery_review_matches_uncached_quote_and_rechecks_owner": 420,
+    "Chummer.Tests.InitialEdgeTests.No_effect_retry_preserves_retained_archive_bytes_when_evidence_conflicts": 630,
+    "Chummer.Tests.InitialEdgeTests.No_effect_retry_rechecks_canonical_evidence_even_after_archive_acknowledgement": 540,
+    "Chummer.Tests.InitialEdgeTests.Ordinary_entry_paths_preserve_actual_flushed_recovery_records": 510,
+    "Chummer.Tests.InitialEdgeTests.Recovery_archive_protected_bytes_carry_the_real_lifecycle_through_terminal_ack": 540,
+    "Chummer.Tests.InitialEdgeTests.Recovery_journal_holds_bytes_and_rows_through_cold_lifecycle_and_competing_appends": 630,
+    "Chummer.Tests.InitialEdgeTests.Session_recovery_already_has_current_capture_and_refuses_metadata_without_retained_side_effects": 630,
+    "Chummer.Tests.InitialEdgeTests.Terminal_postimage_refuses_metadata_until_journal_and_archive_acknowledge": 540,
+    "Chummer.Tests.InitialEdgeTests.Unacknowledged_terminal_recovery_keeps_capture_custody_and_refuses_mutation_until_original_receipt_is_recovered": 360,
+    "Chummer.Tests.InitialEdgeTests.Unacknowledged_terminal_recovery_refuses_specialization_until_the_original_receipt_is_recovered": 540,
+    "Chummer.Tests.InitialEdgeTests.Unreadable_or_unproven_continuation_archive_refuses_metadata_and_preserves_evidence": 420,
+}
 
-    The existing expensive-first order is striped across runners. Batch count
-    balances startup work, not an invented row-to-runtime estimate.
-    """
+
+def hosted_partition(batches):
+    """Distribute whole batches; the two dependent hosts stay on one runner."""
     if not batches or any(not batch for batch in batches):
         raise ValueError('empty hosted batch selection')
     phases = retained_dependencies(batches)
@@ -508,6 +640,32 @@ def hosted_partition(batches):
     for group in groups:
         target = min(range(len(shards)), key=lambda i: (len(shards[i]), i))
         shards[target].extend(group)
+
+    methods = [sorted({row['fqn'] for row in batch}) for batch in batches]
+    if not any(name in HOSTED_METHOD_SECONDS for names in methods for name in names):
+        return shards
+    seconds = [sum(HOSTED_METHOD_SECONDS.get(name, 1) for name in names) for names in methods]
+    remaining = list(map(len, shards))
+    shards = [[] for _ in shards]
+    assigned_seconds = [0.0 for _ in shards]
+    pending_phases = bool(phases)
+    for group in sorted(groups, key=lambda group: -sum(seconds[i] for i in group)):
+        candidates = [i for i in range(len(shards)) if remaining[i] >= len(group)]
+        if pending_phases and len(group) == 1:
+            # Even a cheap dependency pair must still fit after heavier groups.
+            room = [i for i in range(len(shards)) if remaining[i] >= len(phases)]
+            if len(room) == 1 and remaining[room[0]] == len(phases):
+                candidates.remove(room[0])
+        # Count-balanced rounds spread unknown work; measured load breaks ties.
+        target = min(candidates, key=lambda i: (len(shards[i]), assigned_seconds[i], i))
+        shards[target].extend(group)
+        remaining[target] -= len(group)
+        assigned_seconds[target] += sum(seconds[i] for i in group)
+        if group == phases:
+            pending_phases = False
+    for shard in shards:
+        # Restore source batch order, keeping the dependency pair in phase order.
+        shard.sort(key=lambda i: (min(phases), phases.index(i)) if i in phases else (i, 0))
     return shards
 
 

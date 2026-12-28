@@ -1,0 +1,175 @@
+using System.Collections;
+using System.Reflection;
+using System.Text.Json;
+using System.Threading;
+using Chummer.Application.Characters;
+using Chummer.Contracts.Characters;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ProfileReadValidator = Chummer.Application.Characters.CharacterCreationCompleteRuleSourceExecution.ProfileSettingInputValidation1203;
+
+namespace Chummer.Tests;
+
+public sealed partial class CharacterCreationEffectivePolicyTests
+{
+    [TestMethod]
+    public void ProfileRead_large_primed_xml_reuses_default_bytes_and_observes_late_drift()
+    {
+        using var context = OriginalContext396();
+        string xml = ProfileReadXml('x');
+        var inputs = ProfileReadInputs(LoadOriginal396(context), xml);
+        using var validator = new ProfileReadValidator();
+
+        Assert.IsTrue(8L * xml.Length + 2 > 4 * 1024 * 1024,
+            "This input must exceed the old worst-case admission estimate.");
+        Assert.IsTrue(validator.Matches(inputs));
+        var encodings = ProfileReadEncodings(validator);
+        Assert.IsTrue(encodings.TryGetValue(xml, out byte[]? encoded),
+            "Repeated reads must reuse the default token instead of escaping the large XML again.");
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(xml), encoded!);
+        Assert.IsTrue(encodings.Sum(row => 2L * row.Key.Length + row.Value.Length) <= 4 * 1024 * 1024);
+        Assert.IsTrue(validator.Matches(inputs));
+        Assert.AreSame(encoded, encodings[xml]);
+        Assert.IsFalse(validator.Matches(inputs with { SnapshotDigest = "stale" }));
+
+        string changedXml = xml.Replace("tailA", "tailB", StringComparison.Ordinal);
+        Assert.AreEqual(xml.Length, changedXml.Length);
+        var changed = inputs with { OriginalCharacter = inputs.OriginalCharacter! with { RawCharacterXml = changedXml } };
+        Assert.IsFalse(validator.Matches(changed), "An equal-length change near the end must be read freshly.");
+        Assert.IsTrue(validator.Matches(ProfileReadInputs(inputs, changedXml)));
+        Assert.IsTrue(validator.Matches(inputs), "Restoring the original bytes must restore the original digest.");
+
+        string copiedXml = new(xml.ToCharArray());
+        Assert.AreNotSame(xml, copiedXml);
+        Assert.IsTrue(validator.Matches(inputs with
+        {
+            OriginalCharacter = inputs.OriginalCharacter! with { RawCharacterXml = copiedXml }
+        }));
+        Assert.IsTrue(encodings.Sum(row => 2L * row.Key.Length + row.Value.Length) <= 4 * 1024 * 1024);
+        validator.Dispose();
+        Assert.AreEqual(0, encodings.Count);
+        Assert.ThrowsExactly<ObjectDisposedException>(() => validator.Matches(inputs));
+    }
+
+    [TestMethod]
+    public void ProfileRead_cached_xml_still_enumerates_mutable_and_adversarial_inputs_on_every_read()
+    {
+        using var context = OriginalContext396();
+        var original = LoadOriginal396(context);
+        Assert.IsNotNull(original.EffectivePolicy);
+        var books = new ProfileReadBooks();
+        var inputs = ProfileReadInputs(original with
+        {
+            EffectivePolicy = original.EffectivePolicy! with { EnabledSourcebooks = books }
+        }, ProfileReadXml('x'));
+        using var validator = new ProfileReadValidator();
+
+        AssertRead(true);
+        AssertRead(true);
+        books.First = "delta";
+        AssertRead(false);
+        books.First = "alpha";
+        AssertRead(true);
+        books.AlternateOnRead = true;
+        AssertRead(false);
+        AssertRead(true);
+
+        void AssertRead(bool expected)
+        {
+            int before = books.Enumerations;
+            Assert.AreEqual(expected, validator.Matches(inputs));
+            Assert.AreEqual(before + 1, books.Enumerations,
+                "A cached immutable XML token must not skip or replay a mutable collection observer.");
+        }
+    }
+
+    [TestMethod]
+    public void ProfileRead_escape_heavy_xml_falls_back_without_repeating_admission_work()
+    {
+        using var context = OriginalContext396();
+        string xml = ProfileReadXml('\u2603');
+        var inputs = ProfileReadInputs(LoadOriginal396(context), xml);
+        using var validator = new ProfileReadValidator();
+
+        Assert.IsTrue(validator.Matches(inputs));
+        var encodings = ProfileReadEncodings(validator);
+        Assert.IsFalse(encodings.ContainsKey(xml), "UTF-16 keys and escaped bytes must fit the existing budget together.");
+        Assert.IsTrue(validator.Matches(inputs));
+        string asciiXml = ProfileReadXml('x');
+        Assert.IsTrue(validator.Matches(ProfileReadInputs(inputs, asciiXml)));
+        Assert.IsFalse(encodings.ContainsKey(asciiXml),
+            "Only one refined scan is allowed per cache; later misses must take the ordinary writer path.");
+        Assert.IsTrue(encodings.Sum(row => 2L * row.Key.Length + row.Value.Length) <= 4 * 1024 * 1024);
+    }
+
+    [TestMethod]
+    public void ProfileRead_scopes_keep_thread_nesting_and_expiry_boundaries()
+    {
+        using var context = OriginalContext396();
+        var inputs = ProfileReadInputs(LoadOriginal396(context), ProfileReadXml('x'));
+        using var outer = CharacterCreationProfileInputRead8576.Begin();
+        Assert.IsTrue(CharacterCreationProfileInputRead8576.Matches(inputs));
+        using (var inner = CharacterCreationProfileInputRead8576.Begin())
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(outer.Dispose);
+            Assert.IsTrue(CharacterCreationProfileInputRead8576.Matches(inputs));
+        }
+
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { outer.Dispose(); }
+            catch (Exception caught) { error = caught; }
+        });
+        thread.Start();
+        thread.Join();
+        Assert.IsInstanceOfType<InvalidOperationException>(error);
+        Assert.IsTrue(CharacterCreationProfileInputRead8576.Matches(inputs));
+        outer.Dispose();
+        var changed = inputs with { OriginalCharacter = inputs.OriginalCharacter! with { RawCharacterXml = "<character/>" } };
+        Assert.IsFalse(CharacterCreationProfileInputRead8576.Matches(changed));
+        using var fresh = CharacterCreationProfileInputRead8576.Begin();
+        Assert.IsFalse(CharacterCreationProfileInputRead8576.Matches(changed));
+        Assert.IsTrue(CharacterCreationProfileInputRead8576.Matches(inputs));
+    }
+
+    // These are digest/serialization fixtures, not source-admission receipts.
+    // Include default-encoder escapes, non-ASCII, a surrogate pair and an unpaired
+    // surrogate so the cached token must match the ordinary serializer exactly.
+    private static string ProfileReadXml(char padding)
+        => "<character><notes>" + new string(padding, 600 * 1024)
+            + new string(Enumerable.Range(0, 128).Select(value => (char)value).ToArray())
+            + "\u00e9\u2028\ud83d\ude00\ud800 tailA</notes></character>";
+
+    private static CharacterCreationCompletionReviewInputs ProfileReadInputs(
+        CharacterCreationCompletionReviewInputs inputs, string xml)
+    {
+        var changed = inputs with { OriginalCharacter = inputs.OriginalCharacter! with { RawCharacterXml = xml } };
+        return changed with { SnapshotDigest = CharacterCreationCompletionReviewRules.ComputeInputsDigest(changed) };
+    }
+
+    private static Dictionary<string, byte[]> ProfileReadEncodings(ProfileReadValidator validator)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        object cache = typeof(ProfileReadValidator).GetField("stringValueEncodings", flags)!.GetValue(validator)!;
+        return (Dictionary<string, byte[]>)cache.GetType().GetField("encodings", flags)!.GetValue(cache)!;
+    }
+
+    private sealed class ProfileReadBooks : IReadOnlyList<string>
+    {
+        private readonly List<string> values = ["alpha", "omega"];
+        internal string First { set => values[0] = value; }
+        internal int Enumerations { get; private set; }
+        internal bool AlternateOnRead { get; set; }
+        public int Count => values.Count;
+        public string this[int index] => values[index];
+
+        public IEnumerator<string> GetEnumerator()
+        {
+            Enumerations++;
+            if (AlternateOnRead) values[0] = values[0] == "alpha" ? "delta" : "alpha";
+            return values.GetEnumerator();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+}

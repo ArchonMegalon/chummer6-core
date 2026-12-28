@@ -36,7 +36,9 @@ public enum RecoveryPhase
     // Companion denials for the failed outputs of an otherwise successful display read.
     // Keep DisplayObservationProjection and every existing numeric value stable.
     DisplayProjectionSnapshotMissing = 280, DisplayProjectionOutcomeUnsuccessful,
-    DisplayProjectionOverviewMissing, DisplayProjectionRosterMissing, DisplayProjectionConditionMissing
+    DisplayProjectionOverviewMissing, DisplayProjectionRosterMissing, DisplayProjectionConditionMissing,
+    // Add weapons without renumbering existing diagnostic values.
+    DisplayWeapons = 290, DisplayWeaponsCapability, DisplayProjectionWeaponsMissing
 }
 public enum RecoveryPhaseState { Enter = 1, Returned, Incomplete, Denied }
 public readonly record struct RecoveryPhaseEntry(long AtUnixMilliseconds, long Sequence, long AttemptSequence,

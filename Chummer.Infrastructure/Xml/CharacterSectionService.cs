@@ -53,18 +53,15 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     CharacterAttributesSection ICharacterStatsQueries.ParseAttributes(CharacterDocument document)
         => ParseAttributes(document.Content, document.ProjectionRulesetId);
 
-    private static CharacterAttributesSection ParseAttributes(string xml, string? rulesetId)
+    private CharacterAttributesSection ParseAttributes(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
         bool created = ParseBool(ReadValue(character, "created"));
         bool sr6 = IsSr6(character, rulesetId);
         int availableKarma = Decimal.ToInt32(decimal.Truncate(ParseDecimal(ReadValue(character, "karma"))));
-        IReadOnlyList<CharacterAttributeSummary> attributes = character
-            .Element("attributes")?
-            .Elements("attribute")
+        IReadOnlyList<CharacterAttributeSummary> attributes = VisibleAttributes(character, xml, rulesetId)
             .Select(attribute => BuildAttributeSummary(attribute, created, availableKarma, sr6))
-            .ToArray()
-            ?? Array.Empty<CharacterAttributeSummary>();
+            .ToArray();
 
         return new CharacterAttributesSection(
             Count: attributes.Count,
@@ -80,22 +77,82 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     CharacterLimitModifiersSection ICharacterStatsQueries.ParseLimitModifiers(CharacterDocument document)
         => ParseLimitModifiers(document.Content);
 
-    private static CharacterAttributeDetailsSection ParseAttributeDetails(string xml, string? rulesetId)
+    private CharacterAttributeDetailsSection ParseAttributeDetails(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
         bool created = ParseBool(ReadValue(character, "created"));
         bool sr6 = IsSr6(character, rulesetId);
         int availableKarma = Decimal.ToInt32(decimal.Truncate(ParseDecimal(ReadValue(character, "karma"))));
-        IReadOnlyList<CharacterAttributeDetailSummary> attributes = character
-            .Element("attributes")?
-            .Elements("attribute")
+        IReadOnlyList<CharacterAttributeDetailSummary> attributes = VisibleAttributes(character, xml, rulesetId)
             .Select(attribute => BuildAttributeDetailSummary(attribute, created, availableKarma, sr6))
-            .ToArray()
-            ?? Array.Empty<CharacterAttributeDetailSummary>();
+            .ToArray();
 
         return new CharacterAttributeDetailsSection(
             Count: attributes.Count,
             Attributes: attributes);
+    }
+
+    private IEnumerable<XElement> VisibleAttributes(XElement character, string xml, string? rulesetId)
+    {
+        IEnumerable<XElement> attributes = character.Element("attributes")?.Elements("attribute") ?? [];
+        string? edition = RulesetDefaults.NormalizeOptional(rulesetId)
+            ?? CharacterXmlEditionResolver.Resolve(character, allowEmptyEdition: true);
+        // Edition-less legacy XML follows the SR5 projection; explicit SR4/SR6 rows are unchanged.
+        if (edition is RulesetDefaults.Sr4 or RulesetDefaults.Sr6 || !attributes.Any(IsSeparateMagicAttribute))
+            return attributes;
+
+        return HasActiveSeparateMagic(character, xml)
+            ? attributes
+            : attributes.Where(attribute => !IsSeparateMagicAttribute(attribute));
+    }
+
+    private static bool IsSeparateMagicAttribute(XElement attribute)
+        => string.Equals(ReadValue(attribute, "name"), "MAGAdept", StringComparison.OrdinalIgnoreCase);
+
+    private bool HasActiveSeparateMagic(XElement character, string xml)
+    {
+        // Saved MAGAdept values survive talent/profile changes. Only the selected
+        // effective profile can activate them; never resolve an ambient default.
+        if (!EnabledScalar(character, "magenabled") || !EnabledScalar(character, "adept")
+            || !EnabledScalar(character, "magician")
+            || string.IsNullOrWhiteSpace(UnambiguousScalar(character, "settings"))
+            || _sourceDataResolver is null)
+            return false;
+
+        using var operation = (_sourceDataResolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
+        ICharacterSourceDataContext? context = (operation ?? _sourceDataResolver).TryCreateContext(xml);
+        if (context is null || !context.TryResolveCareerSettingsProfile(out string settingsXml, out string authorityState)
+            || string.IsNullOrWhiteSpace(settingsXml) || string.IsNullOrWhiteSpace(authorityState))
+            return false;
+
+        try
+        {
+            using var input = new StringReader(settingsXml);
+            using var reader = System.Xml.XmlReader.Create(input, new System.Xml.XmlReaderSettings
+            {
+                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 16 * 1024 * 1024
+            });
+            XElement settings = XElement.Load(reader);
+            return settings.Name == "settings" && !settings.HasAttributes
+                && EnabledScalar(settings, "mysadeptsecondmagattribute");
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
+        }
+    }
+
+    private static bool EnabledScalar(XElement parent, string name)
+        => bool.TryParse(UnambiguousScalar(parent, name), out bool enabled) && enabled;
+
+    private static string? UnambiguousScalar(XElement parent, string name)
+    {
+        XElement[] rows = parent.Elements().Where(row => row.Name.LocalName == name).Take(2).ToArray();
+        return rows.Length == 1 && rows[0].Name == name && !rows[0].HasAttributes && !rows[0].HasElements
+            ? rows[0].Value.Trim()
+            : null;
     }
 
     private static CharacterAttributeSummary BuildAttributeSummary(XElement attribute, bool created, int availableKarma, bool sr6)

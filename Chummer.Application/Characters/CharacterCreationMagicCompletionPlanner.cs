@@ -113,7 +113,8 @@ public static class CharacterCreationMagicCompletionPlanner
                 if (source.PointCost <= 0m) continue;
                 decimal maxAffordable = decimal.Floor(current.AdeptPowerPointBudget.Remaining / source.PointCost);
                 int levels = (int)Math.Min(maxAffordable,
-                    CharacterCreationAdeptPowerSourceRules.EffectiveMaximumLevels(source, current.EffectiveAttributes.Magic));
+                    CharacterCreationAdeptPowerSourceRules.EffectiveMaximumLevels(source,
+                        current.EffectiveAttributes.MagicAdept ?? current.EffectiveAttributes.Magic));
                 if (levels <= 0) continue;
                 if (!Room()) break;
                 var candidate = Evaluate(current.Selections with

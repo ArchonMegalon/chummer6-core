@@ -7,6 +7,7 @@ using Chummer.Application.LifeModules;
 using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Xml;
 
@@ -180,13 +181,89 @@ public sealed class WorkspacePrivateRuleSourceClosure
         }
     }
 
+    // Owned by one synchronous admission. A confirmation may lend its pure
+    // projection to the matching local record until publication. Review and
+    // post-commit reopen always start independently.
+    internal sealed class IncomingCompletion(OwnerScope owner, ICharacterFileQueries queries) : IDisposable
+    {
+        private Decoded? incoming;
+        private CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation? calculation;
+        private bool retired;
+
+        internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? Bind(
+            Decoded candidate, ObservationRecovery recovery, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (retired || candidate.Snapshot.OwnerId != owner.Value
+                || incoming is not null && !ReferenceEquals(incoming, candidate))
+                throw Rejected();
+            var workspace = candidate.Snapshot.Workspace;
+            var state = workspace.Document.AuxiliaryState;
+            if (queries is not ICompletionArchiveQueries { IsStatelessParser: true }
+                || candidate.CurrentEnvironment is null || workspace.Document.State.RulesetId != "sr5"
+                || candidate.Continuation.LongLength + candidate.Binding.ArchiveBytes > 64L * 1024 * 1024
+                || state.CharacterCreationCompletionDrafts is { Count: > 0 }
+                || state.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+                || receipts[0]?.Receipt is not { } receipt
+                || state.CharacterCreationFinalizationArchive is not { State: not null, CompletionAuthority: { } authority }
+                || authority.Schema is not (CharacterCreationCompletionAuthority.SchemaV3 or CharacterCreationCompletionAuthority.SchemaV4)
+                || authority.SelectedReplay is null || authority.Proposal.RuleSourceExecutionSchema is null)
+            {
+                if (calculation is not null) throw Rejected();
+                return null;
+            }
+            incoming = candidate;
+            calculation ??= new(queries, owner, workspace.Id);
+            return calculation.Bind(recovery, authority, receipt, cancellationToken);
+        }
+
+        internal bool MatchesTimestamp(DateTimeOffset timestamp)
+            => !retired && incoming?.Snapshot.Workspace.LastUpdatedUtc.EqualsExact(timestamp) == true;
+
+        // A stored checkpoint has its own recovery, manifest and incarnation.
+        // Never lend the incoming recovery. Each borrower checks its current
+        // archive, exact source bytes and committed campaign again before it
+        // can read a detached projection. No store frame can seed the slot.
+        internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? BindLocalRecord(
+            OwnerScope recordOwner, CharacterWorkspaceId id, ICharacterFileQueries? parser,
+            WorkspaceDocument document, long revision, long saved,
+            ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (retired) throw Rejected();
+            if (calculation is null || !ReferenceEquals(queries, parser)) return null;
+            if (!calculation.HasProjection || recovery is null || owner != recordOwner
+                || incoming?.Snapshot.Workspace is not { } expected || expected.Id != id
+                || revision != expected.ContentRevision || saved != expected.SavedRevision
+                || CharacterCreationFinalizationDigest.Compute(document)
+                    != CharacterCreationFinalizationDigest.Compute(expected.Document)
+                || document.AuxiliaryState.CharacterCreationFinalizationArchive?.CompletionAuthority is not { } authority
+                || document.AuxiliaryState.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+                || receipts[0]?.Receipt is not { } receipt)
+            {
+                Dispose();
+                throw Rejected();
+            }
+            return calculation.Bind(recovery, authority, receipt, cancellationToken);
+        }
+
+        public void Dispose()
+        {
+            retired = true;
+            calculation?.Dispose();
+            incoming = null;
+        }
+    }
+
     internal static Decoded DecodeForRestore(byte[] detachedBytes, WorkspacePrivateRuleSourceClosureBinding expected,
-        ICharacterFileQueries queries, CancellationToken cancellationToken)
+        ICharacterFileQueries queries, CancellationToken cancellationToken, IncomingCompletion? incoming = null)
     {
         var decoded = Decode(detachedBytes, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, cancellationToken);
         using var recovery = new ObservationRecovery(decoded, queries);
-        if (decoded.Binding != expected
-            || !WorkspacePrivateRuleSourceClosureCompletion.ValidateHistoryObservation(decoded.Snapshot, recovery))
+        if (decoded.Binding != expected) throw Rejected();
+        using var projection = incoming?.Bind(decoded, recovery, cancellationToken);
+        if (!WorkspacePrivateRuleSourceClosureCompletion.ValidateHistoryObservation(
+                decoded.Snapshot, (ICharacterCreationRuleSourceRecovery?)projection ?? recovery))
             throw Rejected();
         cancellationToken.ThrowIfCancellationRequested();
         return decoded;

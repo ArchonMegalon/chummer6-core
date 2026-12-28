@@ -20,6 +20,247 @@ namespace Chummer.Tests;
 [TestClass]
 public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
 {
+    [TestMethod]
+    public void AppliedAmend9976_AmendOnly_reuses_identical_saved_runner_and_preserves_unknown_coverage()
+    {
+        using var f = new SavedRunner(false);
+        var baseline = f.Export();
+        StageAttributeCostAmend(f);
+        int thread = Environment.CurrentManagedThreadId;
+        int amendObservations = 0, admissions = 0;
+        bool observing = false;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStarted = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread) return;
+                if (activity.OperationName == "rule-update-amend-only") { observing = true; amendObservations++; }
+                if (!observing) return;
+                if (activity.OperationName == "admission-evaluate") admissions++;
+            },
+            ActivityStopped = activity =>
+            {
+                if (Environment.CurrentManagedThreadId == thread && activity.OperationName == "rule-update-amend-only")
+                    observing = false;
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var review = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), baseline.Binding, f.Resolver());
+        Assert.IsNotNull(review.UpdatePreview, string.Join(",", review.Result.Blockers ?? []));
+        var amend = review.UpdatePreview.AmendOnly;
+        Assert.IsNotNull(amend, review.UpdatePreview.AmendOnlyUnavailableReason);
+        Assert.IsNull(review.UpdatePreview.AmendOnlyUnavailableReason);
+        Assert.AreSame(review.UpdatePreview.Calculated, amend, "Reuse the exact already calculated saved runner.");
+        Assert.AreEqual(1, amendObservations);
+        Assert.AreEqual(0, admissions, "Identical admitted inputs do not need another fourteen-domain calculation.");
+        AssertAttributeCostAmend(amend);
+        Assert.AreEqual(amend.Before.Binding.CharacterDigest, amend.After.Binding.CharacterDigest);
+        Assert.AreEqual(amend.Before.Binding.AuxiliaryDigest, amend.After.Binding.AuxiliaryDigest);
+        var nativeRating = amend.After.Sections.Single(s => s.Section == CharacterRuleEffectSection.Skills)
+            .Values.Single(v => v.Metric == CharacterRuleEffectMetric.Rating);
+        Assert.AreEqual(CharacterRuleEffectValueState.Unavailable, nativeRating.State);
+        Assert.IsNull(nativeRating.Number, "A native language's unavailable numeric rating is not zero.");
+        Assert.IsFalse(string.IsNullOrWhiteSpace(nativeRating.UnavailableReason));
+        Assert.IsFalse(amend.IsComplete);
+        CollectionAssert.AreEqual(baseline.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+        Assert.AreEqual(0, f.Service.ListUpdateAlternatives(f.Owners.Capture(), f.Id).Count);
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_AmendOnly_isolates_incoming_skill_purchase_from_the_source_change()
+    {
+        using var f = new SavedRunner(false, createImport: sources =>
+        {
+            var character = XElement.Parse(CreatePriorityImport10101(sources,
+                fundAthletics: true, includeExplicitMember: true));
+            character.SetElementValue("karma", 100);
+            return character.ToString(SaveOptions.DisableFormatting);
+        });
+        var baseline = f.Export();
+        var incomingStore = FileWorkspaceStore.CreateWithRetainedRuleSources(f.State + "-incoming", f.Queries,
+            new FileWorkspaceStore.OriginTrustDomain(f.Trust));
+        var incomingService = new WorkspacePrivateRuleSourceClosureRestoreService(incomingStore, f.Owners,
+            f.Queries, reviewLifetime: TimeSpan.FromMinutes(30));
+        var stamp = f.Owners.Capture();
+        using (var import = incomingService.Review(stamp, baseline.ExportPrivateBytes(), baseline.Binding))
+            Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, incomingService.Confirm(import, true).Outcome);
+        var saved = incomingStore.WithCurrentRuleEnvironment(f.Owners, stamp, f.Id, (current, _) => current);
+        Assert.IsTrue(f.Owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var catalog = incomingStore.ReadWizardAdvancement(f.Owners, stamp, lease!, f.Id,
+                saved.ContentRevision, attributes: false);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, catalog.Outcome, catalog.Error);
+            var skill = catalog.ActiveSkills.Single(row => row.Name == "Pistols");
+            Assert.IsTrue(skill.CanAdvance);
+            var purchase = new WorkspaceActiveSkillAdvance(skill, skill.RuleDigest, true, Guid.NewGuid(),
+                new DateTime(2026, 12, 14, 12, 0, 0, DateTimeKind.Unspecified));
+            var request = new WorkspaceWizardRequest(f.Id, saved.ContentRevision,
+                WorkspaceWizardTransaction.OperationIdentity(f.Id, saved.ContentRevision, purchase), purchase);
+            var preview = incomingStore.PreviewWizardMutation(f.Owners, stamp, lease!, request);
+            Assert.AreEqual(WorkspaceWizardOutcome.Available, preview.Outcome, preview.Error);
+            Assert.IsNotNull(preview.Command);
+            var committed = incomingStore.CommitWizardMutation(f.Owners, stamp, lease!, preview.Command!);
+            Assert.AreEqual(WorkspaceWizardOutcome.Applied, committed.Outcome, committed.Error);
+        }
+        var incomingBaseline = incomingStore.ExportCurrentRuleEnvironmentClosure(f.Owners, stamp, f.Id,
+            WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, f.Resolver());
+        StageAttributeCostAmend(f);
+        var incoming = incomingStore.AuthorCurrentRuleEnvironmentUpdate(f.Owners, stamp, incomingBaseline.Binding, f.Resolver());
+        // The comparison must work from retained bytes, including recapturing the old character.
+        Directory.Move(f.Sources, f.Sources + "-offline");
+        using var review = f.Service.ReviewUpdate(stamp, incoming.ExportPrivateBytes(), incoming.Binding, f.Resolver());
+        Assert.IsNotNull(review.UpdatePreview, string.Join(",", review.Result.Blockers ?? []));
+        var complete = review.UpdatePreview.Calculated;
+        var amend = review.UpdatePreview.AmendOnly;
+        Assert.IsNotNull(complete);
+        Assert.IsNotNull(amend, review.UpdatePreview.AmendOnlyUnavailableReason);
+        Assert.IsNull(review.UpdatePreview.AmendOnlyUnavailableReason);
+        AssertAttributeCostAmend(complete);
+        AssertAttributeCostAmend(amend);
+        Assert.AreEqual(2m, PistolsRating(complete.Before));
+        Assert.AreEqual(3m, PistolsRating(complete.After));
+        Assert.AreEqual(2m, PistolsRating(amend.Before));
+        Assert.AreEqual(2m, PistolsRating(amend.After));
+        Assert.IsTrue(complete.Changes.Any(c => c.Section == CharacterRuleEffectSection.Skills
+            && c.Before?.Label == "Pistols" && c.Before.Metric == CharacterRuleEffectMetric.LearnedRating));
+        Assert.IsFalse(amend.Changes.Any(c => c.Section == CharacterRuleEffectSection.Skills));
+        Assert.AreEqual(complete.Before.Binding, amend.Before.Binding);
+        Assert.AreEqual(amend.Before.Binding.CharacterDigest, amend.After.Binding.CharacterDigest);
+        Assert.AreEqual(amend.Before.Binding.AuxiliaryDigest, amend.After.Binding.AuxiliaryDigest);
+        Assert.AreEqual(amend.Before.Binding.ContentRevision, amend.After.Binding.ContentRevision);
+        Assert.AreEqual(amend.Before.Binding.SavedRevision, amend.After.Binding.SavedRevision);
+        Assert.AreNotEqual(complete.Before.Binding.CharacterDigest, complete.After.Binding.CharacterDigest);
+        Assert.AreNotEqual(complete.Before.Binding.AuxiliaryDigest, complete.After.Binding.AuxiliaryDigest);
+        Assert.AreEqual(complete.After.Binding.RequiredPackageSetDigest, amend.After.Binding.RequiredPackageSetDigest);
+        CollectionAssert.AreEqual(complete.SourceChanges.ToArray(), amend.SourceChanges.ToArray());
+        AssertOriginalRuleUpdateDigest(review, incoming);
+        CollectionAssert.AreEqual(baseline.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+        Assert.AreEqual(0, f.Service.ListUpdateAlternatives(stamp, f.Id).Count);
+
+        static decimal? PistolsRating(CharacterRuleEffectProjection projection)
+            => projection.Sections.Single(s => s.Section == CharacterRuleEffectSection.Skills).Values
+                .Single(v => v.Label == "Pistols" && v.Metric == CharacterRuleEffectMetric.LearnedRating).Number;
+    }
+
+    [DataTestMethod]
+    [DataRow("cancel")]
+    [DataRow("source")]
+    [DataRow("expiry")]
+    public void AppliedAmend9976_AmendOnly_final_fences_refuse_changes_during_projection(string change)
+    {
+        using var f = new SavedRunner(false);
+        var baseline = f.Export();
+        StageAttributeCostAmend(f);
+        var clock = new ReviewClock();
+        var service = new WorkspacePrivateRuleSourceClosureRestoreService(f.Store, f.Owners, f.Queries,
+            clock, reviewLifetime: TimeSpan.FromMinutes(30));
+        using var cancellation = new CancellationTokenSource();
+        bool changed = false;
+        int thread = Environment.CurrentManagedThreadId;
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Chummer.Startup.Shell8910",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (Environment.CurrentManagedThreadId != thread || changed
+                    || activity.OperationName != "rule-update-amend-only") return;
+                changed = true;
+                if (change == "cancel") cancellation.Cancel();
+                else if (change == "expiry") clock.Now += TimeSpan.FromHours(1);
+                else StageAttributeCostAmend(f, 7);
+            }
+        };
+        ActivitySource.AddActivityListener(listener);
+        using var review = service.ReviewAuthoredUpdate(f.Owners.Capture(), baseline.Binding, f.Resolver(), cancellation.Token);
+        Assert.IsTrue(changed, "Exercise the final fence after amend-only calculation.");
+        Assert.IsNull(review.UpdatePreview, "Cancellation and stale inputs must refuse the whole review.");
+        if (change == "cancel") CollectionAssert.Contains(review.Result.Blockers!.ToArray(), "rule-update-canceled");
+        Assert.AreNotEqual(WorkspaceContinuationRestoreOutcome.Applied, service.Confirm(review, true).Outcome);
+        CollectionAssert.AreEqual(baseline.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+        Assert.AreEqual(0, service.ListUpdateAlternatives(f.Owners.Capture(), f.Id).Count);
+    }
+
+    [TestMethod]
+    public void AppliedAmend9976_AmendOnly_unowned_or_null_inputs_have_explicit_unavailable_coverage()
+    {
+        using var f = new SavedRunner(false);
+        var baseline = f.Export();
+        var decoded = WorkspacePrivateRuleSourceClosure.DecodeForRestore(baseline.ExportPrivateBytes(), baseline.Binding,
+            f.Queries, default);
+        Assert.IsTrue(PrivateCurrentRuleEnvironmentAdmission.TryAdmit(decoded, f.Queries, default,
+            out var admission, out var blockers), string.Join(",", blockers));
+        Assert.IsNotNull(admission);
+        var branch = admission.CompareCalculatedUpdateFrom(admission, default);
+        Assert.IsNotNull(branch);
+        Assert.IsNull(admission.CompareAmendOnlyFrom(admission, branch, out var reason, default));
+        Assert.AreEqual("amend-only-isolated-calculation-unavailable", reason);
+        Assert.IsNull(admission.CompareAmendOnlyFrom(null, null, out reason, default));
+        Assert.AreEqual("amend-only-isolated-calculation-unavailable", reason);
+        Assert.ThrowsExactly<OperationCanceledException>(() => admission.CompareAmendOnlyFrom(admission, branch,
+            out _, new CancellationToken(true)));
+        CollectionAssert.AreEqual(baseline.ExportPrivateBytes(), f.Export().ExportPrivateBytes());
+    }
+
+    private static void StageAttributeCostAmend(SavedRunner f, int multiplier = 6)
+    {
+        f.StageAmend();
+        string path = Path.Combine(f.Sources, "data", "settings-all-sources.xml");
+        var settings = XDocument.Load(path);
+        // The shared data contains a separate cost table per build method.
+        var priority = settings.Descendants("setting").Single(row =>
+            row.Element("id")?.Value == CharacterCreationBootstrapProfiles.PrioritySettingsProfileId);
+        priority.Elements("karmacost").Elements("karmaattribute").Single().Value =
+            multiplier.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        settings.Save(path);
+    }
+
+    private static void AssertAttributeCostAmend(CharacterRuleEffectComparisonDisplay display)
+    {
+        string body = new CharacterCareerAttributeIdentity("BOD", CharacterCareerAttributeKind.Normal).ToString();
+        var change = display.Changes.Single(c => c.Section == CharacterRuleEffectSection.Profile
+            && c.Before?.Entity == body && c.Before.Metric == CharacterRuleEffectMetric.KarmaCost);
+        Assert.AreEqual(CharacterRuleEffectValueState.Known, change.Before!.State);
+        Assert.AreEqual(CharacterRuleEffectValueState.Known, change.After!.State);
+        Assert.AreEqual(10m, change.Before.Number);
+        Assert.AreEqual(12m, change.After.Number);
+    }
+
+    // The pre-AmendOnly display shape is deliberately frozen here. New display
+    // fields must not change the existing review/confirmation hash contract.
+    private sealed record OriginalRuleUpdatePreview(WorkspaceCurrentRuleEnvironmentBinding Current,
+        WorkspaceCurrentRuleEnvironmentBinding Incoming, IReadOnlyList<string> Effects, string Explanation)
+    {
+        public CharacterRuleEffectComparisonDisplay? Calculated { get; init; }
+        public long? NewLocalRevision { get; init; }
+        public bool RestoresSavedAlternative { get; init; }
+    }
+
+    private static void AssertOriginalRuleUpdateDigest(WorkspacePrivateRuleSourceClosureRestoreReview review,
+        WorkspacePrivateRuleSourceClosure incoming)
+    {
+        var preview = review.UpdatePreview!;
+        var original = review.UpdateOriginal!;
+        string expected = CharacterCreationFinalizationDigest.Compute(new
+        {
+            Contract = "chummer.reviewed-rule-update/v1", Operation = review.OperationId, Owner = review.Owner,
+            Target = review.Result.Target, RecordDigest = review.TargetRecordDigest, Incoming = review.Binding,
+            Original = original.Binding, Decision = PrivateRuleUpdateOriginal.Decision,
+            IncomingBytes = Convert.ToHexStringLower(SHA256.HashData(incoming.ExportPrivateBytes())),
+            OriginalBytes = Convert.ToHexStringLower(SHA256.HashData(original.Bytes)),
+            Preview = new OriginalRuleUpdatePreview(preview.Current, preview.Incoming, preview.Effects, preview.Explanation)
+            {
+                Calculated = preview.Calculated, NewLocalRevision = preview.NewLocalRevision,
+                RestoresSavedAlternative = preview.RestoresSavedAlternative
+            },
+            LocalResolution = review.LocalResolution?.Binding, AlternativeOperation = review.AlternativeOperation
+        });
+        Assert.AreEqual(expected["sha256:".Length..], review.AdmissionDigest);
+    }
+
     [DataTestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -108,6 +349,7 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         Assert.AreEqual(before.Document.Content, candidate.ExportContinuation().Snapshot.Workspace.Document.Content);
         using var review = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), original.Binding, f.Resolver());
         Assert.IsNotNull(review.UpdatePreview, string.Join(",", review.Result.Blockers ?? []));
+        Assert.IsNotNull(review.UpdatePreview.AmendOnly, review.UpdatePreview.AmendOnlyUnavailableReason);
         Assert.IsTrue(review.UpdatePreview.NewLocalRevision is long newRevision && newRevision > before.ContentRevision);
         var result = f.Service.Confirm(review, true);
         Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, result.Outcome, string.Join(",", result.Blockers ?? []));
@@ -139,6 +381,7 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         using var restore = f.Service.ReviewUpdateAlternative(f.Owners.Capture(), f.Id,
             originalAlternative.OperationId, f.Resolver());
         Assert.IsNotNull(restore.UpdatePreview, string.Join(",", restore.Result.Blockers ?? []));
+        Assert.IsNotNull(restore.UpdatePreview.AmendOnly, restore.UpdatePreview.AmendOnlyUnavailableReason);
         Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, f.Service.Confirm(restore, true).Outcome);
         f.Reopen();
         Assert.AreEqual(10m, f.Quote());
@@ -177,6 +420,7 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         using (var wrongOwner = f.Service.ReviewAuthoredUpdate(owner, baseline.Binding, f.Resolver()))
         {
             Assert.IsNotNull(wrongOwner.UpdatePreview);
+            Assert.IsNotNull(wrongOwner.UpdatePreview.AmendOnly, wrongOwner.UpdatePreview.AmendOnlyUnavailableReason);
             f.Owners.Set(new OwnerScope("other-owner9976"));
             using var refused = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), baseline.Binding, f.Resolver());
             Assert.IsNull(refused.UpdatePreview);
@@ -196,6 +440,7 @@ public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
         using var stale = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), baseline.Binding, f.Resolver());
         using var current = f.Service.ReviewAuthoredUpdate(f.Owners.Capture(), baseline.Binding, f.Resolver());
         Assert.IsNotNull(stale.UpdatePreview);
+        Assert.IsNotNull(stale.UpdatePreview.AmendOnly, stale.UpdatePreview.AmendOnlyUnavailableReason);
         Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Applied, f.Service.Confirm(current, true).Outcome);
         var accepted = f.Export();
         Assert.AreNotEqual(WorkspaceContinuationRestoreOutcome.Applied, f.Service.Confirm(stale, true).Outcome);

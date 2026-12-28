@@ -368,8 +368,9 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             private const long MaximumRetainedBytes = 4 * 1024 * 1024;
             private readonly Dictionary<string, byte[]> encodings = new(ReferenceEqualityComparer.Instance);
             private long retainedBytes;
+            private bool refinedPrimingAttempted;
 
-            internal void Prime(string value) => _ = GetOrEncode(value);
+            internal void Prime(string value) => _ = GetOrEncode(value, refineAdmission: true);
 
             internal void Write(Utf8JsonWriter writer, string value)
             {
@@ -382,16 +383,34 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
                     writer.WriteRawValue(encoded, skipInputValidation: true);
             }
 
-            private byte[]? GetOrEncode(string value)
+            private byte[]? GetOrEncode(string value, bool refineAdmission = false)
             {
                 if (value.Length < MinimumLength) return null;
                 if (encodings.TryGetValue(value, out byte[]? encoded)) return encoded;
                 // Conservative admission covers UTF-16 keys plus worst-case
                 // default JSON escaping (six bytes per code unit), and quotes.
-                // A limit miss uses the ordinary writer without allocating a token.
-                if (encodings.Count >= MaximumEntries
-                    || 8L * value.Length + 2 > MaximumRetainedBytes - retainedBytes)
-                    return null;
+                if (encodings.Count >= MaximumEntries) return null;
+                long available = MaximumRetainedBytes - retainedBytes;
+                if (8L * value.Length + 2 > available)
+                {
+                    // Raw XML can exceed the worst-case admission estimate while
+                    // its mostly ASCII token still fits. Refine only the primed
+                    // immutable value, once per cache, without allocating a token
+                    // or revisiting any DTO getter/collection. A failed refinement
+                    // must not rescan the same large string on every input read.
+                    if (!refineAdmission || refinedPrimingAttempted
+                        || 3L * value.Length + 2 > available) return null;
+                    refinedPrimingAttempted = true;
+                    long upperBound = 2L * value.Length + 2;
+                    foreach (char character in value)
+                    {
+                        // Everything except unescaped ASCII keeps the six-byte
+                        // bound, including each half of a surrogate pair.
+                        upperBound += character <= 0x7f
+                            && !System.Text.Encodings.Web.JavaScriptEncoder.Default.WillEncode(character) ? 1 : 6;
+                        if (upperBound > available) return null;
+                    }
+                }
                 // No caller options, mutable graph, or JsonElement enters this
                 // cache. Identity is safe only because these keys are strings.
                 encoded = JsonSerializer.SerializeToUtf8Bytes<string>(value);
@@ -408,6 +427,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             {
                 encodings.Clear();
                 retainedBytes = 0;
+                refinedPrimingAttempted = false;
             }
         }
 

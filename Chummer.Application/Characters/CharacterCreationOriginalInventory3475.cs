@@ -211,27 +211,7 @@ internal sealed class CharacterCreationOriginalInventory3475
     {
         try
         {
-            // A second owner or changed child cannot hide behind an unchanged top
-            // owner ID. Compare the complete original subtrees, without filtering.
-            var ids = new HashSet<Guid>();
-            foreach (var guid in compiled.Descendants("guid"))
-                if (!Guid.TryParse(guid.Value, out var id) || id == Guid.Empty || !ids.Add(id)) return false;
-            foreach (string name in containers)
-            {
-                var target = compiled.Elements(name).ToArray();
-                if (target.Length > 1) return false;
-                foreach (var retained in original.Element(name)?.Elements() ?? [])
-                    if ((target.SingleOrDefault()?.Elements() ?? []).Count(candidate =>
-                        CharacterCreationOwnedGearGraph1233.GraphDigest(candidate)
-                            == CharacterCreationOwnedGearGraph1233.GraphDigest(retained)) != 1) return false;
-            }
-            // The current compiler replaces improvement containers. It may not
-            // obtain success by losing an original effect. Such originals remain
-            // unsupported unless the compiled graph really retains every row.
-            foreach (var group in (original.Element("improvements")?.Elements() ?? [])
-                .GroupBy(CharacterCreationOwnedGearGraph1233.GraphDigest))
-                if ((compiled.Element("improvements")?.Elements() ?? []).Count(row =>
-                    CharacterCreationOwnedGearGraph1233.GraphDigest(row) == group.Key) < group.Count()) return false;
+            if (!MatchesRetainedRows3475(original, compiled)) return false;
             if (!ReadCurrent(original, originalResolver, priorityGrants, loadoutValidation, out var before, sheets) || before != sourceDigest) return false;
             // Only the candidate sheet uses its separately issued exact reader.
             // Both original-source rechecks still use this proof's original
@@ -240,6 +220,48 @@ internal sealed class CharacterCreationOriginalInventory3475
                 && ReadCurrent(original, originalResolver, priorityGrants, loadoutValidation, out var after, sheets) && after == sourceDigest;
         }
         catch (Exception error) when (Malformed(error)) { return false; }
+    }
+
+    private static bool MatchesRetainedRows3475(XElement original, XElement compiled)
+    {
+        // A second owner or changed child cannot hide behind an unchanged top
+        // owner ID. Compare the complete original subtrees, without filtering.
+        var ids = new HashSet<Guid>();
+        foreach (var guid in compiled.Descendants("guid"))
+            if (!Guid.TryParse(guid.Value, out var id) || id == Guid.Empty || !ids.Add(id)) return false;
+        foreach (string name in containers)
+        {
+            var target = compiled.Elements(name).ToArray();
+            if (target.Length > 1) return false;
+            if (!HasRequiredRows(original.Element(name), target.SingleOrDefault(), repeatedEffects: false))
+                return false;
+        }
+        // Every original effect must survive, including repeated identical rows.
+        return HasRequiredRows(original.Element("improvements"), compiled.Element("improvements"), repeatedEffects: true);
+
+        static bool HasRequiredRows(XElement? source, XElement? candidate, bool repeatedEffects)
+        {
+            if (source is null || !source.HasElements) return true;
+            if (candidate is null) return false;
+
+            // Keep only the original digests. Many distinct additions may appear
+            // in the candidate. Hash each complete subtree once per comparison.
+            var remaining = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var row in source.Elements())
+            {
+                string digest = CharacterCreationOwnedGearGraph1233.GraphDigest(row);
+                if (!remaining.TryAdd(digest, 1) && repeatedEffects)
+                    remaining[digest] = checked(remaining[digest] + 1);
+            }
+            foreach (var row in candidate.Elements())
+            {
+                string digest = CharacterCreationOwnedGearGraph1233.GraphDigest(row);
+                if (!remaining.TryGetValue(digest, out int count)) continue;
+                if (count > 0) remaining[digest] = count - 1;
+                else if (!repeatedEffects) return false;
+            }
+            return remaining.Values.All(count => count == 0);
+        }
     }
 
     private static bool ReadCurrent(XElement root, ICharacterSourceDataResolver resolver,

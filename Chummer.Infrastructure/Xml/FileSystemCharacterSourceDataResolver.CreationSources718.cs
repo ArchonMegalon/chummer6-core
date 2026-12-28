@@ -314,10 +314,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 // Match the catalog's detached semantic header without changing retained XML.
                 var global = CreateCurrentCatalogHeader6247(headerSource, [container]);
                 var covered = new HashSet<XElement>();
-                // These detached rows belong only to this match. Normalize each
-                // on first comparison, preserving row order and duplicate matches.
-                // Do not retain a tree or an admission result across calls.
-                var comparisonRows = new XElement?[effectiveRows.Length];
+                // Build one structural lookup for this match, retaining ambiguity
+                // and original row identity. Every call still reads and normalizes
+                // its own effective rows; no tree or admission crosses this scope.
+                Dictionary<XElement, XElement?>? comparisonRows = null;
                 bool globalSeen = false;
                 foreach (var entry in input.Entries)
                 {
@@ -338,15 +338,29 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                         globalSeen = true;
                         continue;
                     }
-                    var matches = effectiveRows.Where((node, index) =>
-                        XNode.DeepEquals(comparisonRows[index] ??= CurrentCreationTree1949(node),
-                            candidate)).ToArray();
-                    if (matches.Length != 1 || !covered.Add(matches[0])) return false;
+                    comparisonRows ??= CreateCurrentCreationRowLookup1949(effectiveRows);
+                    if (!comparisonRows.TryGetValue(candidate, out var match)
+                        || match is null || !covered.Add(match)) return false;
                 }
                 return globalSeen && covered.Count == effectiveRows.Length && !_sourceInputs.HasSourceDrift;
             }
             catch (Exception error) when (error is System.Xml.XmlException or InvalidOperationException or ArgumentException)
             { return false; }
+        }
+
+        private static Dictionary<XElement, XElement?> CreateCurrentCreationRowLookup1949(IEnumerable<XElement> rows)
+        {
+            // Hashing only selects a bucket: XNode.EqualityComparer still uses
+            // full DeepEquals, including attributes, comments, CDATA and order.
+            var lookup = new Dictionary<XElement, XElement?>(XNode.EqualityComparer);
+            foreach (var row in rows)
+            {
+                var comparison = CurrentCreationTree1949(row);
+                // Equal rows (even the same reference twice) must stay ambiguous,
+                // matching the former full scan's matches.Length != 1 rejection.
+                if (!lookup.TryAdd(comparison, row)) lookup[comparison] = null;
+            }
+            return lookup;
         }
 
         private static XElement CurrentCreationTree1949(XElement node)

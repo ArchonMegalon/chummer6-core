@@ -164,6 +164,30 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
         WorkspacePayloadEnvelope envelope,
         WorkspaceDocumentFormat format)
     {
+        if (format == WorkspaceDocumentFormat.Json)
+        {
+            // Older HLO imports persisted XML with the source JSON label. This
+            // recovery applies only to proven canonical SR6 XML, never raw JSON.
+            const string error = "Legacy JSON-labelled workspace is not canonical SR6 XML.";
+            if (envelope.RulesetId != RulesetId || envelope.SchemaVersion != SchemaVersion
+                || envelope.PayloadKind != PayloadKind)
+                throw new InvalidOperationException(error);
+
+            try
+            {
+                if (WorkspaceRulesetDetection.ReadCharacterXmlMetadata(
+                        envelope.Payload, 64 * 1024 * 1024).RulesetId != RulesetId
+                    || !Validate(envelope).IsValid)
+                    throw new InvalidOperationException(error);
+            }
+            catch (System.Xml.XmlException exception)
+            {
+                throw new InvalidOperationException(error, exception);
+            }
+
+            format = WorkspaceDocumentFormat.NativeXml;
+        }
+
         string xml = ToXmlContent(envelope.Payload, format);
         byte[] contentBytes = NativeWorkspaceXml.EncodeForDownload(xml);
         string contentBase64 = Convert.ToBase64String(contentBytes);

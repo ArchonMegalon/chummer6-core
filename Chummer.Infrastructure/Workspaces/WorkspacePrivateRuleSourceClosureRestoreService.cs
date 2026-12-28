@@ -58,6 +58,44 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
                 previous._current, previous._capture, _current, _capture, _queries, cancellationToken)
             : null;
 
+    internal CharacterRuleEffectComparisonDisplay? CompareAmendOnlyFrom(
+        PrivateCurrentRuleEnvironmentAdmission? previous, CharacterCurrentRuleEffectComparison? branch,
+        out string? unavailableReason, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        unavailableReason = "amend-only-isolated-calculation-unavailable";
+        if (previous is null || branch is null
+            || _operationObservation is not { } after || previous._operationObservation is not { } before
+            || !ReferenceEquals(after.Operation, before.Operation)
+            || !Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.HasIsolatedOperationEnvironment3287)
+            return null;
+        // Keep the existing operation's exact witnesses, owner and expiry fences.
+        // Only its concrete detached issuers can lend retained inputs to this display.
+        after.Operation.Validate(after, cancellationToken);
+        before.Operation.Validate(before, cancellationToken);
+        CharacterCreationRuleSourceCapture? temporaryCapture = null;
+        try
+        {
+            var display = _execution.CompareAmendOnlyFrom(previous._execution, branch,
+                out unavailableReason, out temporaryCapture, cancellationToken);
+            after.Operation.Validate(after, cancellationToken);
+            before.Operation.Validate(before, cancellationToken);
+            if (!Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.HasIsolatedOperationEnvironment3287)
+            {
+                unavailableReason = "amend-only-isolated-calculation-unavailable";
+                return null;
+            }
+            return display;
+        }
+        finally
+        {
+            // A recapture, when needed, owns independent bytes and never escapes the
+            // synchronous calculation. Do not retire either admitted branch's capture.
+            if (temporaryCapture is not null)
+                Chummer.Infrastructure.Xml.FileSystemCharacterSourceDataResolver.RetireOperationInputs3287(temporaryCapture);
+        }
+    }
+
     private PrivateCurrentRuleEnvironmentAdmission(WorkspaceStoredDocument current,
         CharacterCreationRuleSourceCapture capture, ICharacterFileQueries queries,
         CharacterCurrentRuleEnvironmentExecution execution, IReadOnlyList<string> diagnostics,
@@ -212,10 +250,12 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
 
         // Immutable decoded archives belong only to this display invocation.
         // Every borrower supplies freshly read bytes and the complete validated
-        // reference. A frozen runner can repeatedly read its original and current
-        // catalogs; retain at most two, each at most 8 MiB. Additional history,
-        // larger archives and sourcebook envelopes keep the ordinary decode path.
+        // reference. Before a display loan is attached, retain at most two
+        // catalogs, each at most 8 MiB; the loan absorbs these into its budget.
+        // Other history, larger archives and sourcebook envelopes keep the
+        // ordinary decode path.
         // No resolver or authority is cached, and no lifetime is extended.
+        internal FileWorkspaceStore.RetainedRuleSourceWorkspace.ConditionReadCaptureLoan? ConditionLoan { get; set; }
         private const int MaximumDecodedCaptures8168 = 2;
         private const int MaximumDecodedCaptureBytes8168 = 8 * 1024 * 1024;
         private readonly Dictionary<string, (CharacterCreationRetainedRuleSourceReference Reference,
@@ -252,7 +292,9 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
             RequireCaptureOwner8168(owner, id, queries);
             // Only the store's closed import factory reaches this method. Keep
             // sourcebook envelopes and large archives on their ordinary path.
-            if (capture.SourcebookSelection is not null || freshlyReadBytes.Length > MaximumDecodedCaptureBytes8168)
+            // An owned display loan is the evaluation's sole capture budget.
+            if (ConditionLoan is { RetainsDisplayCaptures: true }
+                || capture.SourcebookSelection is not null || freshlyReadBytes.Length > MaximumDecodedCaptureBytes8168)
                 return;
             if (_decodedCaptures8168.ContainsKey(reference.CaptureDigest) || freshlyReadBytes.Length != reference.ByteLength
                 || capture.IntegrityDigest != reference.CaptureDigest)
@@ -262,6 +304,18 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
             }
             if (_decodedCaptures8168.Count >= MaximumDecodedCaptures8168) return;
             _decodedCaptures8168.Add(reference.CaptureDigest, (reference, freshlyReadBytes.ToArray(), capture));
+        }
+
+        internal void TransferDecodedCaptures8168(FileWorkspaceStore.RetainedRuleSourceWorkspace recovery)
+        {
+            if (ConditionLoan is not { RetainsDisplayCaptures: true } loan)
+                throw WorkspacePrivateRuleSourceClosure.Rejected();
+            try
+            {
+                foreach (var decoded in _decodedCaptures8168.Values)
+                    loan.RememberDisplayCapture(recovery, decoded.Reference, decoded.Bytes, decoded.Capture);
+            }
+            finally { ClearDecodedCapture8168(); }
         }
 
         private void ClearDecodedCapture8168()
@@ -374,7 +428,48 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
                 ? execution.RevalidateFrozenTransaction(current, capture, queries, cancellationToken)
                 : execution.RevalidateDisplayObservation(current, capture, queries, cancellationToken);
 
-        public void Dispose() { _active = false; _observations.Clear(); ClearDecodedCapture8168(); }
+        // A condition pair carries only private calculation evidence and detached
+        // identity bytes. It never carries this read, its complete record, decoded
+        // archive cache or capture loan into the next workspace lease.
+        internal ConditionPreviewCalculation? CaptureConditionPreviewCalculation(CancellationToken cancellationToken)
+        {
+            _readCancellation.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_active || _observations.Count != 1) return null;
+            var observation = _observations[0];
+            return observation.Result.Execution?.CanRetainConditionPreviewCalculation(cancellationToken) == true
+                ? new(_owner, _recordDigest, _queries, _environment.ToArray(), observation.Current.ToArray(), observation.Result)
+                : null;
+        }
+
+        internal sealed class ConditionPreviewCalculation(string owner, string recordDigest, ICharacterFileQueries queries,
+            byte[] environment, byte[] current, CharacterCurrentRuleEnvironmentAdmissionResult result)
+        {
+            internal void LendTo(CurrentReadEvaluation read, CancellationToken cancellationToken)
+            {
+                read._readCancellation.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!read._active || read._observations.Count != 0 || read._completeRead is null
+                    || owner != read._owner || recordDigest != read._recordDigest || !ReferenceEquals(queries, read._queries)
+                    || !environment.AsSpan().SequenceEqual(read._environment)
+                    || !current.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(read._completeRead, ReadSnapshotOptions8170)))
+                {
+                    read.Dispose();
+                    throw WorkspacePrivateRuleSourceClosure.Rejected();
+                }
+                // Evaluate still requires the fresh, fully validated stored result
+                // and recovered source bytes, then revalidates the private issuer.
+                read._observations.Add((current, result));
+            }
+        }
+
+        public void Dispose()
+        {
+            _active = false;
+            ConditionLoan?.Dispose();
+            _observations.Clear();
+            ClearDecodedCapture8168();
+        }
     }
 
     internal CharacterCreationFoundationFinalizationPreview? QuoteLifeModuleFinalization(
@@ -397,14 +492,16 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
 
     internal static bool TryAdmit(WorkspacePrivateRuleSourceClosure.Decoded decoded, ICharacterFileQueries queries,
         CancellationToken cancellationToken, out PrivateCurrentRuleEnvironmentAdmission? admission, out IReadOnlyList<string> blockers,
-        RestoreSemanticOperation3287? operation = null, RestoreSemanticRole3287 role = RestoreSemanticRole3287.Incoming)
+        RestoreSemanticOperation3287? operation = null, RestoreSemanticRole3287 role = RestoreSemanticRole3287.Incoming,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? incoming = null)
     {
         admission = null;
         blockers = [];
         using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(decoded, queries);
+        using var projection = incoming?.Bind(decoded, recovery, cancellationToken);
         return decoded.CurrentEnvironment is not { } environment || TryAdmit(decoded.Snapshot,
             decoded.Captures[environment.CaptureDigest], environment, queries, cancellationToken, out admission, out blockers,
-            null, operation, role, recovery);
+            null, operation, role, (ICharacterCreationRuleSourceRecovery?)projection ?? recovery);
     }
 }
 
@@ -471,8 +568,9 @@ internal sealed class PrivateClosureRestoreAdmission : IDisposable
     private readonly CancellationToken _cancellation;
     private readonly DateTimeOffset _expires;
     private bool _disposed;
-    // Computation only, confined to this Confirm invocation and a missing target.
+    // Computation only, confined to this Confirm for a new target or local source capture.
     internal RestoreSemanticOperation3287? NewWorkspaceStorageSemantics { get; init; }
+    internal WorkspacePrivateRuleSourceClosure.IncomingCompletion? LocalCompletion { get; init; }
     // Native first-use immediately follows Confirm with its admitted Play read.
     // That read must match Receipt before returning any authority to the caller.
     internal bool DeferLocalCaptureReopen { get; init; }
@@ -722,8 +820,10 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                 using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
                 captured = bytes.ToArray();
                 WorkspacePrivateRuleSourceClosure.Decoded candidate;
+                using var incoming = captureOnly && !roaming && !deferLocalCaptureAdmission
+                    ? new WorkspacePrivateRuleSourceClosure.IncomingCompletion(Normalize(owner.Owner), _queries) : null;
                 using (PortableReviewTimings1810.StartActivity("portable-core-decode"))
-                    candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(captured, expected, _queries, cancellationToken);
+                    candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(captured, expected, _queries, cancellationToken, incoming);
                 if (includePreview)
                 {
                     using var previewTiming = PortableReviewTimings1810.StartActivity("portable-core-preview");
@@ -741,9 +841,11 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                 {
                     bool admitted;
                     using (PortableReviewTimings1810.StartActivity("portable-core-admission"))
-                        admitted = PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out current, out blockers);
+                        admitted = PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out current, out blockers,
+                            incoming: incoming);
                     if (!admitted) return DeniedMany(blockers);
                 }
+                incoming?.Dispose();
                 // This flag selects target policy only. It never grants execution;
                 // Confirm always decodes and admits the captured bytes afresh.
                 bool hasCurrentEnvironment = deferLocalCaptureAdmission
@@ -922,8 +1024,12 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                 if (review.AuthoredSource is { } authoredSource && !authoredSource.IsCurrent(cancellationToken))
                     return NoWrite(new(WorkspaceContinuationRestoreOutcome.Conflict,
                         Blockers: ["rule-update-staged-source-changed"]));
-                var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, review.Binding, _queries, cancellationToken);
-                if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out var current, out var blockers, semantics))
+                using var incoming = review.CaptureOnly && review.UpdateOriginal is null && review.AuthoredSource is null
+                    && review.LocalResolution is null && review.RoamingBaseDigest == review.Binding.ContinuationDigest
+                    ? new WorkspacePrivateRuleSourceClosure.IncomingCompletion(Normalize(review.Owner.Owner), _queries) : null;
+                var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, review.Binding, _queries, cancellationToken, incoming);
+                if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, _queries, cancellationToken, out var current, out var blockers,
+                        semantics, incoming: incoming))
                     return NoWrite(new(WorkspaceContinuationRestoreOutcome.Rejected, Blockers: blockers));
                 PrivateCurrentRuleEnvironmentAdmission? originalAdmission = null;
                 if (originalCopy is { } original)
@@ -987,6 +1093,7 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                     current, originalAdmission, originalCopy, local, bytes, chosenAdmission, publicationExpires)
                 {
                     DeferLocalCaptureReopen = deferLocalCaptureReopen,
+                    LocalCompletion = review.Result.Target!.Exists && current is not null ? incoming : null,
                     // A first local source freeze also writes one exact incoming record.
                     // Reuse only that record's deterministic storage calculation between
                     // the write checks; owner, target, archive and publication fences still

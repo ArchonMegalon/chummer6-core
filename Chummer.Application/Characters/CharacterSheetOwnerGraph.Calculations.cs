@@ -42,7 +42,8 @@ internal sealed partial class CharacterSheetOwnerGraph
             AugmentedMaximumModifier: Rounded("Attribute", name, "augmax")));
     }
 
-    internal CharacterSheetConditionValues Condition(IReadOnlyDictionary<string, int> attributes, decimal essence)
+    internal CharacterSheetConditionValues Condition(IReadOnlyDictionary<string, int> attributes, decimal essence,
+        bool projectUninjured = false)
     {
         // Saved DEP/zero physical ranges must never fall through to BOD/WIL
         // monitors, biological recovery or stun-to-physical overflow. The next
@@ -54,7 +55,10 @@ internal sealed partial class CharacterSheetOwnerGraph
         int stun = checked(8 + (will + 1) / 2 + Rounded("StunCM"));
         int threshold = checked(3 + Rounded("CMThreshold"));
         Need(physical >= 0 && stun >= 0 && threshold > 0, "condition-monitor-range", "condition");
-        int filledPhysical = Int(root, "physicalcmfilled", 0), filledStun = Int(root, "stuncmfilled", 0);
+        // The uninjured projection has already validated the original scalars.
+        // Play overlays the observed damage once, after source reconciliation.
+        int filledPhysical = projectUninjured ? 0 : Int(root, "physicalcmfilled", 0);
+        int filledStun = projectUninjured ? 0 : Int(root, "stuncmfilled", 0);
         Need(filledPhysical >= 0 && filledStun >= 0, "negative-wounds", "condition");
         decimal offset = Channel("CMThresholdOffset"), shared = Channel("CMSharedThresholdOffset");
         bool ignoreP = Has("IgnoreCMPenaltyPhysical"), ignoreS = Has("IgnoreCMPenaltyStun");

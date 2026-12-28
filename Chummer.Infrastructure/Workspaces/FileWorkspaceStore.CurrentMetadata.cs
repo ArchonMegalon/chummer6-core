@@ -50,7 +50,7 @@ public sealed partial class FileWorkspaceStore : IWorkspaceCurrentMetadataStoreC
             }
             var updated = codec.UpdateMetadata(envelope, command);
             _ = codec.ParseSummary(updated);
-            _ = codec.Validate(updated);
+            if (!codec.Validate(updated).IsValid) return Refused(WorkspaceOperationOutcome.Corrupt);
             if (codec.ParseSection("profile", updated) is not CharacterProfileSection profile)
                 return Refused(WorkspaceOperationOutcome.Corrupt);
             // Preserve all envelope identity, auxiliary history and nonmetadata bytes supplied by Core.

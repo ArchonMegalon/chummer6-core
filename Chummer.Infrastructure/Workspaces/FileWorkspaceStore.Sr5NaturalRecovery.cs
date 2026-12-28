@@ -70,7 +70,7 @@ public sealed partial class FileWorkspaceStore : ICharacterSr5NaturalRecoverySto
                 using var admission = new NaturalRecoveryWriteAdmission(this, path, record, null,
                     saved with { Document = document, ContentRevision = operation.RecordedRevision,
                         SavedRevision = operation.RecordedRevision }, null,
-                    reuseFrozenEvaluation: false, reuseFrozenPreparationEvaluation: false);
+                    reuseFrozenEvaluation: false, reuseFrozenPreparationEvaluation: false, cancellationToken: token);
                 WriteRecordAtomically(path, record, WorkspaceWriteDisposition.ReplaceExisting, beforeTargetReplace: () =>
                 {
                     token.ThrowIfCancellationRequested();

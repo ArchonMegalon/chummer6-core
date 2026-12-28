@@ -927,11 +927,17 @@ public sealed partial class FileWorkspaceStore :
         StarterDraftWriteAdmission? starterDraft = null,
         InitiationWriteAdmission5722? initiationAdmission = null,
         CharacterCreationCampaignExecutionContext? completionCampaign = null,
-        CompletionReadbackHandoff? completionReadback = null)
+        CompletionReadbackHandoff? completionReadback = null,
+        LeasedCompletionProjection? completionProjection = null,
+        ConditionTransferWriteAdmission? conditionTransferAdmission = null)
     {
         cancellation.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
         EnsurePathContained(_stateDirectory, normalizedPath, "workspace target");
+        if (ConditionTransferAdmissionFor(normalizedPath) is { } activeCondition
+            && !ReferenceEquals(activeCondition, conditionTransferAdmission))
+            throw new IOException("condition_transfer_write_admission_not_owned");
+        conditionTransferAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
         var wizardAdmission = WizardAdmissionFor(normalizedPath) is { OwnsPublication: true } wizard ? wizard : null;
         wizardAdmission?.Claim(this, normalizedPath, record, disposition, beforeTargetReplace is not null);
         freeSpriteConversionAdmission?.Claim(this, normalizedPath, record, disposition, admittedFreeSpriteConversionReceipt);
@@ -941,8 +947,8 @@ public sealed partial class FileWorkspaceStore :
             ? PinWindowsRuleUpdateDirectory(RuleUpdateDirectory(closureAdmission.Owner.Owner,
                 closureAdmission.Target.WorkspaceId, create: false)) : null;
         record = PreserveRetainedRuleSources(normalizedPath, record, disposition, closureAdmission,
-            freeSpriteConversionAdmission, starterDraft, initiationAdmission);
-        ValidateConditionTransferWrite(normalizedPath, record, disposition);
+            freeSpriteConversionAdmission, starterDraft, initiationAdmission, conditionTransferAdmission);
+        ValidateConditionTransferWrite(normalizedPath, record, disposition, conditionTransferAdmission);
         ValidateAugmentationWrite(normalizedPath, record, disposition, admittedAugmentationReceipt);
         ValidateCreationAugmentationWrite(normalizedPath, record, disposition, admittedCreationAugmentationReceipt,
             logicalLastUpdatedUtc, continuationAdmission, closureAdmission);
@@ -961,55 +967,67 @@ public sealed partial class FileWorkspaceStore :
         ValidateSustainedWrite(normalizedPath, careerOriginal, record);
         ValidateGearSaleWrite(normalizedPath, careerOriginal, record);
         ValidateSpecializationWrite(normalizedPath, careerOriginal, record);
-        using var recovery = OpenWriteRuleSources(normalizedPath, record, cancellation, rewardAdmission, wizardAdmission, closureAdmission?.NewWorkspaceStorageSemantics);
+        using var recovery = OpenWriteRuleSources(normalizedPath, record, cancellation, rewardAdmission, wizardAdmission,
+            closureAdmission?.NewWorkspaceStorageSemantics, closureAdmission?.LocalCompletion, completionProjection);
         bool campaignTagged = record.AuxiliaryState?.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null;
         ICharacterCreationRuleSourceRecovery? authorityRecovery =
             CharacterCreationCompletionTransaction.BindCompletionWriteRecovery(this, completionCampaign, recovery);
         // Historical validation always uses the private committed observation.
         // Live Apply authority is checked by the caller's precommit callback.
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
-        if (!TryMaterializeRecord(record, out var candidate, out var candidateRevision, out _, out _))
+        if (!TryMaterializeRecord(record, out var candidate, out var candidateRevision, out var candidateSaved, out bool candidateMigration))
             throw new IOException("Completion result does not match its archived identity.");
-        bool validateShape = recovery is not null || campaignTagged;
-        // Only a later native V4 completion can share this call's archive
-        // projection with its current identity check. The combined validator
-        // also binds the exact document, archive and receipt; nothing is cached.
-        bool validateTogether = validateShape && disposition == WorkspaceWriteDisposition.ReplaceExisting
-            && candidate.RulesetId == "sr5"
-            && candidate.AuxiliaryState is
-            {
-                CharacterCreationFinalizationArchive.CompletionAuthority.Schema: CharacterCreationCompletionAuthority.SchemaV4,
-                CharacterCreationFinalizationReceipts: { Count: 1 } completionReceipts,
-                CharacterCreationCompletionDrafts: null,
-                CharacterCreationFoundationDraft: null,
-                CharacterCreationPrerequisiteDraft: null,
-                CharacterCreationAttributesDraft: null,
-                CharacterCreationSkillsDraft: null,
-                CharacterCreationMagicResonanceDraft: null,
-                CharacterCreationQualitiesDraft: null,
-                CharacterCreationResourcesDraft: null,
-                CharacterCreationGearDraft: null,
-                CharacterCreationContactsDraft: null,
-                CharacterCreationLifestylesDraft: null,
-                CharacterCreationLoadoutDraft: null,
-                CharacterCreationAugmentationDraft: null,
-                Sr6CreationFinalizationArchive: null
-            }
-            && completionReceipts[0]?.Receipt is { CompletionAuthorityDigest: not null } completionReceipt
-            && candidateRevision > completionReceipt.ContentRevision;
-        if ((!validateTogether && !CharacterCreationCompletionTransaction.IsValidCurrentDocument(candidate, candidateRevision, authorityRecovery))
-            || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(candidate, candidateRevision))
-            throw new IOException("Completion result does not match its archived identity.");
-        if (validateShape)
+        using var storedProjection = ReferenceEquals(authorityRecovery, recovery)
+            ? recovery?.BindLocalProjection(closureAdmission?.LocalCompletion, candidate, candidateRevision, candidateSaved, cancellation)
+            : null;
+        if (storedProjection is not null) authorityRecovery = storedProjection;
+        // Verified Apply/readback and local-capture authority keep precedence.
+        // This explicitly supplied calculation grants no publication authority.
+        using (var leasedProjection = ReferenceEquals(authorityRecovery, recovery)
+            ? completionProjection?.Bind(record, candidate, recovery, cancellation, candidateMigration) : null)
         {
-            var workspaceId = record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
-                : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId;
-            if (!(validateTogether
-                    ? WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
-                        workspaceId, candidateRevision, candidate, authorityRecovery, cancellation)
-                    : WorkspaceAuxiliaryStateIntegrity.IsValidShape(
-                        workspaceId, candidateRevision, candidate.AuxiliaryState, authorityRecovery, cancellation)))
+            var validationRecovery = (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? authorityRecovery;
+            bool validateShape = recovery is not null || campaignTagged;
+            // Only a later native V4 completion can share this call's archive
+            // projection with its current identity check. The combined validator
+            // still binds the exact document, archive and receipt on every call.
+            bool validateTogether = validateShape && disposition == WorkspaceWriteDisposition.ReplaceExisting
+                && candidate.RulesetId == "sr5"
+                && candidate.AuxiliaryState is
+                {
+                    CharacterCreationFinalizationArchive.CompletionAuthority.Schema: CharacterCreationCompletionAuthority.SchemaV4,
+                    CharacterCreationFinalizationReceipts: { Count: 1 } completionReceipts,
+                    CharacterCreationCompletionDrafts: null,
+                    CharacterCreationFoundationDraft: null,
+                    CharacterCreationPrerequisiteDraft: null,
+                    CharacterCreationAttributesDraft: null,
+                    CharacterCreationSkillsDraft: null,
+                    CharacterCreationMagicResonanceDraft: null,
+                    CharacterCreationQualitiesDraft: null,
+                    CharacterCreationResourcesDraft: null,
+                    CharacterCreationGearDraft: null,
+                    CharacterCreationContactsDraft: null,
+                    CharacterCreationLifestylesDraft: null,
+                    CharacterCreationLoadoutDraft: null,
+                    CharacterCreationAugmentationDraft: null,
+                    Sr6CreationFinalizationArchive: null
+                }
+                && completionReceipts[0]?.Receipt is { CompletionAuthorityDigest: not null } completionReceipt
+                && candidateRevision > completionReceipt.ContentRevision;
+            if ((!validateTogether && !CharacterCreationCompletionTransaction.IsValidCurrentDocument(candidate, candidateRevision, validationRecovery))
+                || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(candidate, candidateRevision))
                 throw new IOException("Completion result does not match its archived identity.");
+            if (validateShape)
+            {
+                var workspaceId = record.RetainedRuleSources is { } manifest ? new CharacterWorkspaceId(manifest.WorkspaceId)
+                    : candidate.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt.WorkspaceId;
+                if (!(validateTogether
+                        ? WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
+                            workspaceId, candidateRevision, candidate, validationRecovery, cancellation)
+                        : WorkspaceAuxiliaryStateIntegrity.IsValidShape(
+                            workspaceId, candidateRevision, candidate.AuxiliaryState, validationRecovery, cancellation)))
+                    throw new IOException("Completion result does not match its archived identity.");
+            }
         }
         using var completionObservation = completionReadback is null
             || disposition != WorkspaceWriteDisposition.ReplaceExisting || beforeTargetReplace is null ? null
@@ -1090,7 +1108,8 @@ public sealed partial class FileWorkspaceStore :
             // and exact reward writes receive their mandatory fresh pair below;
             // evaluating the proposed reward environment here as well is redundant.
             if (freeSpriteConversionAdmission is null && rewardAdmission?.Current is null && wizardAdmission is null)
-                RevalidateCurrentEnvironmentForWrite(record, recovery, cancellation, closureAdmission?.NewWorkspaceStorageSemantics);
+                RevalidateCurrentEnvironmentForWrite(record, recovery, cancellation,
+                    closureAdmission?.NewWorkspaceStorageSemantics, closureAdmission?.LocalCompletion, completionProjection);
             PreserveGearOriginalsBeforeReplacement(normalizedPath, record, disposition);
             PreserveGearSaleOriginalsBeforeReplacement(normalizedPath, record, disposition);
             PreserveSpecializationOriginalsBeforeReplacement(normalizedPath, record, disposition);
@@ -1101,7 +1120,7 @@ public sealed partial class FileWorkspaceStore :
             // Store-owned and mandatory for the single claimed reward publication.
             // This still freshly evaluates both before and after environments.
             rewardAdmission?.ValidateFinalFence(record);
-            ConditionTransferAdmissionFor(normalizedPath)?.ValidateFinalFence(record);
+            conditionTransferAdmission?.ValidateFinalFence(record);
             ConditionHealingAdmissionFor5460(normalizedPath)?.Validate(record);
             RevalidateGearEquipmentForWrite(normalizedPath, record);
             SustainedAdmissionFor(normalizedPath)?.ValidateFinalFence(record);
@@ -1138,6 +1157,16 @@ public sealed partial class FileWorkspaceStore :
                 {
                     initiationAdmission.ValidateFinalFence(record);
                     cancellation.ThrowIfCancellationRequested();
+                }
+                // Recovery's source/record callbacks can cancel after its opening
+                // fence. Observe that cancellation before the atomic commit only.
+                NaturalRecoveryAdmissionFor(normalizedPath)?.ThrowIfCancellationRequested();
+                // Invariant: after the last owner callback, verify live storage
+                // and the exact serialized publication, then replace without a hook.
+                if (conditionTransferAdmission is not null)
+                {
+                    conditionTransferAdmission.ValidatePublicationFence(record);
+                    ValidateConditionTransferStagedFile(tempPath, serialized, committedAtUtc);
                 }
                 File.Replace(tempPath, normalizedPath, destinationBackupFileName: null);
             }
@@ -1197,6 +1226,25 @@ public sealed partial class FileWorkspaceStore :
                     DeleteRegularFileIfPresent(stagedClosureSlot, "workspace staged closure slot");
             }
         }
+    }
+
+    private static void ValidateConditionTransferStagedFile(string path, byte[] serialized, DateTimeOffset committedAtUtc)
+    {
+        // Inspect only: rewriting bytes or repairing metadata here could modify
+        // another file through a substituted hardlink. Portable path checks do
+        // not prove inode identity/link count or close concurrent same-UID races.
+        ThrowIfLinkOrReparsePoint(path, "workspace temporary file");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length != serialized.LongLength)
+            throw new IOException("condition_transfer_staged_record_changed");
+        byte[] bytes = new byte[serialized.Length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1 || stream.Length != serialized.LongLength
+            || !bytes.AsSpan().SequenceEqual(serialized)
+            || File.GetLastWriteTimeUtc(path) != committedAtUtc.UtcDateTime
+            || (!OperatingSystem.IsWindows() && File.GetUnixFileMode(path) != SecureFileMode))
+            throw new IOException("condition_transfer_staged_record_changed");
+        ThrowIfLinkOrReparsePoint(path, "workspace temporary file");
     }
 
     [Obsolete("Use Delete with an expected content revision.")]
@@ -1504,7 +1552,9 @@ public sealed partial class FileWorkspaceStore :
         NativePlayReadback1414? nativePlayRead = null,
         bool checkpointRead = false,
         CompletionReadbackHandoff? completionReadback = null,
-        CurrentDisplayObservation6178? displayObservation = null)
+        CurrentDisplayObservation6178? displayObservation = null,
+        PrivateClosureRestoreAdmission? localCapture = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         using var openTiming = StartupActivities8910.StartActivity("workspace-open");
         using var completionRead = completionReadback?.Open(this, owner, id, path);
@@ -1621,7 +1671,8 @@ public sealed partial class FileWorkspaceStore :
         RetainedRuleSourceWorkspace? recovered;
         nativePlayRead?.ValidateRecord(owner, id, record, currentRead, sessionPlayRead, ordinaryRosterRead);
         try { recovered = OpenRecordRuleSources(owner, id, record, reuseCurrentCaptureForRead: reuseCurrentCaptureForRead,
-            currentRead: currentRead, cancellation: cancellation, newWorkspaceStorageSemantics: nativePlayRead?.Semantics); }
+            currentRead: currentRead, cancellation: cancellation, newWorkspaceStorageSemantics: nativePlayRead?.Semantics,
+            completionProjection: completionProjection); }
         catch (Exception error) when (IsRetainedRuleSourceFailure(error)) { return CorruptRead(); }
         // Only the closed display operation may extend this recovery lifetime
         // through projection. Other readers retain their existing ownership.
@@ -1634,8 +1685,18 @@ public sealed partial class FileWorkspaceStore :
         using var completionRecovery = requiresLegacyMigration ? null : completionRead?.Bind(record, recovery);
         using var displayRecovery = displayObservation?.BindCompletionArchive(owner, record, document, recovery,
             requiresLegacyMigration, cancellation);
+        using var localProjection = !requiresLegacyMigration && privateClosureRead && continuationRead
+            && localCapture is { CaptureOnly: true, LocalCompletion: { } local, Target: { Exists: true } target }
+            && record.RetainedRuleSources is { CurrentEnvironment: null, PrivateClosureBinding: null }
+            && target.WorkspaceId == id && target.IncarnationId == localHistory.IncarnationId
+            && target.SlotGeneration == ReadContinuationSlotUnderLease(path)
+            && local.MatchesTimestamp(persistedLastUpdatedUtc)
+            && CharacterCreationFinalizationDigest.Compute(record) == localCapture.TargetRecordDigest
+                ? local.BindLocalRecord(owner, id, _retainedCharacterQueries, document, contentRevision, savedRevision, recovery, cancellation)
+                : null;
         ICharacterCreationRuleSourceRecovery? authorityRecovery =
-            (ICharacterCreationRuleSourceRecovery?)completionRecovery ?? (ICharacterCreationRuleSourceRecovery?)displayRecovery ?? recovery;
+            (ICharacterCreationRuleSourceRecovery?)completionRecovery ?? (ICharacterCreationRuleSourceRecovery?)displayRecovery
+            ?? (ICharacterCreationRuleSourceRecovery?)localProjection ?? recovery;
         using var augmentationTiming = StartupActivities8910.StartActivity("record-augmentation-ledger");
         using var historyValidation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         if (!TryReadAugmentationLedger(document.Content, contentRevision, out _, id.Value))
@@ -1662,15 +1723,20 @@ public sealed partial class FileWorkspaceStore :
             }
             : null;
         WorkspaceStoredDocument? provenObservation = null;
-        if (validateHistory
-            && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
-                || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, authorityRecovery,
-                    completedObservation, out provenObservation)
-                || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
-                || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
-                || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
+        using (var leasedProjection = validateHistory && ReferenceEquals(authorityRecovery, recovery)
+            ? completionProjection?.Bind(record, document, recovery, cancellation, requiresLegacyMigration) : null)
         {
-            return CorruptRead();
+            var validationRecovery = (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? authorityRecovery;
+            if (validateHistory
+                && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
+                    || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, validationRecovery,
+                        completedObservation, out provenObservation)
+                    || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
+                    || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
+                    || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
+            {
+                return CorruptRead();
+            }
         }
 
         if (localHistory.LocalAdoption is { } adoption)

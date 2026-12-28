@@ -8,7 +8,7 @@ namespace Chummer.Application.Characters;
 
 public static partial class CharacterCreationCompletionTransaction
 {
-    // Owned only by one current-display observation. This is a calculation slot,
+    // Owned by one current-display observation or one synchronous local capture. This is a calculation slot,
     // independent of the writer's one-shot readback and of current-environment
     // evaluation. No validated history, recovery or execution survives a read.
     internal sealed class CompletionArchiveDisplayObservation : IDisposable
@@ -21,10 +21,17 @@ public static partial class CharacterCreationCompletionTransaction
         private readonly OwnerScope owner;
         private readonly CharacterWorkspaceId id;
 
+        internal bool HasProjection => !retired && data is not null;
+
         internal CompletionArchiveDisplayObservation(ICharacterFileQueries queries, OwnerScope owner, CharacterWorkspaceId id)
             => (this.queries, this.owner, this.id) = (queries, owner, id);
 
-        public void Dispose() { retired = true; data = null; }
+        public void Dispose()
+        {
+            retired = true;
+            if (data is { } stored) Array.Clear(stored.Inputs.Sources);
+            data = null;
+        }
 
         private InvalidDataException Refuse()
         {

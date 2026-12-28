@@ -107,6 +107,113 @@ public sealed class CharacterCurrentRuleEffectComparison
 
 public sealed partial class CharacterCurrentRuleEnvironmentExecution
 {
+    // Only the restore operation's concrete detached issuers call this seam. The
+    // caller owns live owner/record/source fences and retires a temporary recapture.
+    // No execution or replacement character escapes; this is display coverage only.
+    internal CharacterRuleEffectComparisonDisplay? CompareAmendOnlyFrom(
+        CharacterCurrentRuleEnvironmentExecution? previous, CharacterCurrentRuleEffectComparison? branch,
+        out string? unavailableReason, out CharacterCreationRuleSourceCapture? temporaryCapture,
+        CancellationToken cancellationToken = default)
+    {
+        temporaryCapture = null;
+        unavailableReason = "amend-only-isolated-calculation-unavailable";
+        using var timing = AdmissionActivities9887.StartActivity("rule-update-amend-only");
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            if (previous is null || branch is null || !ReferenceEquals(branch.BeforeIssuer, previous)
+                || !ReferenceEquals(branch.AfterIssuer, this)
+                || !ReferenceEquals(context.Queries, previous.context.Queries)
+                || resolution is not IRetainedOperationReportIssuer8005
+                || previous.resolution is not IRetainedOperationReportIssuer8005
+                || !previous.ValidateOwnedOperationObservation3287(cancellationToken)
+                || !ValidateOwnedOperationObservation3287(cancellationToken)) return null;
+            var saved = previous.context.Current;
+            if (saved.Id != context.Current.Id || saved.ContentRevision != saved.SavedRevision
+                || saved.Document.RulesetId != Chummer5aLegacyImportCompatibility.RulesetId
+                || previous.context.Stage != CharacterCurrentRuleStage.Career)
+            {
+                unavailableReason = "amend-only-saved-sr5-career-required";
+                return null;
+            }
+            if (CompatibilityProfile != previous.CompatibilityProfile
+                || ExecutionProfile != previous.ExecutionProfile
+                || ExecutionProfileFingerprint != previous.ExecutionProfileFingerprint
+                || context.Capture.SourcebookSelection is not null || previous.context.Capture.SourcebookSelection is not null)
+            {
+                unavailableReason = "amend-only-compatible-retained-sources-required";
+                return null;
+            }
+
+            CharacterRuleEffectComparisonDisplay display;
+            if (SameSavedCharacter(context.Current, saved))
+            {
+                // Authored updates normally already calculated this exact pair.
+                // Do not import or execute the same admitted inputs a second time.
+                display = branch.Display;
+            }
+            else
+            {
+                var capture = context.Capture;
+                if (!capture.MatchesOriginalCharacter(saved.Document.Content))
+                {
+                    // This Core recipe preserves the proposed ordered source closure,
+                    // including absence observations. It refuses incompatible selectors
+                    // or missing dependencies instead of reading ambient files.
+                    temporaryCapture = capture.RecaptureCurrentEnvironment(saved.Document.Content,
+                        ExecutionProfile, ExecutionProfileFingerprint, cancellationToken);
+                    if (temporaryCapture is null || ReferenceEquals(temporaryCapture, capture)
+                        || ReferenceEquals(temporaryCapture, previous.context.Capture))
+                    {
+                        temporaryCapture = null;
+                        unavailableReason = "amend-only-current-character-source-binding-unavailable";
+                        return null;
+                    }
+                    capture = temporaryCapture;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!capture.MatchesOriginalCharacter(saved.Document.Content)
+                    || RetainedSourceMetadata(capture) != RetainedSourceMetadata(context.Capture))
+                {
+                    unavailableReason = "amend-only-proposed-source-closure-changed";
+                    return null;
+                }
+                // Use the entire current saved observation (XML, auxiliary and history),
+                // never the incoming character's edits or its calculation outputs.
+                var isolated = Evaluate(saved, capture, previous.context.Queries, cancellationToken, out _);
+                if (isolated is null || isolated.resolution is not IRetainedOperationReportIssuer8005
+                    || isolated.ExecutionProfile != ExecutionProfile
+                    || isolated.ExecutionProfileFingerprint != ExecutionProfileFingerprint
+                    || !isolated.ValidateOwnedOperationObservation3287(cancellationToken))
+                {
+                    unavailableReason = "amend-only-current-character-calculation-unavailable";
+                    return null;
+                }
+                var after = isolated.CalculateRuleEffects2912(cancellationToken);
+                display = new CharacterCurrentRuleEffectComparison(previous, isolated, branch.Before, after,
+                    isolated.DescribeUpdateFrom(previous)).Display;
+                if (!isolated.ValidateOwnedOperationObservation3287(cancellationToken)) return null;
+            }
+            // Validate the exact original issuers after projection as well. Cancellation
+            // propagates to review refusal; it must never become an unavailable success.
+            if (!previous.ValidateOwnedOperationObservation3287(cancellationToken)
+                || !ValidateOwnedOperationObservation3287(cancellationToken)) return null;
+            cancellationToken.ThrowIfCancellationRequested();
+            unavailableReason = null;
+            return display;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or ArgumentException
+            or OverflowException or System.Xml.XmlException or System.Text.Json.JsonException)
+        { return null; }
+
+        static bool SameSavedCharacter(WorkspaceStoredDocument left, WorkspaceStoredDocument right)
+            => CharacterCreationFinalizationDigest.Compute(left) == CharacterCreationFinalizationDigest.Compute(right)
+                && left.ObserveInitialCompletionSkillGrants == right.ObserveInitialCompletionSkillGrants
+                && left.HasDelegatedGmHistory == right.HasDelegatedGmHistory
+                && CharacterCreationFinalizationDigest.Compute(left.CompletionReplaySkillOrigins)
+                    == CharacterCreationFinalizationDigest.Compute(right.CompletionReplaySkillOrigins);
+    }
+
     /// <summary>Both exact records are freshly readmitted. There is no supplied-result overload.
     /// Early Creation and unsupported sheet sections return explicit coverage, not an admission failure.</summary>
     public CharacterCurrentRuleEffectComparison? CompareRuleEffectsFrom(

@@ -442,7 +442,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             if (!bytes.StartsWith(SourcebookEnvelope800)) return false;
             var inputs = ImportCaptureInputs(bytes, digest);
             if (!VerifySourcebookInputs800(inputs, out var authority, out var payload)) return false;
-            var restored = new SourcebookCapture800(inputs, authority!, payload!);
+            var restored = new SourcebookCapture800(inputs, authority!, payload!, restoredFromArchive: true);
             if (!restored.ExportPrivateInputs().AsSpan().SequenceEqual(bytes)) return false;
             capture = restored;
             return true;
@@ -457,16 +457,37 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         => capture?.CreateExecutionResolution() is not null
             || capture is SourcebookCapture800 sourcebook && sourcebook.CanRetainNativeExecution4045();
 
+    // A restored, portable book envelope can supply historical inputs to a
+    // single condition operation. It grants no export, display or execution
+    // authority. Frozen execution and observed replay keep independent imports.
+    internal static bool MatchesRestoredConditionHistory(CharacterCreationRuleSourceCapture candidate,
+        ReadOnlySpan<byte> archive, string digest, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        bool matches = candidate is SourcebookCapture800 book
+            && _frozenSourcebookExecution11202 is null && ActiveCurrentCatalogTrace.Value is null
+            && _compatibilityDiagnostics is null
+            && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null
+            && book.MatchesRestoredHistory(archive, digest);
+        cancellationToken.ThrowIfCancellationRequested();
+        return matches;
+    }
+
     private sealed class SourcebookCapture800 : CharacterCreationRuleSourceCapture
     {
+        private readonly bool restoredHistory;
         private readonly RetainedCharacterRuleSourceInputs inputs;
         private readonly byte[] archive;
         private readonly FrozenSourcebookExecution11202? frozenExecution;
         private readonly RuleSourceCapture metadata;
         public SourcebookCapture800(RetainedCharacterRuleSourceInputs inputs,
-            CharacterCreationSourcebookSelectionAuthority authority, ReadOnlySpan<byte> payload)
+            CharacterCreationSourcebookSelectionAuthority authority, ReadOnlySpan<byte> payload,
+            bool restoredFromArchive = false)
         {
             this.inputs = inputs;
+            restoredHistory = restoredFromArchive && _frozenSourcebookExecution11202 is null
+                && ActiveCurrentCatalogTrace.Value is null && _compatibilityDiagnostics is null
+                && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null;
             metadata = new RuleSourceCapture(inputs);
             frozenExecution = _frozenSourcebookExecution11202 is { } execution && execution.Matches(payload, authority)
                 ? execution : null;
@@ -489,6 +510,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         public override IReadOnlyList<Chummer.Contracts.Content.RulePackResolutionDiagnostic> CompatibilityDiagnostics
             => inputs.CompatibilityProfile is null ? base.CompatibilityDiagnostics : metadata.CompatibilityDiagnostics;
         public override CharacterCreationSourcebookSelectionAuthority SourcebookSelection { get; }
+        internal bool MatchesRestoredHistory(ReadOnlySpan<byte> fresh, string digest)
+            => restoredHistory && frozenExecution is null && inputs.IsPortable
+                && IntegrityDigest == digest && fresh.StartsWith(SourcebookEnvelope800)
+                && fresh.SequenceEqual(archive)
+                && metadata.MatchesPortableExport(fresh[SourcebookEnvelope800.Length..], metadata.IntegrityDigest);
+
         public override byte[] ExportPrivateInputs() => archive.ToArray();
         public override bool MatchesOriginalCharacter(string characterXml) => inputs.CharacterXml == characterXml;
         // Existing original/history comparisons retain the original resolver semantics.

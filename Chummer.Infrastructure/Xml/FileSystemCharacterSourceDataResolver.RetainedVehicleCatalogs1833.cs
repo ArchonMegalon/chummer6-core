@@ -27,6 +27,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             sheetPolicyDigest10816 = null;
             vehicleCatalog1833 = null;
             droneCatalog1833 = null;
+            if (_customDirectories.Count != 0) _retainedGearNames = null;
+            _retainedAmendedGearOwners.Clear();
+            _retainedAmendedGearOwnerBytes = 0;
             catalogCurrent1833 = null;
             catalogEvaluation1833 = null;
         }

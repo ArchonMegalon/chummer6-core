@@ -1,8 +1,14 @@
 using Chummer.Application.Owners;
 using Chummer.Contracts.Workspaces;
 namespace Chummer.Application.Workspaces;
-public sealed partial class WorkspaceService : IWorkspaceWizardMutationCapability
+public sealed partial class WorkspaceService : IWorkspaceWizardMutationCapability, IWorkspaceConditionPreviewCapability
 {
+    public IWorkspaceConditionPreview? BeginConditionPreview(IOwnerContextAccessor owners, OwnerContextStamp owner,
+        IOwnerContextLease lease, WorkspaceWizardRequest request, CancellationToken cancellationToken = default)
+        => _workspaceStore is IWorkspaceWizardConditionMutationStoreCapability conditions
+            ? conditions.BeginConditionPreview(owners, owner, lease, request, _workspaceCodecResolver, cancellationToken)
+            : null;
+
     public Chummer.Contracts.Characters.CharacterRunContactsReadResult ReadWizardRunContacts(IOwnerContextAccessor owners,
         OwnerContextStamp owner, IOwnerContextLease lease, CharacterWorkspaceId id, long revision,
         CancellationToken cancellationToken = default)

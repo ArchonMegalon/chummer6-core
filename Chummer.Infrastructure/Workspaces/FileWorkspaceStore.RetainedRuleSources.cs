@@ -136,6 +136,11 @@ public sealed partial class FileWorkspaceStore
 
     internal sealed class RetainedRuleSourceWorkspace : ICharacterCreationRuleSourceRecovery, IDisposable
     {
+        internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? BindLocalProjection(
+            WorkspacePrivateRuleSourceClosure.IncomingCompletion? capture, WorkspaceDocument document,
+            long revision, long saved, CancellationToken cancellation)
+            => capture?.BindLocalRecord(_owner, _id, _queries, document, revision, saved, this, cancellation);
+
         private readonly FileWorkspaceStore _store;
         private readonly OwnerScope _owner;
         private readonly CharacterWorkspaceId _id;
@@ -149,10 +154,14 @@ public sealed partial class FileWorkspaceStore
         // Only detached portable input templates are retained. Each import gets
         // a fresh capture; all live-file and authority/publication fences remain.
         private readonly FileSystemCharacterSourceDataResolver.PreparedRuleSourceImports _preparedImports = new();
-        // Only the selected capture can be lent to a nested read.
+        // Lending is confined to the immediate nested read or claimed writer.
         private string? _displayCaptureDigest;
         private readonly PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? _decodedRead8168;
         private readonly RetainedRuleSourceWorkspace? _conditionBefore;
+        private readonly ConditionReadCaptureLoan? _conditionReadLoan;
+        private readonly bool _conditionHistoryReuse;
+        private bool _displayLoanSource;
+        private readonly CancellationToken _cancellation;
         private CharacterCreationRetainedRuleSourceReference? _displayCaptureReference;
         private byte[]? _displayCaptureBytes;
         private CharacterCreationRuleSourceCapture? _displayCapture;
@@ -161,6 +170,10 @@ public sealed partial class FileWorkspaceStore
         // a selected capture as one. Further history follows the normal import path.
         private const int PortableReadLimit = 3;
         private const int PortableReadBytes = 8 * 1024 * 1024;
+        // Opted-in leased reads may retain additional small portable history.
+        // Reserve room for the selected input even when it is read last.
+        private const int ConditionPortableReadLimit = 8;
+        private const int ConditionPortableReadBytes = 32 * 1024 * 1024;
         private readonly Dictionary<string, (CharacterCreationRetainedRuleSourceReference Reference,
             CharacterCreationRuleSourceCapture Capture)> _portableReads = new(StringComparer.Ordinal);
         private bool _active = true;
@@ -210,7 +223,9 @@ public sealed partial class FileWorkspaceStore
             IReadOnlyList<CharacterCreationRetainedRuleSourceReference> references, bool observationOnly = false,
             string? displayCaptureDigest = null, bool ruleUpdateDurability = false,
             PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? decodedRead8168 = null,
-            RetainedRuleSourceWorkspace? conditionBefore = null)
+            RetainedRuleSourceWorkspace? conditionBefore = null,
+            bool conditionHistoryReuse = false, ConditionReadCaptureLoan? conditionReadLoan = null,
+            CancellationToken cancellation = default)
         {
             _store = store;
             _observationOnly = observationOnly;
@@ -218,6 +233,12 @@ public sealed partial class FileWorkspaceStore
             _displayCaptureDigest = displayCaptureDigest;
             _decodedRead8168 = displayCaptureDigest is null ? null : decodedRead8168;
             _conditionBefore = conditionBefore;
+            // The claimed writer imports its own AFTER and all older archives.
+            // Bound those private reads just as for the outer condition read.
+            // Its cross-scope loan below remains restricted to selected BEFORE.
+            _conditionHistoryReuse = conditionHistoryReuse || conditionBefore is not null;
+            _conditionReadLoan = conditionReadLoan;
+            _cancellation = cancellation;
             _owner = owner;
             _id = id;
             _incarnation = incarnation;
@@ -360,7 +381,11 @@ public sealed partial class FileWorkspaceStore
                 capture = ReadCapture(reference);
                 return true;
             }
-            catch (Exception error) when (IsRetainedRuleSourceFailure(error)) { return false; }
+            catch (Exception error) when (IsRetainedRuleSourceFailure(error))
+            {
+                if (_conditionHistoryReuse || _conditionReadLoan is not null || _conditionBefore is not null) Dispose();
+                return false;
+            }
         }
 
         public bool ValidateRetainedRuleSources()
@@ -372,49 +397,188 @@ public sealed partial class FileWorkspaceStore
                 foreach (var reference in _references.Values) _ = ReadCapture(reference);
                 return true;
             }
-            catch (Exception error) when (IsRetainedRuleSourceFailure(error)) { return false; }
+            catch (Exception error) when (IsRetainedRuleSourceFailure(error))
+            {
+                if (_conditionHistoryReuse || _conditionReadLoan is not null || _conditionBefore is not null) Dispose();
+                return false;
+            }
         }
 
-        // A nested read reopens each file and matches the complete reference and
-        // live bytes. Lend only our selected portable capture. The evaluator owns
-        // its comparison copy and retiring it cannot invalidate this recovery.
-        internal void LendCurrentCaptureTo(PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read)
+        // A decoded capture belongs to the exact nested evaluation. Never
+        // share a lookup through thread state or retain it on the store.
+        internal sealed class ConditionReadCaptureLoan : IDisposable
+        {
+            private RetainedRuleSourceWorkspace? _source;
+            private PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? _read;
+            private readonly bool _ownsSource;
+            internal bool RetainsDisplayCaptures => _ownsSource;
+
+            internal ConditionReadCaptureLoan(RetainedRuleSourceWorkspace source,
+                PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read, bool ownsSource = false)
+            {
+                if (read.ConditionLoan is not null) throw RetainedRuleSourceRejected();
+                _source = source;
+                _read = read;
+                _ownsSource = ownsSource;
+                read.ConditionLoan = this;
+            }
+
+            internal CharacterCreationRuleSourceCapture? Borrow(RetainedRuleSourceWorkspace reader,
+                CharacterCreationRetainedRuleSourceReference reference, byte[] bytes)
+            {
+                if (_source is not { } source || _read is not { } read || !ReferenceEquals(read.ConditionLoan, this))
+                    throw RetainedRuleSourceRejected();
+                try { return source.BorrowConditionBeforeCapture(reader, reference, bytes, includeHistory: true); }
+                catch
+                {
+                    read.Dispose();
+                    source.Dispose();
+                    reader.Dispose();
+                    Dispose();
+                    throw;
+                }
+            }
+
+            internal void RememberDisplayCapture(RetainedRuleSourceWorkspace reader,
+                CharacterCreationRetainedRuleSourceReference reference, byte[] bytes,
+                CharacterCreationRuleSourceCapture capture)
+            {
+                // Condition writers keep their original, fixed BEFORE loan. Only
+                // the display-owned snapshot may learn a later closed import.
+                if (!_ownsSource || Borrow(reader, reference, bytes) is not null) return;
+                var source = _source!;
+                if (!source.CanReuseConditionHistory() || reference.ByteLength > PortableReadBytes
+                    || !FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
+                        capture, bytes, reference.CaptureDigest, reader._cancellation, out _)) return;
+                if (source._displayCaptureDigest == reference.CaptureDigest)
+                {
+                    source._displayCaptureReference = reference;
+                    source._displayCaptureBytes = bytes.ToArray();
+                    source._displayCapture = capture;
+                }
+                else if (source.CanRememberPortableRead(reference))
+                    source._portableReads[reference.CaptureDigest] = (reference, capture);
+            }
+
+            public void Dispose()
+            {
+                if (_read is { } read && ReferenceEquals(read.ConditionLoan, this)) read.ConditionLoan = null;
+                if (_ownsSource) _source?.Dispose();
+                _source = null;
+                _read = null;
+            }
+        }
+
+        internal ConditionReadCaptureLoan? LendDisplayCapturesTo(
+            PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read)
         {
             EnsureActive();
-            if (_decodedRead8168 is null && _displayCaptureDigest is not null
-                && _displayCaptureReference is { } reference && reference.CaptureDigest == _displayCaptureDigest
-                && _displayCaptureBytes is { } bytes && _displayCapture is { SourcebookSelection: null } capture)
-                read.RememberDecodedCapture8168(_owner.NormalizedValue, _id, _queries, reference, bytes, capture);
+            if (!ReferenceEquals(_decodedRead8168, read) || read.ConditionLoan is not null
+                || !_observationOnly || _displayCaptureDigest is null
+                || _conditionReadLoan is not null || _conditionBefore is not null || _conditionHistoryReuse
+                || _queries is not XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true }
+                || RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is not null)
+                return null;
+
+            // Copy only the already bounded detached captures, never a document,
+            // resolver, admission or the reader's lease/cancellation lifetime.
+            // Move prewarmed evaluation captures into the same bounded loan.
+            // Later closed imports may fill the existing condition
+            // bounds (eight captures, 8 MiB each, 32 MiB total); overflow still decodes.
+            var source = new RetainedRuleSourceWorkspace(_store, _owner, _id, _incarnation,
+                _queries, _references.Values.ToArray(), observationOnly: true,
+                displayCaptureDigest: _displayCaptureDigest, conditionHistoryReuse: true)
+            { _displayLoanSource = true };
+            var loan = new ConditionReadCaptureLoan(source, read, ownsSource: true);
+            try
+            {
+                read.TransferDecodedCaptures8168(this);
+                if (_displayCapture is { SourcebookSelection: null }
+                    && _displayCaptureBytes is { Length: <= PortableReadBytes } bytes)
+                {
+                    loan.RememberDisplayCapture(this, _displayCaptureReference!, bytes, _displayCapture);
+                }
+                foreach (var entry in _portableReads)
+                    if (!source._portableReads.ContainsKey(entry.Key)
+                        && source.CanRememberPortableRead(entry.Value.Reference))
+                        source._portableReads.Add(entry.Key, entry.Value);
+                return loan;
+            }
+            catch { loan.Dispose(); throw; }
         }
+
+        internal ConditionReadCaptureLoan? LendCurrentCaptureTo(PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation read)
+        {
+            EnsureActive();
+            return _decodedRead8168 is null && CanReuseConditionHistory()
+                ? new ConditionReadCaptureLoan(this, read) : null;
+        }
+
+        private bool CanReuseConditionHistory()
+            => _conditionHistoryReuse
+                && _queries is XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true }
+                && RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is null;
+
+        private bool MatchesPortableHistory(CharacterCreationRuleSourceCapture capture,
+            byte[] fresh, string digest)
+            => capture.SourcebookSelection is null
+                ? FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
+                    capture, fresh, digest, _cancellation, out _)
+                : !_displayLoanSource && CanReuseConditionHistory()
+                    && FileSystemCharacterSourceDataResolver.MatchesRestoredConditionHistory(
+                        capture, fresh, digest, _cancellation);
 
         // Only the claimed SR5 condition writer receives this transaction's
-        // selected BEFORE recovery. Other captures keep their existing reuse paths.
+        // selected BEFORE capture. Only the exact active nested read loan may
+        // borrow history: publication can add AFTER to this recovery's cache.
         private CharacterCreationRuleSourceCapture? BorrowConditionBeforeCapture(RetainedRuleSourceWorkspace writer,
-            CharacterCreationRetainedRuleSourceReference reference, byte[] freshlyReadBytes)
+            CharacterCreationRetainedRuleSourceReference reference, byte[] freshlyReadBytes, bool includeHistory = false)
         {
             EnsureActive();
+            _cancellation.ThrowIfCancellationRequested();
+            writer._cancellation.ThrowIfCancellationRequested();
             if (!ReferenceEquals(_store, writer._store) || _owner != writer._owner || _id != writer._id
                 || _incarnation != writer._incarnation || !ReferenceEquals(_queries, writer._queries))
+            {
+                Dispose();
                 throw RetainedRuleSourceRejected();
-            if (_decodedRead8168 is not null || _displayCaptureDigest != reference.CaptureDigest
+            }
+            if (_decodedRead8168 is not null
                 || reference.ByteLength > PortableReadBytes
                 || _queries is not XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true }
-                || RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is not null
-                || _displayCaptureReference is not { } retainedReference || _displayCaptureBytes is not { } retainedBytes
-                || _displayCapture is not { SourcebookSelection: null } capture)
+                || RetainedCharacterRuleSourceInputs.CaptureNativePlayInputPreparationCheck() is not null)
                 return null;
+            if (_displayCaptureDigest != reference.CaptureDigest)
+            {
+                if (!includeHistory || !CanReuseConditionHistory()
+                    || !_portableReads.TryGetValue(reference.CaptureDigest, out var previous))
+                    return null;
+                if (previous.Reference == reference
+                    && MatchesPortableHistory(previous.Capture, freshlyReadBytes, reference.CaptureDigest))
+                    return previous.Capture;
+                // A witnessed portable history mismatch is terminal, even if a
+                // later callback restores the original file bytes.
+                Dispose();
+                throw RetainedRuleSourceRejected();
+            }
+            if (_displayCaptureReference is not { } retainedReference || _displayCaptureBytes is not { } retainedBytes
+                || _displayCapture is not { SourcebookSelection: null } capture) return null;
             // Metadata or a digest alone never authorizes reuse, including on
             // the writer's independent read after staging callbacks.
             if (retainedReference != reference || capture.IntegrityDigest != reference.CaptureDigest
                 || !freshlyReadBytes.AsSpan().SequenceEqual(retainedBytes))
+            {
+                Dispose();
                 throw RetainedRuleSourceRejected();
+            }
             return FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
-                capture, freshlyReadBytes, reference.CaptureDigest, default, out _) ? capture : null;
+                capture, freshlyReadBytes, reference.CaptureDigest, _cancellation, out _) ? capture : null;
         }
 
         private CharacterCreationRuleSourceCapture ReadCapture(CharacterCreationRetainedRuleSourceReference reference)
         {
             EnsureActive();
+            _cancellation.ThrowIfCancellationRequested();
             ValidateReference(reference);
             string path = ResolveArtifact(ResolveDirectory(create: false), reference);
             ThrowIfLinkOrReparsePoint(path, "retained rule source");
@@ -426,8 +590,15 @@ public sealed partial class FileWorkspaceStore
             if (stream.ReadByte() != -1 || stream.Length != reference.ByteLength) throw RetainedRuleSourceRejected();
             ThrowIfLinkOrReparsePoint(path, "retained rule source");
             _ = ResolveDirectory(create: false);
+            _cancellation.ThrowIfCancellationRequested();
             bool currentDisplayCapture = _displayCaptureDigest == reference.CaptureDigest;
             bool portableRead = !currentDisplayCapture && reference.ByteLength <= PortableReadBytes;
+            if (_conditionReadLoan?.Borrow(this, reference, bytes) is { } loanedCapture)
+            {
+                if (!(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(loanedCapture)))
+                    throw RetainedRuleSourceRejected();
+                return loanedCapture;
+            }
             if (_decodedRead8168?.BorrowDecodedCapture8168(
                     _owner.NormalizedValue, _id, _queries, reference, bytes) is { } sharedCapture)
             {
@@ -444,7 +615,8 @@ public sealed partial class FileWorkspaceStore
                     throw RetainedRuleSourceRejected();
                 return beforeCapture;
             }
-            if (currentDisplayCapture && ReferenceEquals(_displayCaptureReference, reference)
+            if (currentDisplayCapture && (!_conditionHistoryReuse || CanReuseConditionHistory())
+                && _displayCaptureReference == reference
                 && _displayCaptureBytes is { } retainedBytes && _displayCapture is { } retainedCapture
                 && bytes.AsSpan().SequenceEqual(retainedBytes))
             {
@@ -454,30 +626,43 @@ public sealed partial class FileWorkspaceStore
                     throw RetainedRuleSourceRejected();
                 return retainedCapture;
             }
-            if (currentDisplayCapture) ClearDisplayCapture();
-            if (portableRead && _portableReads.TryGetValue(reference.CaptureDigest, out var previous))
+            if (currentDisplayCapture)
+            {
+                if (CanReuseConditionHistory() && _displayCapture is not null)
+                {
+                    Dispose();
+                    throw RetainedRuleSourceRejected();
+                }
+                ClearDisplayCapture();
+            }
+            if (portableRead && (!_conditionHistoryReuse || CanReuseConditionHistory())
+                && _portableReads.TryGetValue(reference.CaptureDigest, out var previous))
             {
                 // Check the fresh bytes against the intact private archive inside
                 // the sealed capture. Neither the digest nor file metadata suffices.
-                if (ReferenceEquals(previous.Reference, reference)
-                    && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
-                        previous.Capture, bytes, reference.CaptureDigest, default, out _))
+                if (previous.Reference == reference
+                    && MatchesPortableHistory(previous.Capture, bytes, reference.CaptureDigest))
                 {
                     if (!(_observationOnly || FileSystemCharacterSourceDataResolver.CanRetainExecutionCapture(previous.Capture)))
                         throw RetainedRuleSourceRejected();
                     return previous.Capture;
+                }
+                if (CanReuseConditionHistory())
+                {
+                    Dispose();
+                    throw RetainedRuleSourceRejected();
                 }
                 _portableReads.Remove(reference.CaptureDigest);
             }
             using var importTiming = StartupActivities8910.StartActivity("record-capture-import");
             if (!TryImport(bytes, reference, out var capture)) throw RetainedRuleSourceRejected();
             importTiming?.Stop();
-            // This closed factory returns RuleSourceCapture or SourcebookCapture800.
-            // Only the former has null SourcebookSelection: its retained inputs are
-            // detached and its resolvers/accounting are fresh on every factory call.
-            // Sourcebook envelopes retain their ordinary import path, without reuse.
+            // Display and selected-source reuse remain exclusive to plain
+            // captures. Only a condition operation may remember a separately
+            // restored sourcebook, as history, after complete archive validation.
             if (capture!.SourcebookSelection is null)
             {
+                _conditionReadLoan?.RememberDisplayCapture(this, reference, bytes, capture);
                 _decodedRead8168?.RememberDecodedCapture8168(_owner.NormalizedValue, _id,
                     _queries, reference, bytes, capture);
                 if (currentDisplayCapture)
@@ -486,14 +671,28 @@ public sealed partial class FileWorkspaceStore
                     _displayCaptureBytes = bytes; // Private bounded read buffer; never exposed.
                     _displayCapture = capture;
                 }
-                else if (portableRead && _portableReads.Count < PortableReadLimit - (_displayCaptureDigest is null ? 0 : 1)
-                    && FileSystemCharacterSourceDataResolver.TryReuseRestoredPortableExportCapture(
-                        capture, bytes, reference.CaptureDigest, default, out _))
-                {
-                    _portableReads[reference.CaptureDigest] = (reference, capture);
-                }
             }
-            return capture!;
+            if (portableRead && CanRememberPortableRead(reference)
+                && MatchesPortableHistory(capture, bytes, reference.CaptureDigest))
+            {
+                _portableReads[reference.CaptureDigest] = (reference, capture);
+            }
+            return capture;
+        }
+
+        private bool CanRememberPortableRead(CharacterCreationRetainedRuleSourceReference reference)
+        {
+            bool condition = CanReuseConditionHistory();
+            long selectedBytes = _displayCaptureDigest is { } digest && _references.TryGetValue(digest, out var selected)
+                ? selected.ByteLength : 0;
+            // The display loan cannot retain an oversized selected archive.
+            // Keep the condition writer's existing reservation unchanged.
+            bool reserveSelected = _displayCaptureDigest is not null
+                && (!_displayLoanSource || selectedBytes <= PortableReadBytes);
+            if (_portableReads.Count >= (condition ? ConditionPortableReadLimit : PortableReadLimit)
+                - (reserveSelected ? 1 : 0)) return false;
+            return !condition || (reserveSelected ? selectedBytes : 0) + reference.ByteLength
+                + _portableReads.Values.Sum(value => value.Reference.ByteLength) <= ConditionPortableReadBytes;
         }
 
         private bool TryImport(byte[] bytes, CharacterCreationRetainedRuleSourceReference reference,
@@ -777,7 +976,10 @@ public sealed partial class FileWorkspaceStore
         CancellationToken cancellation = default,
         bool borrowDecodedCaptureForRead = true,
         RewardWriteAdmission? rewardPreparation = null,
-        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null,
+        bool conditionHistoryReuse = false, RetainedRuleSourceWorkspace? conditionBefore = null)
     {
         using var sourcesTiming = StartupActivities8910.StartActivity("record-rule-sources");
         currentRead?.ValidateRecord(owner.NormalizedValue, id, CharacterCreationFinalizationDigest.Compute(record));
@@ -829,31 +1031,32 @@ public sealed partial class FileWorkspaceStore
             observationOnly: manifest.PrivateClosureBinding is not null || manifest.CurrentEnvironment is not null,
             displayCaptureDigest: reuseCurrentCaptureForRead ? manifest.CurrentEnvironment?.CaptureDigest : null,
             decodedRead8168: reuseCurrentCaptureForRead && borrowDecodedCaptureForRead ? currentRead : null,
-            conditionBefore: wizardPreparation?.ConditionBefore);
-        if (manifest.CommittedCampaign is { } history) recovery.RetainCommittedCampaign(history);
-        foreach (var draft in manifest.CommittedDraftCampaigns ?? []) recovery.RetainCommittedDraftCampaign(draft);
-        if (recovery.ValidateRetainedRuleSources())
+            conditionBefore: wizardPreparation?.ConditionBefore ?? conditionBefore,
+            conditionHistoryReuse: conditionHistoryReuse,
+            conditionReadLoan: borrowDecodedCaptureForRead ? currentRead?.ConditionLoan : null,
+            cancellation: cancellation);
+        try
         {
-            try
+            if (manifest.CommittedCampaign is { } history) recovery.RetainCommittedCampaign(history);
+            foreach (var draft in manifest.CommittedDraftCampaigns ?? []) recovery.RetainCommittedDraftCampaign(draft);
+            if (!recovery.ValidateRetainedRuleSources()) throw RetainedRuleSourceRejected();
+
+            // The exact claimed reward record already has complete proposed-after
+            // admission. Keep all custody/archive checks and historical recovery;
+            // its mandatory fresh before/after publication pair runs in the writer.
+            if (manifest.CurrentEnvironment is { } environment && rewardPreparation is null && wizardPreparation is null)
             {
-                // The exact claimed reward record already has complete proposed-after
-                // admission. Keep all custody/archive checks and historical recovery;
-                // its mandatory fresh before/after publication pair runs in the writer.
-                if (manifest.CurrentEnvironment is { } environment && rewardPreparation is null && wizardPreparation is null)
-                {
-                    using var environmentTiming = StartupActivities8910.StartActivity("record-current-environment");
-                    AdmitRetainedCurrentEnvironment(record, owner, id, recovery, environment, currentRead, cancellation, newWorkspaceStorageSemantics);
-                }
-                return recovery;
+                using var environmentTiming = StartupActivities8910.StartActivity("record-current-environment");
+                AdmitRetainedCurrentEnvironment(record, owner, id, recovery, environment, currentRead, cancellation,
+                    newWorkspaceStorageSemantics, localCompletion, completionProjection);
             }
-            catch
-            {
-                recovery.Dispose();
-                throw;
-            }
+            return recovery;
         }
-        recovery.Dispose();
-        throw RetainedRuleSourceRejected();
+        catch
+        {
+            recovery.Dispose();
+            throw;
+        }
     }
 
     private static void ValidateCurrentEnvironmentRecord(PersistedWorkspaceRecord record, OwnerScope owner, CharacterWorkspaceId id)
@@ -909,18 +1112,26 @@ public sealed partial class FileWorkspaceStore
     private void AdmitRetainedCurrentEnvironment(PersistedWorkspaceRecord record, OwnerScope owner, CharacterWorkspaceId id,
         RetainedRuleSourceWorkspace recovery, WorkspaceCurrentRuleEnvironmentBinding environment,
         PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? currentRead = null,
-        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         currentRead?.ValidateRecord(owner.NormalizedValue, id, CharacterCreationFinalizationDigest.Compute(record));
-        if (_retainedCharacterQueries is null || !TryMaterializeRecord(record, out var document, out var revision, out var saved, out _)
+        if (_retainedCharacterQueries is null || !TryMaterializeRecord(record, out var document, out var revision, out var saved, out bool migration)
             || !recovery.TryRecoverRuleSourceCapture(environment.CaptureDigest, out var capture) || capture is null)
             throw new WorkspaceCurrentRuleEnvironmentUnavailableException(["current-rule-environment-assets-unavailable"]);
         // A display invocation retains the exact file timestamp at every admission
         // boundary. Other callers keep their existing mechanics-only timestamp.
         var snapshot = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
             new(id, document, currentRead?.LastUpdatedUtc ?? DateTimeOffset.UnixEpoch, revision, saved), []);
+        using var localProjection = recovery.BindLocalProjection(localCompletion, document, revision, saved, cancellation);
+        using var leasedProjection = localProjection is null
+            ? completionProjection?.Bind(record, document, recovery, cancellation, migration) : null;
         if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(snapshot, capture, environment, _retainedCharacterQueries,
-            cancellation, out _, out var blockers, currentRead, newWorkspaceStorageSemantics, RestoreSemanticRole3287.StoredNewWorkspace, recovery: recovery)) throw new WorkspaceCurrentRuleEnvironmentUnavailableException(blockers);
+            cancellation, out _, out var blockers, currentRead, newWorkspaceStorageSemantics, RestoreSemanticRole3287.StoredNewWorkspace,
+            recovery: (ICharacterCreationRuleSourceRecovery?)localProjection
+                ?? (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? recovery))
+            throw new WorkspaceCurrentRuleEnvironmentUnavailableException(blockers);
     }
 
     // Checkpointing changes saved revision only. It can use the pinned current
@@ -935,13 +1146,17 @@ public sealed partial class FileWorkspaceStore
     }
 
     private void RevalidateCurrentEnvironmentForWrite(PersistedWorkspaceRecord record, RetainedRuleSourceWorkspace? recovery,
-        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         if (record.RetainedRuleSources?.CurrentEnvironment is not { } environment) return;
         if (recovery is null) throw RetainedRuleSourceRejected();
         var owner = environment.OwnerId == OwnerScope.LocalSingleUser.NormalizedValue
             ? OwnerScope.LocalSingleUser : new OwnerScope(environment.OwnerId);
-        AdmitRetainedCurrentEnvironment(record, owner, environment.WorkspaceId, recovery, environment, cancellation: cancellation, newWorkspaceStorageSemantics: newWorkspaceStorageSemantics);
+        AdmitRetainedCurrentEnvironment(record, owner, environment.WorkspaceId, recovery, environment, cancellation: cancellation,
+            newWorkspaceStorageSemantics: newWorkspaceStorageSemantics, localCompletion: localCompletion,
+            completionProjection: completionProjection);
     }
 
     private PersistedWorkspaceRecord ReadPrivateRecord(string path, OrdinaryRosterRecordRead? ordinaryRosterRead = null)
@@ -990,7 +1205,8 @@ public sealed partial class FileWorkspaceStore
     private PersistedWorkspaceRecord PreserveRetainedRuleSources(string path, PersistedWorkspaceRecord record,
         WorkspaceWriteDisposition disposition, PrivateClosureRestoreAdmission? closureAdmission = null,
         FreeSpriteConversionWriteAdmission5732? freeSpriteConversionAdmission = null, StarterDraftWriteAdmission? starterDraft = null,
-        InitiationWriteAdmission5722? initiationAdmission = null)
+        InitiationWriteAdmission5722? initiationAdmission = null,
+        ConditionTransferWriteAdmission? conditionTransferAdmission = null)
     {
         var previous = disposition == WorkspaceWriteDisposition.ReplaceExisting ? ReadPrivateRecord(path) : null;
         RequirePreservedSr6CareerAttributeHistory(previous, record);
@@ -1052,9 +1268,9 @@ public sealed partial class FileWorkspaceStore
                     starterDraft.ValidateRecord(this, path, record);
                     return record;
                 }
-                if (ConditionTransferAdmissionFor(path) is { } condition)
+                if (conditionTransferAdmission is { } condition)
                 {
-                    condition.ValidateFinalFence(record);
+                    condition.ValidatePreparation(this, path, record);
                     if (!CharacterCareerGearEquipmentTransaction.Same(record.RetainedRuleSources!.ActivatedClosureBinding, retained.ActivatedClosureBinding)
                         || !CharacterCareerGearEquipmentTransaction.Same(record.RetainedRuleSources.RestoreReceipts, retained.RestoreReceipts))
                         throw RetainedRuleSourceRejected();
@@ -1286,7 +1502,9 @@ public sealed partial class FileWorkspaceStore
 
     private RetainedRuleSourceWorkspace? OpenWriteRuleSources(string path, PersistedWorkspaceRecord record,
         CancellationToken cancellation = default, RewardWriteAdmission? rewardPreparation = null,
-        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null)
+        WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
+        LeasedCompletionProjection? completionProjection = null)
     {
         if (record.RetainedRuleSources is not { } manifest)
         {
@@ -1305,7 +1523,9 @@ public sealed partial class FileWorkspaceStore
         wizardPreparation?.ValidateClaimedPreparation(this, path, record);
         return OpenRecordRuleSources(owner, id, record, cancellation: cancellation,
             rewardPreparation: rewardPreparation?.Current is not null ? rewardPreparation : null,
-            wizardPreparation: wizardPreparation, newWorkspaceStorageSemantics: newWorkspaceStorageSemantics);
+            wizardPreparation: wizardPreparation, newWorkspaceStorageSemantics: newWorkspaceStorageSemantics, localCompletion: localCompletion,
+            completionProjection: completionProjection,
+            conditionBefore: ConditionTransferAdmissionFor(path)?.BorrowBefore(record));
     }
 
     private static bool IsRetainedCaptureDigest(string value)

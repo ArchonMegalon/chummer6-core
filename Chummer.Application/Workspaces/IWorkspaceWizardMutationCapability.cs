@@ -20,10 +20,28 @@ public interface IWorkspaceWizardMutationCapability
 // The service delegates only closed commands; no replacement or mutation callback.
 public interface IWorkspaceWizardMutationStoreCapability : IWorkspaceWizardMutationCapability { }
 
+// Optional, synchronous, single-use pair. Keep the original command and dispose
+// the pair when review is abandoned. No workspace lock spans these two calls.
+public interface IWorkspaceConditionPreviewCapability
+{
+    IWorkspaceConditionPreview? BeginConditionPreview(IOwnerContextAccessor owners, OwnerContextStamp owner,
+        IOwnerContextLease lease, WorkspaceWizardRequest request, CancellationToken cancellationToken = default);
+}
+
+public interface IWorkspaceConditionPreview : IDisposable
+{
+    WorkspaceWizardResult Preview(CancellationToken cancellationToken = default);
+    WorkspaceWizardResult Commit(WorkspaceWizardCommand command, CancellationToken cancellationToken = default);
+}
+
 // Only this closed action can use the ordinary saved-workspace codec under the
 // store's owner/record lease. Other unbound wizard actions keep their own routes.
 public interface IWorkspaceWizardConditionMutationStoreCapability
 {
+    IWorkspaceConditionPreview? BeginConditionPreview(IOwnerContextAccessor owners, OwnerContextStamp owner,
+        IOwnerContextLease lease, WorkspaceWizardRequest request, IRulesetWorkspaceCodecResolver codecs,
+        CancellationToken cancellationToken = default) => null;
+
     WorkspaceWizardResult ObserveConditionCorrection(IOwnerContextAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, WorkspaceWizardRequest request, WorkspaceWizardCommand? command,
         bool preview, IRulesetWorkspaceCodecResolver codecs, CancellationToken cancellationToken);

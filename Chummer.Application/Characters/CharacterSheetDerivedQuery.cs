@@ -408,9 +408,14 @@ public static partial class CharacterSheetDerivedQuery
                     && !Boolean(root, "physicalcmiscorecm", false) && !Boolean(root, "stuncmismatrixcm", false)
                     && (conditionDisplayOnly || Integer(root, "physicalcmoverflow", 0) == 0),
                     "uninjured-condition-outside-supported-track", "condition");
-                root.SetElementValue("physicalcmfilled", 0);
-                root.SetElementValue("stuncmfilled", 0);
-                calculationXml = root.ToString(SaveOptions.DisableFormatting);
+                // Quality anatomy and inventory evidence bind the complete saved
+                // character, including its wounds. Keep that tree unchanged for
+                // source resolution and all its later checks. Only the calculation
+                // identity and arithmetic use a neutral damage track.
+                var calculation = new XElement(root);
+                calculation.SetElementValue("physicalcmfilled", 0);
+                calculation.SetElementValue("stuncmfilled", 0);
+                calculationXml = calculation.ToString(SaveOptions.DisableFormatting);
             }
             bool created = Boolean(root, "created");
             Require(!Boolean(root, "ignorerules", false));
@@ -518,7 +523,7 @@ public static partial class CharacterSheetDerivedQuery
             Require(essence > 0);
             if (monitorOwners is { Count: > 0 })
             {
-                var monitor = authority.Condition(attributes, essence);
+                var monitor = authority.Condition(attributes, essence, projectUninjured);
                 CharacterSr5ConditionCapacity.Validate(root, attributes["BOD"], monitor.OverflowModifier);
                 CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "condition");
                 return new(attributeValues.Where(a => a.Name is "BOD" or "WIL").ToArray(), [], null, null, null, null, null, essence, null)
@@ -538,7 +543,7 @@ public static partial class CharacterSheetDerivedQuery
                 CharacterCreationFinalizationDigest.Compute(metatypeState),
                 new(Integer(metatype, "inimin"), Integer(metatype, "inimax"), Integer(metatype, "iniaug"), minimumDice)
                     { DirectDice886 = directDice }, maximumDice);
-            var condition = authority.Condition(attributes, essence);
+            var condition = authority.Condition(attributes, essence, projectUninjured);
             if (conditionDisplayOnly)
                 CharacterSr5ConditionCapacity.Validate(root, attributes["BOD"], condition.OverflowModifier);
             if (projectUninjured)

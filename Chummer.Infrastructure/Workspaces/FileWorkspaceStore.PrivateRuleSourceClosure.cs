@@ -15,7 +15,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
     private static readonly System.Diagnostics.ActivitySource StartupActivities8910 =
         new("Chummer.Startup.Shell8910");
 
-    private enum DisplayPart { Workspace, Overview, Roster, ConditionMonitor, Print }
+    private enum DisplayPart { Workspace, Overview, Roster, ConditionMonitor, Print, Weapons }
 
     // One call requests one projection. The same object carries that projection
     // back across both read layers after all owner and source checks have passed.
@@ -27,6 +27,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
         public WorkspaceOverviewProjection? Overview { get; set; }
         public WorkspaceListItem? RosterItem { get; set; }
         public CharacterConditionMonitorSection? ConditionMonitor { get; set; }
+        public CharacterWeaponsSection? Weapons { get; set; }
 
         public bool HasRequestedValue => Part switch
         {
@@ -34,6 +35,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             DisplayPart.Overview => Overview is not null,
             DisplayPart.Roster => RosterItem is not null,
             DisplayPart.ConditionMonitor => ConditionMonitor is not null,
+            DisplayPart.Weapons => Weapons is not null,
             DisplayPart.Print => Print is not null,
             _ => false
         };
@@ -158,12 +160,14 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
         bool includeOverview = projection.Part == DisplayPart.Overview;
         bool includeRoster = projection.Part == DisplayPart.Roster;
         bool includeConditionMonitor = projection.Part == DisplayPart.ConditionMonitor;
+        bool includeWeapons = projection.Part == DisplayPart.Weapons;
         bool includePrint = projection.Part == DisplayPart.Print;
         // Fixed purposes only: neither the workspace identity nor any record data
         // enters the diagnostic. Roster selection is scoped by the startup caller.
         using var displayTiming = StartupActivities8910.StartActivity(includeRoster ? "display-read-roster"
             : includeOverview ? "display-read-overview"
-            : includeConditionMonitor ? "display-read-condition" : "display-read-verification");
+            : includeConditionMonitor ? "display-read-condition"
+            : includeWeapons ? "display-read-weapons" : "display-read-verification");
         cancellationToken.ThrowIfCancellationRequested();
         RecoveryPhase exceptionStage = RecoveryPhase.DisplayExceptionOwner;
         static CommandResult<WorkspaceDocumentSnapshot> Refuse(RecoveryPhase phase,
@@ -325,6 +329,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             using var projectionTiming = StartupActivities8910.StartActivity("display-projection");
             WorkspaceOverviewProjection? projected = null;
             CharacterConditionMonitorSection? projectedMonitor = null;
+            CharacterWeaponsSection? projectedWeapons = null;
             WorkspacePrintReceipt? projectedPrint = null;
             CharacterFileSummary? summary = null;
             PrivateCurrentRuleEnvironmentAdmission? admission = null;
@@ -338,7 +343,7 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                 // including on document-only reads. Only projections need a separate
                 // execution observation spanning projection work. The final live-source
                 // admission and owner/slot/timestamp/record fences below apply to both.
-                if (includeOverview || includeRoster || includeConditionMonitor || includePrint)
+                if (includeOverview || includeRoster || includeConditionMonitor || includeWeapons || includePrint)
                 {
                     if (_retainedCharacterQueries is null || recovery is null
                         || !recovery.TryRecoverRuleSourceCapture(environment.CaptureDigest, out var capture)
@@ -380,6 +385,13 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                         if (resolution is null) return Refuse(RecoveryPhase.DisplayResolution);
                         projectedMonitor = CharacterCurrentConditionMonitorQuery.Project(
                             stored, resolution.Resolver, recovery);
+                    }
+                    if (includeWeapons)
+                    {
+                        var resolution = capture.CreateCurrentEnvironmentResolution(
+                            environment.ExecutionProfile!, environment.ExecutionProfileFingerprint!);
+                        if (resolution is null) return Refuse(RecoveryPhase.DisplayResolution);
+                        projectedWeapons = new CharacterSectionService(resolution.Resolver).ParseWeapons(xml);
                     }
                     if (includePrint)
                     {
@@ -440,6 +452,16 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                     as CharacterConditionMonitorSection;
                 if (projectedMonitor is null) return Refuse(RecoveryPhase.DisplayCondition);
             }
+            else if (includeWeapons)
+            {
+                // Preserve unbound SR5 weapons only after this operation has proved
+                // that no retained/current environment is present. No edition fallback.
+                if (!ordinaryUnboundRead || stored.Document.RulesetId != "sr5")
+                    return Refuse(RecoveryPhase.DisplayWeapons);
+                var codec = unboundCodecs?.Resolve(stored.Document.RulesetId);
+                projectedWeapons = codec?.ParseSection("weapons", stored) as CharacterWeaponsSection;
+                if (projectedWeapons is null) return Refuse(RecoveryPhase.DisplayWeapons);
+            }
             else if (includeRoster)
             {
                 // Preserve the ordinary roster's summary/fallback behavior, but
@@ -474,11 +496,13 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             if (DisplayRecordDigestAfterRead(ReadPrivateRecord(path, ordinaryRosterRead), ordinaryRosterRead) != before)
                 return Refuse(RecoveryPhase.DisplayRecordFence);
             cancellationToken.ThrowIfCancellationRequested();
+            observation?.RetainDecodedCaptures(recovery);
             if (includeRoster && summary is not null)
                 projection.RosterItem = new(id, summary, stored.LastUpdatedUtc, stored.Document.RulesetId,
                     stored.SavedRevision > 0, stored.ContentRevision, stored.SavedRevision);
             projection.Overview = projected;
             projection.ConditionMonitor = projectedMonitor;
+            projection.Weapons = projectedWeapons;
             projection.Print = projectedPrint;
             return new(true, snapshot, null, WorkspaceOperationOutcome.Success);
         }

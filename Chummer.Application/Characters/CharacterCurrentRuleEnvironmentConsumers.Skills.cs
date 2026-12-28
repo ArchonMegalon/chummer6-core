@@ -1492,11 +1492,18 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
                 || !Guid.TryParseExact(SkillScalar1949(selected, "guid"), "D", out var instanceId)
                 || instanceId == Guid.Empty || !instanceIds.Add(instanceId)
                 || !Guid.TryParseExact(SkillScalar1949(selected, "sourceid"), "D", out var sourceId)
-                || sourceId == Guid.Empty || SkillScalar1949(selected, "extra").Length != 0
+                || sourceId == Guid.Empty
                 || effectReader is null
                 || !effectReader.TryReadCurrentSkillEffectSource(kind, sourceId, out string xml, out string sourceState)
                 || string.IsNullOrEmpty(sourceState)) return Reject("selected-source-identity");
             var row = ParseSkillsXml1949(xml);
+            // Gear.Save stores an ammunition stack's weapon category in extra.
+            // Admit only the saved category validated by the same retained gear
+            // and weapon authorities as the Career purchase calculation.
+            if (SkillScalar1949(selected, "extra").Length != 0
+                && (kind != "gears" || depth != 0 || !MatchesSavedAmmunitionCategory(
+                    current, source, selected, row, sourceId, instanceId)))
+                return Reject("selected-source-identity");
             // The retained source ID owns the selected effect. A source update can
             // rename its display label without rewriting the saved selection.
             // Still require canonical, nonempty names on both sides; neither name
@@ -1587,6 +1594,24 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
         bool Reject(string reason) { Fail(reason); return false; }
         SelectedSkillEffects1950? Fail(string reason)
         { blockers.Add("current-skills-" + reason); return null; }
+    }
+
+    private static bool MatchesSavedAmmunitionCategory(CharacterCurrentRuleEnvironmentContext current,
+        ICharacterSourceDataContext source, XElement selected, XElement definition, Guid sourceId, Guid instanceId)
+    {
+        if (current.Stage != CharacterCurrentRuleStage.Career || current.Current.Document.RulesetId != "sr5"
+            || !int.TryParse(SkillScalar1949(selected, "rating"), NumberStyles.None, CultureInfo.InvariantCulture, out int rating)
+            || !decimal.TryParse(SkillScalar1949(selected, "qty"), NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture, out decimal quantity)
+            || !source.TryResolveCareerGearPurchaseSource(sourceId, out var item) || item is null
+            || !XNode.DeepEquals(ParseSkillsXml1949(item.SourceXml), definition)
+            || !TryCurrentRetainedAmmunition(current, source, item, out var ammunition)
+            || !source.TryResolveCareerSettingsProfile(out var settings, out _)) return false;
+
+        var request = new CharacterCareerGearPurchaseRequest(current.Current.Id, Guid.Empty, sourceId,
+            rating, quantity, DateTime.UnixEpoch);
+        return ammunition!.TryProjectSaved(selected, request, settings, instanceId,
+            out _, out _, out _, out _, out _);
     }
 
     private static bool TryReadNativeSkillCosts2559(CharacterCurrentRuleEnvironmentContext current,

@@ -19,7 +19,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Chummer.Tests;
 
 [TestClass]
-public class Sr6WorkspaceCodecTests
+public partial class Sr6WorkspaceCodecTests
 {
     private const string CanonicalXml = """
         <character>
@@ -164,7 +164,14 @@ public class Sr6WorkspaceCodecTests
             WorkspaceDownloadReceipt download = codec.BuildDownload(id, persisted, WorkspaceDocumentFormat.NativeXml);
             Assert.AreEqual(RulesetDefaults.Sr6, download.RulesetId);
             StringAssert.EndsWith(download.FileName, ".chum6");
-            string downloaded = Encoding.UTF8.GetString(Convert.FromBase64String(download.ContentBase64));
+            // The metadata writer can declare UTF-16. Verify that XML readers
+            // can consume the actual bytes, then compare without dropping the declaration.
+            byte[] bytes = Convert.FromBase64String(download.ContentBase64);
+            using var stream = new MemoryStream(bytes);
+            Assert.AreEqual("character", System.Xml.Linq.XDocument.Load(stream).Root!.Name.LocalName);
+            stream.Position = 0;
+            using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+            string downloaded = reader.ReadToEnd();
             Assert.AreEqual(renamed.Payload, downloaded);
             Assert.IsTrue(codec.Validate(codec.WrapImport(RulesetDefaults.Sr6,
                 new WorkspaceImportDocument(downloaded, RulesetDefaults.Sr6))).IsValid);
@@ -227,16 +234,35 @@ public class Sr6WorkspaceCodecTests
     }
 
     [TestMethod]
+    public void Sr6_attribute_projection_rejects_an_explicit_sr5_character()
+    {
+        string sr5 = File.ReadAllText(FindTestFilePath("BLUE.chum5"));
+        WorkspacePayloadEnvelope wrongEdition = new(RulesetDefaults.Sr6, 1, Sr6WorkspaceCodec.Sr6PayloadKind, sr5);
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => CreateCodec().ParseSection("attributes", wrongEdition));
+    }
+
+    [TestMethod]
     public void Parse_section_projects_typed_shared_sections_for_representative_workbench_families()
     {
-        string overviewXml = File.ReadAllText(FindTestFilePath("BLUE.chum5"));
-        string supportXml = File.ReadAllText(FindTestFilePath("Draught.chum5"));
-        string timelineXml = File.ReadAllText(FindTestFilePath("Mittens Chargen.chum5"));
+        const string overviewXml = """
+            <character>
+              <gameedition>SR6</gameedition><name>Sixth World</name><alias>Switchback</alias>
+              <metatype>Human</metatype><created>True</created><buildmethod>Priority</buildmethod>
+              <createdversion>1.0</createdversion><appversion>6.1</appversion>
+              <karma>11</karma><nuyen>2750</nuyen>
+              <attributes><attribute><name>BOD</name><base>3</base><totalvalue>5</totalvalue>
+                <metatypemin>1</metatypemin><metatypemax>6</metatypemax></attribute></attributes>
+              <newskills><skills><skill><name>Athletics</name><base>2</base></skill></skills></newskills>
+              <qualities><quality><name>Quick Healer</name></quality></qualities>
+              <contacts><contact><name>Fixer</name><type>Contact</type></contact></contacts>
+              <lifestyles><lifestyle><name>Flat</name><baselifestyle>Low</baselifestyle></lifestyle></lifestyles>
+              <improvements><improvement><improvedname>BOD</improvedname><val>2</val></improvement></improvements>
+            </character>
+            """;
         Sr6WorkspaceCodec codec = CreateCodec();
-
-        WorkspacePayloadEnvelope overviewEnvelope = new(RulesetDefaults.Sr6, 1, Sr6WorkspaceCodec.Sr6PayloadKind, overviewXml);
-        WorkspacePayloadEnvelope supportEnvelope = new(RulesetDefaults.Sr6, 1, Sr6WorkspaceCodec.Sr6PayloadKind, supportXml);
-        WorkspacePayloadEnvelope timelineEnvelope = new(RulesetDefaults.Sr6, 1, Sr6WorkspaceCodec.Sr6PayloadKind, timelineXml);
+        WorkspacePayloadEnvelope overviewEnvelope = codec.WrapImport(
+            RulesetDefaults.Sr6, new WorkspaceImportDocument(overviewXml, RulesetDefaults.Sr6));
+        Assert.IsTrue(codec.Validate(overviewEnvelope).IsValid);
 
         CharacterAttributesSection? attributes = codec.ParseSection("attributes", overviewEnvelope) as CharacterAttributesSection;
         CharacterSkillsSection? skills = codec.ParseSection("skills", overviewEnvelope) as CharacterSkillsSection;
@@ -250,8 +276,8 @@ public class Sr6WorkspaceCodecTests
         CharacterConditionMonitorSection? conditionMonitor = codec.ParseSection("conditionmonitor", overviewEnvelope) as CharacterConditionMonitorSection;
         CharacterSpellDefenseSection? spellDefense = codec.ParseSection("spelldefense", overviewEnvelope) as CharacterSpellDefenseSection;
         CharacterLifestylesSection? lifestyles = codec.ParseSection("lifestyles", overviewEnvelope) as CharacterLifestylesSection;
-        CharacterImprovementsSection? improvements = codec.ParseSection("improvements", supportEnvelope) as CharacterImprovementsSection;
-        CharacterCalendarSection? calendar = codec.ParseSection("calendar", timelineEnvelope) as CharacterCalendarSection;
+        CharacterImprovementsSection? improvements = codec.ParseSection("improvements", overviewEnvelope) as CharacterImprovementsSection;
+        CharacterCalendarSection? calendar = codec.ParseSection("calendar", overviewEnvelope) as CharacterCalendarSection;
 
         Assert.IsNotNull(attributes);
         Assert.IsNotNull(skills);
@@ -269,6 +295,9 @@ public class Sr6WorkspaceCodecTests
         Assert.IsNotNull(calendar);
 
         Assert.IsGreaterThan(0, attributes!.Count);
+        Assert.AreEqual(5, attributes.Attributes[0].TotalValue);
+        Assert.AreEqual(0, attributes.Attributes[0].KarmaValue);
+        Assert.AreEqual(-1, attributes.Attributes[0].UpgradeKarmaCost);
         Assert.IsGreaterThan(0, skills!.Count);
         Assert.IsGreaterThanOrEqualTo(0, inventory!.GearCount);
         Assert.IsGreaterThan(0, qualities!.Count);

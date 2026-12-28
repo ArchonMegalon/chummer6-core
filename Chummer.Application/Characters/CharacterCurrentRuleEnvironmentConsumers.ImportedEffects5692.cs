@@ -9,6 +9,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
     // CareerEffects is cleared on disposal or invalidation of the exact retained
     // evaluation (including observed ABA); detached XML is returned to each caller.
     private sealed record ImportedCareerEffects5688(CharacterSheetDerivedQuery.ImportedCareerSheet5699 Read,
+        ICharacterSourceDataContext Source,
         IReadOnlyList<(Guid OwnerId, Guid SourceId, string SourceXml)> GrantedQualities, string SkillCostsXml)
     {
         internal CharacterSheetOwnerGraph Owners => Read.Owners!;
@@ -94,7 +95,7 @@ public static partial class CharacterCurrentRuleEnvironmentConsumers
             var graph = new XElement(root);
             graph.Elements("improvements").Remove();
             graph.Add(new XElement("improvements", owners.Effects.Select(row => new XElement(row))));
-            var imported = new ImportedCareerEffects5688(read, owners.NonPurchasedQualities5688(),
+            var imported = new ImportedCareerEffects5688(read, source, owners.NonPurchasedQualities5688(),
                 costs.ToString(SaveOptions.DisableFormatting));
             var result = new CurrentCareerEffects1960(graph, metatype, CharacterCreationFinalizationDigest.Compute(new
             {

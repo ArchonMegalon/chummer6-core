@@ -287,7 +287,35 @@ class SourceShardTests(unittest.TestCase):
         method = 'ReceiptHistory4975_completed_display_mutation_retires_observation_after_restoration'
         receipt = [case(f'receipt-{i}', fixture, method, f'{method} ("display-{i}")')
                    for i in range(9)]
-        for cases in (campaign, receipt):
+        method = 'LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit'
+        reserve = [case(f'reserve-{fault}', fixture, method, f'{method} ("{fault}")')
+                   for fault in ('cancellation', 'retained-source', 'final-revalidation')]
+        method = 'Wizard_cancellation_while_queued_does_not_publish'
+        queued = [case(f'queued-{operation}', fixture, method, f'{method} ("{operation}")')
+                  for operation in ('preview', 'attributes', 'skills')]
+        method = 'ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift'
+        loans = [case(f'loan-{mutable}-{current}', fixture, method, f'{method} ({mutable},{current})')
+                 for mutable in ('True', 'False') for current in ('True', 'False')]
+        method = 'ConditionReadReuse_claimed_write_lends_history_but_rechecks_sources_after_flush'
+        writes = [case(f'write-{fault}', fixture, method, f'{method} ("{fault}")')
+                  for fault in ('none', 'current', 'history', 'cancellation')]
+        method = 'ConditionTransferLoan_commit_rejects_equal_metadata_archive_drift_after_flush'
+        transfers = [case(f'transfer-{current}', fixture, method, f'{method} ({current})')
+                     for current in ('True', 'False')]
+        method = 'ConditionTransferLoan_claim_keeps_both_fresh_final_evaluations_after_callbacks'
+        evaluations = [case(f'evaluation-{index}', fixture, method, f'{method} ({index})')
+                       for index in (2, 3)]
+        method = 'ConditionTransferLoan_returning_final_after_callback_cannot_publish_changed_authority'
+        callbacks = [case(f'callback-{fault}', fixture, method, f'{method} ("{fault}")')
+                     for fault in ('owner', 'record', 'proposed-record', 'current-source', 'historical-source')]
+        method = 'ConditionTransferLoan_late_callbacks_cannot_publish_mutated_storage'
+        storage = [case(f'storage-{hook}-{fault}', fixture, method, f'{method} ("{hook}","{fault}")')
+                   for hook, fault in (
+                       *((hook, fault) for fault in ('record', 'current-source', 'historical-source')
+                         for hook in ('capture', 'stamp')),
+                       *((hook, 'staged-bytes') for hook in ('flush', 'evaluation', 'capture', 'stamp')),
+                       *(('stamp', 'staged-' + suffix) for suffix in ('length', 'time', 'mode', 'link')))]
+        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations, callbacks, storage):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
                 self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)

@@ -1,0 +1,221 @@
+using System.Text.Json;
+using Chummer.Application.Characters;
+using Chummer.Contracts.Owners;
+using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Workspaces;
+using Chummer.Infrastructure.Xml;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using ReadyContext = Chummer.Tests.CharacterCreationFinalizationServiceTests.ReadyContext;
+
+namespace Chummer.Tests;
+
+public sealed partial class CharacterCreationEffectivePolicyTests
+{
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void LocalCaptureProjection_completed_decode_and_admission_replay_once_with_the_same_results(bool orderedHistory)
+    {
+        using var context = DisplayReceiptHistoryContext4975(orderedHistory);
+        var fixture = PrepareLocalCaptureProjection(context, orderedHistory);
+        var committed = PersistedBytes925(context);
+        byte[] bytes = fixture.Closure.ExportPrivateBytes();
+        int replays = 0;
+        // This listener counts the evaluator's SelectedReplay entry, not a test-side cache hit.
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => { });
+        using var incoming = new WorkspacePrivateRuleSourceClosure.IncomingCompletion(
+            new OwnerScope(fixture.Closure.Binding.OwnerId), context.Queries);
+
+        var paired = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, fixture.Closure.Binding,
+            context.Queries, default, incoming);
+        Assert.AreEqual(1, replays, "Decode must perform one genuine selected archive replay.");
+        var pairedAdmission = AssertLocalCaptureProjectionAdmission(paired, context.Queries, incoming);
+        Assert.AreEqual(1, replays, "Admission may reuse only this decoded candidate's detached calculation.");
+
+        int beforeOrdinary = replays;
+        var ordinary = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, fixture.Closure.Binding,
+            context.Queries, default);
+        Assert.AreEqual(beforeOrdinary + 1, replays);
+        var ordinaryAdmission = AssertLocalCaptureProjectionAdmission(ordinary, context.Queries);
+        Assert.AreEqual(beforeOrdinary + 2, replays,
+            "Without the incoming observation, decode and admission must each replay the selected archive.");
+        Assert.AreNotSame(paired, ordinary);
+        Assert.AreEqual(JsonSerializer.Serialize(ordinary.Snapshot), JsonSerializer.Serialize(paired.Snapshot));
+        Assert.AreEqual(JsonSerializer.Serialize(ordinary.CurrentEnvironment), JsonSerializer.Serialize(paired.CurrentEnvironment));
+        CollectionAssert.AreEqual(ordinaryAdmission.Diagnostics.ToArray(), pairedAdmission.Diagnostics.ToArray());
+        Assert.AreEqual(0, pairedAdmission.DescribeUpdateFrom(ordinaryAdmission).Count);
+        Assert.AreEqual(0, ordinaryAdmission.DescribeUpdateFrom(pairedAdmission).Count);
+        CollectionAssert.AreEqual(bytes, fixture.Closure.ExportPrivateBytes());
+        fixture.Writes.AssertSingleSaveAttempt(fixture.Prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    [TestMethod]
+    public void LocalCaptureProjection_changed_retained_inputs_cannot_borrow_or_revive_the_projection()
+    {
+        using var context = DisplayReceiptHistoryContext4975(false);
+        var fixture = PrepareLocalCaptureProjection(context);
+        var committed = PersistedBytes925(context);
+        byte[] bytes = fixture.Closure.ExportPrivateBytes();
+        int replays = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => { });
+        using var incoming = new WorkspacePrivateRuleSourceClosure.IncomingCompletion(
+            new OwnerScope(fixture.Closure.Binding.OwnerId), context.Queries);
+        var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, fixture.Closure.Binding,
+            context.Queries, default, incoming);
+        Assert.AreEqual(1, replays);
+        string historicalDigest = candidate.Snapshot.Workspace.Document.AuxiliaryState
+            .CharacterCreationFinalizationArchive!.CompletionAuthority!.Proposal.RuleSourceCaptureDigest!;
+        var original = candidate.Captures[historicalDigest];
+        var changed = candidate.Captures[candidate.CurrentEnvironment!.CaptureDigest];
+        Assert.AreNotEqual(original.IntegrityDigest, changed.IntegrityDigest,
+            "The completed current capture and the archived creation capture must have different private inputs.");
+        // Keep the decoded reference, query instance and public binding unchanged while
+        // substituting a different genuine capture in the historical recovery slot.
+        candidate.Captures[historicalDigest] = changed;
+        try
+        {
+            Assert.ThrowsExactly<InvalidDataException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+                candidate, context.Queries, default, out _, out _, incoming: incoming));
+            Assert.AreEqual(1, replays, "Changed inputs must be refused before another selected replay.");
+        }
+        finally { candidate.Captures[historicalDigest] = original; }
+
+        Assert.ThrowsExactly<InvalidDataException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+            candidate, context.Queries, default, out _, out _, incoming: incoming));
+        Assert.AreEqual(1, replays, "Restoring inputs must not revive the refused calculation.");
+        _ = AssertLocalCaptureProjectionAdmission(candidate, context.Queries);
+        Assert.AreEqual(2, replays, "The restored genuine candidate must still pass ordinary admission.");
+        CollectionAssert.AreEqual(bytes, fixture.Closure.ExportPrivateBytes());
+        fixture.Writes.AssertSingleSaveAttempt(fixture.Prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    [TestMethod]
+    public void LocalCaptureProjection_reference_disposal_and_cancellation_fences_do_not_replay()
+    {
+        using var context = DisplayReceiptHistoryContext4975(false);
+        var fixture = PrepareLocalCaptureProjection(context);
+        var committed = PersistedBytes925(context);
+        byte[] bytes = fixture.Closure.ExportPrivateBytes();
+        var owner = new OwnerScope(fixture.Closure.Binding.OwnerId);
+        int replays = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => { });
+        using var incoming = new WorkspacePrivateRuleSourceClosure.IncomingCompletion(owner, context.Queries);
+        var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, fixture.Closure.Binding,
+            context.Queries, default, incoming);
+        var other = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, fixture.Closure.Binding,
+            context.Queries, default);
+        Assert.AreEqual(2, replays);
+        Assert.AreNotSame(candidate, other);
+        Assert.AreEqual(JsonSerializer.Serialize(candidate.Snapshot), JsonSerializer.Serialize(other.Snapshot));
+        Assert.ThrowsExactly<InvalidOperationException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+            other, context.Queries, default, out _, out _, incoming: incoming));
+        Assert.AreEqual(2, replays, "Equal decoded bytes cannot transfer a reference-bound calculation.");
+        _ = AssertLocalCaptureProjectionAdmission(candidate, context.Queries, incoming);
+        Assert.AreEqual(2, replays, "The original exact observation must still use its own calculation.");
+
+        incoming.Dispose();
+        Assert.ThrowsExactly<InvalidOperationException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+            candidate, context.Queries, default, out _, out _, incoming: incoming));
+        Assert.AreEqual(2, replays, "Disposal must refuse borrowing before replay.");
+
+        using var cancelled = new WorkspacePrivateRuleSourceClosure.IncomingCompletion(owner, context.Queries);
+        _ = AssertLocalCaptureProjectionAdmission(candidate, context.Queries, cancelled);
+        Assert.AreEqual(3, replays, "A new incoming observation must calculate independently.");
+        using var cancellation = new CancellationTokenSource();
+        using var recovery = new WorkspacePrivateRuleSourceClosure.ObservationRecovery(candidate, context.Queries);
+        using var borrowing = cancelled.Bind(candidate, recovery, cancellation.Token);
+        Assert.IsNotNull(borrowing);
+        cancellation.Cancel();
+        Assert.ThrowsExactly<OperationCanceledException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+            candidate, context.Queries, cancellation.Token, out _, out _, incoming: cancelled));
+        // An already bound recovery must also honor cancellation and retire the
+        // calculation, even when a later caller supplies an uncancelled token.
+        Assert.ThrowsExactly<OperationCanceledException>(() => borrowing.ValidateRetainedRuleSources());
+        Assert.ThrowsExactly<InvalidDataException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+            candidate, context.Queries, default, out _, out _, incoming: cancelled));
+        Assert.AreEqual(3, replays, "Neither cancelled call may replay or revive the calculation.");
+        _ = AssertLocalCaptureProjectionAdmission(candidate, context.Queries);
+        Assert.AreEqual(4, replays, "Cancellation must leave the genuine candidate usable by an ordinary fresh admission.");
+        fixture.Writes.AssertSingleSaveAttempt(fixture.Prepared);
+        AssertPersistedBytes925(context, committed);
+    }
+
+    [TestMethod]
+    public void LocalCaptureProjection_mutable_parser_falls_back_to_replay_and_observes_changed_answers()
+    {
+        using var context = DisplayReceiptHistoryContext4975(false);
+        var fixture = PrepareLocalCaptureProjection(context);
+        var committed = PersistedBytes925(context);
+        byte[] bytes = fixture.Closure.ExportPrivateBytes();
+        var files = new MutableCharacterFileService4846();
+        var queries = new XmlCharacterFileQueries(files);
+        AssertArchiveQueryGate4846(queries, expectedStateless: false);
+        int replays = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => { });
+        using var incoming = new WorkspacePrivateRuleSourceClosure.IncomingCompletion(
+            new OwnerScope(fixture.Closure.Binding.OwnerId), queries);
+        var candidate = WorkspacePrivateRuleSourceClosure.DecodeForRestore(bytes, fixture.Closure.Binding,
+            queries, default, incoming);
+        Assert.AreEqual(1, replays);
+        RequireMutableRefusal(incoming);
+        Assert.AreEqual(2, replays, "An injected mutable parser must replay both validations despite the incoming slot.");
+
+        int readsBeforeChange = files.ChangedSummaryReads;
+        files.ReportCreated = true;
+        try
+        {
+            Assert.ThrowsExactly<InvalidDataException>(() => PrivateCurrentRuleEnvironmentAdmission.TryAdmit(
+                candidate, queries, default, out _, out _, incoming: incoming));
+            Assert.IsTrue(files.ChangedSummaryReads > readsBeforeChange,
+                "Admission must reobserve changed archived-original answers on the same query instance.");
+        }
+        finally { files.ReportCreated = false; }
+
+        int beforeRestored = replays;
+        RequireMutableRefusal(incoming);
+        Assert.AreEqual(beforeRestored + 1, replays, "Restored mutable answers require another ordinary replay.");
+        RequireMutableRefusal(null);
+        Assert.AreEqual(beforeRestored + 2, replays, "Omitting the slot must replay and yield the same refusal.");
+        CollectionAssert.AreEqual(bytes, fixture.Closure.ExportPrivateBytes());
+        fixture.Writes.AssertSingleSaveAttempt(fixture.Prepared);
+        AssertPersistedBytes925(context, committed);
+
+        void RequireMutableRefusal(WorkspacePrivateRuleSourceClosure.IncomingCompletion? slot)
+        {
+            // The archive must be replayed for mutable queries. A matching answer
+            // cannot give the injected parser custody of the retained reports.
+            Assert.IsFalse(PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, queries, default,
+                out var admission, out var blockers, incoming: slot));
+            Assert.IsNull(admission);
+            CollectionAssert.AreEqual(new[] { "current-rule-environment-canonical-consumption-unavailable" },
+                blockers.ToArray());
+        }
+    }
+
+    private static (WorkspacePrivateRuleSourceClosure Closure, ReviewedApplyPrepared4637 Prepared, ArchiveWrites4807 Writes)
+        PrepareLocalCaptureProjection(ReadyContext context, bool orderedHistory = false)
+    {
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, orderedHistory);
+        var closure = store.ExportCurrentRuleEnvironmentClosure(prepared.Owners, prepared.Owners.Capture(),
+            context.WorkspaceId, WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, context.Resolver);
+        Assert.AreEqual(WorkspacePrivateRuleSourceClosureBinding.SchemaV2, closure.Binding.Schema);
+        Assert.IsNotNull(closure.InspectCurrentEnvironment());
+        Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+        return (closure, prepared, writes);
+    }
+
+    private static PrivateCurrentRuleEnvironmentAdmission AssertLocalCaptureProjectionAdmission(
+        WorkspacePrivateRuleSourceClosure.Decoded candidate, ICharacterFileQueries queries,
+        WorkspacePrivateRuleSourceClosure.IncomingCompletion? incoming = null)
+    {
+        Assert.IsTrue(PrivateCurrentRuleEnvironmentAdmission.TryAdmit(candidate, queries, default,
+            out var admission, out var blockers, incoming: incoming), string.Join(",", blockers));
+        Assert.IsNotNull(admission, "A genuine completed candidate must have an admitted current environment.");
+        CollectionAssert.AreEqual(candidate.CurrentEnvironment!.AdmissionDiagnostics.ToArray(), blockers.ToArray());
+        return admission;
+    }
+}

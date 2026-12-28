@@ -113,7 +113,12 @@ internal sealed class CharacterSheetHtmlFormatter
 
         _derived = IsSr5 ? Section<CharacterSheetDerivedSection>("sheetderived") : null;
         CharacterAttributesSection? attributes = Section<CharacterAttributesSection>("attributes") ?? bundle.Attributes;
-        Table("Attributes", ["Attribute", "Base", "Total"], attributes?.Attributes.Select(
+        // A fallback bundle can still contain dormant saved MAGAdept. Only an
+        // available, source-bound derived projection admits the separate SR5 row.
+        Table("Attributes", ["Attribute", "Base", "Total"], attributes?.Attributes.Where(a => !IsSr5
+            || !string.Equals(a.Name.Trim(), "MAGAdept", StringComparison.OrdinalIgnoreCase)
+            || (_derived is { UnavailableReason: null }
+                && _derived.Attributes.Count(value => value.Name == "MAGAdept") == 1)).Select(
             a => new object?[] { a.Name, a.BaseValue, IsSr5
                 ? Number(_derived?.Attributes.FirstOrDefault(value => value.Name == a.Name)?.Total)
                 : a.TotalValue }));

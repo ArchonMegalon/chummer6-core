@@ -68,8 +68,15 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             ? document
             : UnwrapPortableWorkspace(document, portableWorkspace, rulesetId, codec);
         WorkspacePayloadEnvelope envelope = codec.WrapImport(rulesetId, nativeDocument);
+        // Hero Lab JSON is converted by the SR6 codec into native XML. Keep the
+        // original document for provenance, but persist the materialized format.
+        WorkspaceDocumentFormat storedFormat = nativeDocument.Format == WorkspaceDocumentFormat.Json
+            && envelope.RulesetId == RulesetDefaults.Sr6
+            && envelope.PayloadKind == "sr6/chum6-xml"
+                ? WorkspaceDocumentFormat.NativeXml
+                : nativeDocument.Format;
         if (CharacterCreationBootstrapAuthority.HasBootstrapState(
-                new WorkspaceDocument(envelope, nativeDocument.Format)))
+                new WorkspaceDocument(envelope, storedFormat)))
         {
             throw new InvalidOperationException(
                 "A character creation bootstrap must use the typed, resolver-bound atomic creation service.");
@@ -107,7 +114,7 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             id,
             new WorkspaceDocument(
                 PayloadEnvelope: envelope,
-                Format: nativeDocument.Format));
+                Format: storedFormat));
         if (!created.Success || created.Entry is not WorkspaceStoreEntry createdEntry)
         {
             throw new InvalidOperationException(created.Error ?? "Workspace could not be created.");
@@ -435,7 +442,7 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
                 OperationOutcome: WorkspaceOperationOutcome.Success);
         }
         catch (Exception ex) when (ex is ArgumentException
-            or FormatException
+                                   or FormatException
             or InvalidDataException
             or InvalidOperationException
             or JsonException)
@@ -636,7 +643,7 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             return validation;
         }
         catch (Exception ex) when (ex is ArgumentException
-            or FormatException
+                                   or FormatException
             or InvalidDataException
             or InvalidOperationException
             or JsonException)
@@ -823,7 +830,8 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         // Complete every pluggable/data-dependent projection before the CAS. A codec that
         // returns an unusable updated payload must not commit bytes and then report failure.
         _ = codec.ParseSummary(updatedEnvelope);
-        _ = codec.Validate(updatedEnvelope);
+        if (!codec.Validate(updatedEnvelope).IsValid)
+            return CorruptFailure<WorkspaceMetadataResult>();
         CharacterProfileSection? profile = codec.ParseSection("profile", updatedEnvelope) as CharacterProfileSection;
         if (profile is null)
         {
@@ -884,6 +892,14 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         long expectedContentRevision,
         WorkspaceDocument document)
     {
+        // Resolve ownership and stale revisions before inspecting candidate data.
+        // The store still performs the final atomic revision check at commit.
+        WorkspaceStoreReadResult read = access.Get(id);
+        if (!read.Success || read.Value is not WorkspaceStoredDocument current)
+            return StoreFailure<WorkspaceRevisionReceipt>(read);
+        if (current.ContentRevision != expectedContentRevision)
+            return ConflictFailure<WorkspaceRevisionReceipt>();
+
         try
         {
             if (document.State is null
@@ -898,9 +914,11 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
             IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
             _ = codec.ParseSummary(envelope);
-            _ = codec.Validate(envelope);
+            if (!codec.Validate(envelope).IsValid)
+                return CorruptFailure<WorkspaceRevisionReceipt>();
         }
         catch (Exception ex) when (ex is ArgumentException
+                                   or FormatException
                                    or InvalidDataException
                                    or InvalidOperationException
                                    or JsonException

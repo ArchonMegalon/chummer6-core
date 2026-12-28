@@ -74,6 +74,8 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                     || newAdmission is null) return Denied("rule-update-canonical-evaluation-unavailable");
                 var calculated = newAdmission.CompareCalculatedUpdateFrom(oldAdmission, cancellationToken);
                 if (calculated is null) return Denied("rule-update-calculated-observation-unavailable");
+                var amendOnly = newAdmission.CompareAmendOnlyFrom(oldAdmission, calculated,
+                    out var amendOnlyUnavailableReason, cancellationToken);
                 string coverageExplanation = calculated.Changes.Count == 0
                     ? "The available calculated values match. Review the coverage and reasons for both branches; unknown sections are not unchanged totals."
                     : "Review the calculated changes and the coverage and reasons for both branches; unavailable values are not zero.";
@@ -83,7 +85,9 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
                     + "Keeping the current runner leaves its rules and drafts unchanged. Updating preserves its exact private branch first, then adopts the incoming character and rules together. "
                     + coverageExplanation)
                 {
-                    Calculated = calculated.Display
+                    Calculated = calculated.Display,
+                    AmendOnly = amendOnly,
+                    AmendOnlyUnavailableReason = amendOnlyUnavailableReason
                 };
                 if (alternativeOperation.HasValue || expected.ContentRevision <= observed.Result.Target.ContentRevision)
                 {
@@ -162,7 +166,7 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
     }
 
     // The same existing review contract binds both original byte streams and the complete
-    // display. Confirmation compares to this service-issued digest, never a caller digest.
+    // original branch display. Confirmation compares to this service-issued digest, never a caller digest.
     private static string ComputeRuleUpdateReviewDigest(Guid operation, OwnerContextStamp owner,
         WorkspaceContinuationRestoreTarget target, string? recordDigest,
         WorkspacePrivateRuleSourceClosureBinding incoming, WorkspacePrivateRuleSourceClosureBinding original,
@@ -174,7 +178,14 @@ public sealed partial class WorkspacePrivateRuleSourceClosureRestoreService
             Target = target, RecordDigest = recordDigest, Incoming = incoming,
             Original = original, Decision = PrivateRuleUpdateOriginal.Decision,
             IncomingBytes = Convert.ToHexStringLower(SHA256.HashData(incomingBytes)),
-            OriginalBytes = Convert.ToHexStringLower(SHA256.HashData(originalBytes)), Preview = preview,
+            OriginalBytes = Convert.ToHexStringLower(SHA256.HashData(originalBytes)),
+            // Preserve the original review hash payload. Amendment-only observations
+            // add display coverage, never confirmation authority or new hashed fields.
+            Preview = new
+            {
+                preview.Current, preview.Incoming, preview.Effects, preview.Explanation,
+                preview.Calculated, preview.NewLocalRevision, preview.RestoresSavedAlternative
+            },
             LocalResolution = localResolution, AlternativeOperation = alternativeOperation
         })["sha256:".Length..];
 }
