@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
 using System.Xml.Linq;
@@ -227,13 +228,18 @@ public static class HeroLabShadowrunImporter
             ? actorItems
             : default;
         string playerName = ReadJsonString(actor, "player");
-        string name = ReadJsonString(actor, "name");
+        string name = ReadOnlineText(actor, "name");
         string gameName = ResolveOnlineGameName(root);
         string appVersion = ResolveOnlineAppVersion(root);
         string exportVersion = ResolveOnlineExportVersion(root);
         JsonElement gameValues = TryReadJsonProperty(actor, "gameValues", out JsonElement valuesElement) && valuesElement.ValueKind == JsonValueKind.Object
             ? valuesElement
             : default;
+        decimal karma = ReadJsonDecimal(gameValues, "karma");
+        if (karma != decimal.Truncate(karma) || karma < int.MinValue || karma > int.MaxValue)
+        {
+            throw new InvalidOperationException($"{sourceLabel}: Hero Lab Online field 'karma' must be a whole number in the supported 32-bit range; fractional karma is not supported.");
+        }
 
         List<HeroLabAttributeOracle> oracleAttributes = [];
         List<CharacterAttributeSummary> attributeSummaries = [];
@@ -287,9 +293,9 @@ public static class HeroLabShadowrunImporter
         CharacterInventorySection inventory = BuildInventorySection(oracleItems);
         CharacterProfileSection profile = new(
             Name: name,
-            Alias: ReadJsonString(gameValues, "alias"),
+            Alias: ReadOnlineText(gameValues, "alias"),
             PlayerName: playerName,
-            Metatype: ReadJsonString(gameValues, "metatype"),
+            Metatype: ReadOnlineText(gameValues, "metatype"),
             Metavariant: ReadJsonString(gameValues, "metavariant"),
             Sex: ReadJsonString(gameValues, "sex"),
             Age: ReadJsonString(gameValues, "age"),
@@ -303,7 +309,7 @@ public static class HeroLabShadowrunImporter
             Background: ReadJsonString(gameValues, "background"),
             CreatedVersion: exportVersion,
             AppVersion: appVersion,
-            BuildMethod: ReadJsonString(gameValues, "buildMethod"),
+            BuildMethod: ReadOnlineText(gameValues, "buildMethod"),
             GameplayOption: gameName,
             Created: true,
             Adept: ReadJsonBool(gameValues, "adept"),
@@ -313,7 +319,7 @@ public static class HeroLabShadowrunImporter
             MainMugshotIndex: -1,
             MugshotCount: 0);
         CharacterProgressSection progress = new(
-            Karma: ReadJsonDecimal(gameValues, "karma"),
+            Karma: karma,
             Nuyen: ReadJsonDecimal(gameValues, "nuyen"),
             StartingNuyen: 0m,
             StreetCred: 0,
@@ -423,6 +429,13 @@ public static class HeroLabShadowrunImporter
     public static string ConvertOnlineJsonToNativeXml(string json, string sourceLabel)
     {
         HeroLabImportSnapshot snapshot = ImportOnlineJson(json, sourceLabel);
+        // An imported character is a completed character, not an authorized
+        // Creation draft. Do not invent missing choices or version provenance.
+        RequireOnlineNativeField(snapshot.Profile.Metatype, "metatype", sourceLabel);
+        RequireOnlineNativeField(snapshot.Profile.CreatedVersion, "exportVersion", sourceLabel);
+        RequireOnlineNativeField(snapshot.Profile.AppVersion, "hloVersion", sourceLabel);
+        RequireOnlineNativeField(snapshot.Profile.BuildMethod, "buildMethod", sourceLabel);
+        RequireOnlineNativeField(FirstNonEmpty(snapshot.Profile.Name, snapshot.Profile.Alias), "name or alias", sourceLabel);
         XElement root = new("character",
             new XElement("name", snapshot.Profile.Name),
             new XElement("alias", snapshot.Profile.Alias),
@@ -430,8 +443,9 @@ public static class HeroLabShadowrunImporter
             new XElement("buildmethod", snapshot.Profile.BuildMethod),
             new XElement("createdversion", snapshot.Profile.CreatedVersion),
             new XElement("appversion", snapshot.Profile.AppVersion),
-            new XElement("karma", snapshot.Progress.Karma.ToString("0.##")),
-            new XElement("nuyen", snapshot.Progress.Nuyen.ToString("0.##")),
+            new XElement("karma", snapshot.Progress.Karma.ToString("0", CultureInfo.InvariantCulture)),
+            new XElement("nuyen", snapshot.Progress.Nuyen.ToString(CultureInfo.InvariantCulture)),
+            new XElement("totaless", snapshot.Progress.TotalEssence.ToString(CultureInfo.InvariantCulture)),
             new XElement("created", snapshot.Profile.Created ? "True" : "False"),
             new XElement("gameedition", "SR6"),
             new XElement("settings", OnlineJsonFormatId),
@@ -446,14 +460,20 @@ public static class HeroLabShadowrunImporter
             new XElement("magician", snapshot.Awakening.Magician ? "True" : "False"),
             new XElement("technomancer", snapshot.Awakening.Technomancer ? "True" : "False"),
             new XElement("ai", snapshot.Awakening.AI ? "True" : "False"),
-            new XElement("initiategrade", snapshot.Awakening.InitiateGrade.ToString()),
-            new XElement("submersiongrade", snapshot.Awakening.SubmersionGrade.ToString()),
+            new XElement("initiategrade", snapshot.Awakening.InitiateGrade.ToString(CultureInfo.InvariantCulture)),
+            new XElement("submersiongrade", snapshot.Awakening.SubmersionGrade.ToString(CultureInfo.InvariantCulture)),
             new XElement("tradition", snapshot.Awakening.Tradition),
             new XElement("traditionname", snapshot.Awakening.TraditionName),
             new XElement("traditiondrain", snapshot.Awakening.TraditionDrain),
             new XElement("stream", snapshot.Awakening.Stream),
             new XElement("streamdrain", snapshot.Awakening.StreamDrain));
         return root.ToString(SaveOptions.DisableFormatting);
+    }
+
+    private static void RequireOnlineNativeField(string value, string field, string sourceLabel)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            throw new InvalidOperationException($"{sourceLabel}: Hero Lab Online field '{field}' is required to persist a completed SR6 character; incomplete imports are not supported.");
     }
 
     private static HeroLabImportSnapshot BuildClassicSnapshot(
@@ -1582,6 +1602,12 @@ public static class HeroLabShadowrunImporter
     }
 
     private static string ReadJsonString(JsonElement element, params string[] path)
+        => ReadJsonValue(element, false, path);
+
+    private static string ReadOnlineText(JsonElement element, params string[] path)
+        => ReadJsonValue(element, true, path);
+
+    private static string ReadJsonValue(JsonElement element, bool requireText, string[] path)
     {
         JsonElement current = element;
         foreach (string segment in path)
@@ -1592,9 +1618,13 @@ public static class HeroLabShadowrunImporter
             }
         }
 
-        return current.ValueKind == JsonValueKind.String
-            ? current.GetString()?.Trim() ?? string.Empty
-            : current.ToString().Trim();
+        if (current.ValueKind == JsonValueKind.String)
+            return current.GetString()?.Trim() ?? string.Empty;
+        if (!requireText)
+            return current.ToString().Trim();
+        if (current.ValueKind == JsonValueKind.Null)
+            return string.Empty;
+        throw new InvalidOperationException($"Hero Lab Online field '{path[^1]}' must contain text. Native incomplete imports are not supported.");
     }
 
     private static string FirstNonEmpty(params string[] values)
@@ -1621,17 +1651,17 @@ public static class HeroLabShadowrunImporter
     private static string ResolveOnlineAppVersion(JsonElement root)
     {
         return FirstNonEmpty(
-            ReadJsonString(root, "metadata", "hloVersion"),
-            ReadJsonString(root, "hloVersion"),
-            ReadJsonString(root, "game", "hloVersion"));
+            ReadOnlineText(root, "metadata", "hloVersion"),
+            ReadOnlineText(root, "hloVersion"),
+            ReadOnlineText(root, "game", "hloVersion"));
     }
 
     private static string ResolveOnlineExportVersion(JsonElement root)
     {
         return FirstNonEmpty(
-            ReadJsonString(root, "metadata", "exportVersion"),
-            ReadJsonString(root, "exportVersion"),
-            ReadJsonString(root, "game", "exportVersion"));
+            ReadOnlineText(root, "metadata", "exportVersion"),
+            ReadOnlineText(root, "exportVersion"),
+            ReadOnlineText(root, "game", "exportVersion"));
     }
 
     private static bool ReadJsonBool(JsonElement element, params string[] candidateNames)
@@ -1671,13 +1701,15 @@ public static class HeroLabShadowrunImporter
                 continue;
             }
 
-            return value.ValueKind switch
-            {
-                JsonValueKind.Number when value.TryGetInt32(out int intValue) => intValue,
-                JsonValueKind.Number when value.TryGetDecimal(out decimal decimalValue) => (int)decimalValue,
-                JsonValueKind.String => ParseInt(value.GetString(), fallback),
-                _ => fallback
-            };
+            // Preserve the existing Hero Lab natural-rating marker.
+            if (value.ValueKind == JsonValueKind.String
+                && string.Equals(value.GetString()?.Trim(), "N", StringComparison.OrdinalIgnoreCase))
+                return 1;
+
+            decimal parsed = ReadOnlineDecimalValue(value, candidateName);
+            if (parsed != decimal.Truncate(parsed) || parsed < int.MinValue || parsed > int.MaxValue)
+                throw new InvalidOperationException($"Hero Lab Online field '{candidateName}' must be a whole number in the supported 32-bit range.");
+            return (int)parsed;
         }
 
         return fallback;
@@ -1692,15 +1724,25 @@ public static class HeroLabShadowrunImporter
                 continue;
             }
 
-            return value.ValueKind switch
-            {
-                JsonValueKind.Number when value.TryGetDecimal(out decimal decimalValue) => decimalValue,
-                JsonValueKind.String => ParseDecimal(value.GetString()),
-                _ => 0m
-            };
+            return ReadOnlineDecimalValue(value, candidateName);
         }
 
         return 0m;
+    }
+
+    private static decimal ReadOnlineDecimalValue(JsonElement value, string field)
+    {
+        string? text = value.ValueKind switch
+        {
+            JsonValueKind.Number => value.GetRawText(),
+            JsonValueKind.String => value.GetString(),
+            _ => null
+        };
+        // JSON and native XML use a dot decimal separator and no grouping.
+        // A present but invalid value must never become a missing-value default.
+        if (!WorkspaceDecimal.TryParseExact(text, out decimal parsed))
+            throw new InvalidOperationException($"Hero Lab Online field '{field}' must be an invariant decimal number exactly representable within the supported decimal range.");
+        return parsed;
     }
 
     private static bool TryReadJsonProperty(JsonElement element, string candidateName, out JsonElement value)

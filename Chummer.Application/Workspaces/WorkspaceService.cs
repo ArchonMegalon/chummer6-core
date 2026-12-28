@@ -615,7 +615,11 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
     {
         try
         {
-            if (document.State is null || !Enum.IsDefined(document.Format))
+            if (document.State is null
+                || !Enum.IsDefined(document.Format)
+                || string.IsNullOrWhiteSpace(document.RulesetId)
+                || document.SchemaVersion <= 0
+                || string.IsNullOrWhiteSpace(document.PayloadKind))
             {
                 return InvalidDocument("workspace_envelope", "Workspace document envelope is not canonical.");
             }
@@ -634,11 +638,13 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             // Exercise the same ruleset parser, schema validator, and download
             // materializer used by real open/export flows. A payload which is
             // merely well-formed text is not an acceptable recovery document.
-            _ = codec.ParseSummary(envelope);
+            // Keep the codec's field-level diagnostics before a projection can
+            // throw for the same invalid field and reduce it to a generic error.
             CharacterValidationResult validation = codec.Validate(envelope);
             if (!validation.IsValid)
                 return validation;
 
+            _ = codec.ParseSummary(envelope);
             _ = codec.BuildDownload(id, envelope, document.Format);
             return validation;
         }
@@ -646,7 +652,8 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
                                    or FormatException
             or InvalidDataException
             or InvalidOperationException
-            or JsonException)
+            or JsonException
+            or System.Xml.XmlException)
         {
             return InvalidDocument("workspace_canonical_validation", "Workspace document cannot be opened by its canonical ruleset codec.");
         }
@@ -900,32 +907,10 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         if (current.ContentRevision != expectedContentRevision)
             return ConflictFailure<WorkspaceRevisionReceipt>();
 
-        try
-        {
-            if (document.State is null
-                || !Enum.IsDefined(document.Format)
-                || string.IsNullOrWhiteSpace(document.RulesetId)
-                || document.SchemaVersion <= 0
-                || string.IsNullOrWhiteSpace(document.PayloadKind))
-            {
-                return CorruptFailure<WorkspaceRevisionReceipt>();
-            }
-
-            WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
-            IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-            _ = codec.ParseSummary(envelope);
-            if (!codec.Validate(envelope).IsValid)
-                return CorruptFailure<WorkspaceRevisionReceipt>();
-        }
-        catch (Exception ex) when (ex is ArgumentException
-                                   or FormatException
-                                   or InvalidDataException
-                                   or InvalidOperationException
-                                   or JsonException
-                                   or System.Xml.XmlException)
-        {
+        // Use the same envelope, validation and materialization contract as open
+        // and recovery, before either store can commit the candidate document.
+        if (!ValidateDocument(id, document).IsValid)
             return CorruptFailure<WorkspaceRevisionReceipt>();
-        }
 
         WorkspaceStoreMutationResult replaced = access.ReplaceWorkspaceDocument(
             id,

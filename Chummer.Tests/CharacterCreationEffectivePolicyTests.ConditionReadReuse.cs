@@ -28,10 +28,21 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     public void ConditionReadReuse_lends_bounded_history_only_within_one_read_and_rejects_exact_byte_drift(
         bool mutableQueries, bool currentSource)
     {
+        var timer = Stopwatch.StartNew();
+        void Phase(string name, ConditionReadReuseImports? imports = null)
+        {
+            TestContext.WriteLine($"mutable={mutableQueries} current={currentSource} {name} " +
+                $"elapsedMs={timer.ElapsedMilliseconds} imports={imports?.TotalImports} " +
+                $"importMs={imports?.ImportTime.TotalMilliseconds:F1}");
+            timer.Restart();
+        }
+
         using var context = ReviewedApplyContext4637();
+        Phase("fixture");
         // Local capture and saved condition history require canonical custody.
         // Introduce mutable queries only after production queries save that history.
         var prepared = CompleteLeasedProjection(context, context.Queries);
+        Phase("complete and retain");
         var setup = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
         var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ConditionReadReuseRuntime(),
             new ConditionReadReuseProfiles(), context.Resolver);
@@ -41,6 +52,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         using (lease)
         {
             ConditionReadReuseHistory(context, setup, owners, stamp, lease!);
+            Phase("condition history");
             using var publication = new ReviewedRecoveryPublication(Record418(context));
             var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, publication);
             var persisted = PersistedBytes925(context);
@@ -76,6 +88,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     Assert.IsTrue(counts.Imports[0] >= archiveCount);
                     Assert.IsTrue(replays > beforeChange, "Changed answers must be observed by a real fallback replay.");
                     Assert.IsTrue(files.ChangedSummaryReads > readsBeforeChange);
+                    Phase("changed query", counts);
                     AssertPersistedBytes925(context, persisted);
                 }
                 finally { files.ReportCreated = false; }
@@ -95,6 +108,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                     Assert.ThrowsExactly<IOException>(() => mutable.Read(stamp.Owner, context.WorkspaceId.Value));
                     Assert.AreEqual(1, counts.Imports.Count);
                     Assert.AreEqual(beforeInvalidation, replays, "Invalid archive bytes must fail before selected replay.");
+                    Phase("changed source", counts);
                     Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
                     Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
                     CollectionAssert.AreEqual(changed, File.ReadAllBytes(sourcePath));
@@ -121,6 +135,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                         "Mutable queries cannot hold canonical custody or reach the nested loan admission.");
                     Assert.IsTrue(counts.Imports[0] >= archiveCount, "Every operation must import its own retained history.");
                     Assert.IsTrue(replays > before, "Matching or restored mutable answers still require fallback replay.");
+                    Phase("fallback replay", counts);
                     return (counts.Imports.ToArray(), counts.TotalImports);
                 }
             }
@@ -146,6 +161,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 Assert.IsNotNull(binding.Authority.InitialCondition5412);
                 Assert.AreEqual(3, binding.Authority.InitialCondition5412.PhysicalFilled);
                 Assert.AreEqual(2, binding.Authority.InitialCondition5412.StunFilled);
+                Phase("canonical read", counts);
                 return (binding, counts.Imports.ToArray(), counts.TotalImports);
             }
 
@@ -170,6 +186,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 });
                 Assert.Throws<SessionPlayException>(() => canonical.Read(stamp.Owner, context.WorkspaceId.Value));
                 Assert.AreEqual(1, mutations);
+                Phase("late source drift", counts);
                 Assert.AreEqual(2, counts.Imports.Count);
                 Assert.IsTrue(counts.Imports[0] > 0);
                 Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
@@ -366,6 +383,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         internal List<int> Imports { get; } = [];
         internal List<int> TotalsBeforeAdmission { get; } = [];
         internal int TotalImports { get; private set; }
+        internal TimeSpan ImportTime { get; private set; }
 
         internal ConditionReadReuseImports(Action? beforeNestedAdmission = null, Action? afterFirstImport = null)
         {
@@ -396,6 +414,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 ActivityStopped = activity =>
                 {
                     if (Environment.CurrentManagedThreadId != thread) return;
+                    if (activity.OperationName == "record-capture-import") ImportTime += activity.Duration;
                     if (admission is not null && activity.OperationName == "record-capture-import" && TotalImports == 1)
                         afterFirstImport?.Invoke();
                     if (ReferenceEquals(admission, activity))
