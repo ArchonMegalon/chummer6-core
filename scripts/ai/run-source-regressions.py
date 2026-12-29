@@ -68,6 +68,19 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52505315381, shard 2, batch 17 exceeded 2700s for two
+    # LeasedProjection faults. These independent policy transactions also
+    # have little headroom on slower hosts (1600s+ observed or estimated).
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "LeasedProjection_canceled_previews_and_late_write_faults_cannot_publish_or_reuse_calculation",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "LeasedProjection_late_retained_source_drift_refuses_result_and_next_operation_replays",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "LocalCaptureStoreProjection_same_store_confirm_reuses_until_publication_and_reopens_independently",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "MutableQueries4846_immutable_and_injected_parsers_commit_once_and_revalidate_archive",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay",
     # Run 52490335219, shard 4, batch 3 timed out on ten independent
     # stores. Two other multi-row batches took 2345s and 2251s in
     # 52432804744. Keep each complete transaction within one host.

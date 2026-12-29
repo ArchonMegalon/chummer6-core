@@ -329,7 +329,21 @@ class SourceShardTests(unittest.TestCase):
                         for ordered in (False, True)]
         method = 'RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens'
         rigger = [case(f'rigger-{drone}', fixture, method, f'{method} ({drone})') for drone in (False, True)]
-        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations,
+        method = 'LeasedProjection_canceled_previews_and_late_write_faults_cannot_publish_or_reuse_calculation'
+        previews = [case(f'preview-{fault}', fixture, method, f'{method} ("{fault}")')
+                    for fault in ('retained-source', 'cancellation')]
+        method = 'LeasedProjection_late_retained_source_drift_refuses_result_and_next_operation_replays'
+        late_drift = [case(f'drift-{phase}', fixture, method, f'{method} ("{phase}")')
+                      for phase in ('preview', 'recovery-read')]
+        method = 'LocalCaptureStoreProjection_same_store_confirm_reuses_until_publication_and_reopens_independently'
+        store = [case(f'store-{value}', fixture, method, f'{method} ({value})') for value in (False, True)]
+        method = 'MutableQueries4846_immutable_and_injected_parsers_commit_once_and_revalidate_archive'
+        parsers = [case(f'parser-{value}', fixture, method, f'{method} ({value})') for value in (False, True)]
+        method = 'CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay'
+        rename = [case(f'rename-{source}-{value}', fixture, method, f'{method} ("{source}",{value})')
+                  for source in ('runner', 'retained') for value in (False, True)]
+        for cases in (previews, late_drift, store, parsers, rename,
+                      campaign, receipt, reserve, queued, loans, writes, transfers, evaluations,
                       callbacks, storage, archive, changed_inputs, initial_play, rigger):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
