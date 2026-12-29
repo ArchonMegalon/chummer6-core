@@ -320,8 +320,17 @@ class SourceShardTests(unittest.TestCase):
                    for direct in (False, True)
                    for change in ('revoked-apply', 'campaign-transition', 'source', 'cancellation')
                    if direct or change != 'cancellation']
+        method = 'Initial_native_completion_refuses_changed_inputs_before_semantic_borrow'
+        changed_inputs = [case(f'borrow-{ordered}-{change}', fixture, method, f'{method} ({ordered},"{change}")')
+                          for ordered in (False, True)
+                          for change in ('source', 'receipt', 'authority', 'campaign', 'owner')]
+        method = 'LocalCaptureProjection_initial_Play_read_reuses_completion_replays_independently_and_refuses_source_tamper'
+        initial_play = [case(f'play-{ordered}', fixture, method, f'{method} ({ordered})')
+                        for ordered in (False, True)]
+        method = 'RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens'
+        rigger = [case(f'rigger-{drone}', fixture, method, f'{method} ({drone})') for drone in (False, True)]
         for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations,
-                      callbacks, storage, archive):
+                      callbacks, storage, archive, changed_inputs, initial_play, rigger):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
                 self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)

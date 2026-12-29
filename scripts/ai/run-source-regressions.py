@@ -68,6 +68,15 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52490335219, shard 4, batch 3 timed out on ten independent
+    # stores. Two other multi-row batches took 2345s and 2251s in
+    # 52432804744. Keep each complete transaction within one host.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Initial_native_completion_refuses_changed_inputs_before_semantic_borrow",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "LocalCaptureProjection_initial_Play_read_reuses_completion_replays_independently_and_refuses_source_tamper",
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens",
     # Run 52419556298 timed out with all seven archive faults in one
     # host. Each row prepares its own reviewed save and flush callback.
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
@@ -531,6 +540,8 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
 # where those have no observation. Include individual methods with a sample
 # of at least six minutes. Round the median to 30 seconds. Separately isolated
 # DataRows each incur the estimate. These costs only affect placement.
+# For the three newly split matrices apportion the observed batch time
+# per original row, using 2700s as a lower bound for the timed-out batch.
 HOSTED_METHOD_SECONDS: dict[str, float] = {
     # Run 52432804744. Previously unpriced single-method batches
     # (median start-to-pass at least six minutes, nearest 30 seconds).
@@ -538,9 +549,9 @@ HOSTED_METHOD_SECONDS: dict[str, float] = {
     # unedited sibling alone took 2343 seconds on shard 10.
     "Chummer.Tests.CharacterCreationCompletionApplyTests.Composite89_magic_then_quality_edits_feed_a_fresh_finish": 390,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.CompletionReadback5035_equivalent_json_after_rename_reconciles_by_replay_without_republication": 450,
-    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Initial_native_completion_refuses_changed_inputs_before_semantic_borrow": 2220,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Initial_native_completion_refuses_changed_inputs_before_semantic_borrow": 270,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.Initial_native_completion_replays_once_through_first_semantic_validation": 1230,
-    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureProjection_initial_Play_read_reuses_completion_replays_independently_and_refuses_source_tamper": 2340,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureProjection_initial_Play_read_reuses_completion_replays_independently_and_refuses_source_tamper": 1170,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.LocalCaptureProjection_reference_disposal_and_cancellation_fences_do_not_replay": 780,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.PrivateWire654_review_requires_current_loadout_and_preserves_retained_choices": 360,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.ProfileKnowledge971_default_nonempty_budget_uses_proposed_attributes_and_cold_execution": 360,
@@ -634,7 +645,7 @@ HOSTED_METHOD_SECONDS: dict[str, float] = {
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedApply4637_denial_consumes_genuine_Complete_review_without_mutation": 480,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedApply4637_published_Complete_V4_consumer_V5_commits_fresh_once": 420,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.ReviewedRecovery_Complete_Apply_first_Reserve_retains_history_and_original_after_reopen": 1950,
-    "Chummer.Tests.CharacterCreationEffectivePolicyTests.RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens": 2010,
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens": 1140,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sourcebooks800_real_bootstrap_current_and_selected_cold_replay_filter_identity": 540,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_attribute_rebase_keeps_schema_books_and_exact_cold_history": 540,
     "Chummer.Tests.CharacterCreationEffectivePolicyTests.Sources839_V3_private_Draft_observation_transfer_preserves_capture_identity_linked_with_selection": 510,
