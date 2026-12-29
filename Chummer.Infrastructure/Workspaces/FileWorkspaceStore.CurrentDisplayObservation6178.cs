@@ -10,6 +10,20 @@ namespace Chummer.Infrastructure.Workspaces;
 
 public sealed partial class FileWorkspaceStore
 {
+    // Scoped to this store and the actual session lease by reference. Publication
+    // is synchronous and one-way. No read can look up an earlier calculation here.
+    private sealed record PlayOpening(CurrentDisplayObservation6178 Display, IOwnerContextLeaseAccessor Owners,
+        OwnerContextStamp Expected, CharacterWorkspaceId Id, int Thread);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<IOwnerContextLease, PlayOpening> playOpenings =
+        new(ReferenceEqualityComparer.Instance);
+
+    private CurrentDisplayObservation6178? OpeningForPlay(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, CharacterWorkspaceId id)
+        => playOpenings.TryGetValue(lease, out var opening) && opening.Thread == Environment.CurrentManagedThreadId
+            && ReferenceEquals(opening.Owners, owners) && opening.Expected == expected && opening.Id == id
+            && expected.Owner == NormalizeCurrentDisplayStorageOwner(expected.Owner)
+            ? opening.Display : null;
+
     public IWorkspaceCurrentDisplayObservation? BeginCurrentDisplayObservation(
         IOwnerContextAccessor owners, OwnerContextStamp expectedOwner, CharacterWorkspaceId id,
         IRulesetWorkspaceCodecResolver unboundCodecs)
@@ -39,7 +53,7 @@ public sealed partial class FileWorkspaceStore
         FileWorkspaceStore store, IOwnerContextAccessor owners, OwnerContextStamp expectedOwner,
         CharacterWorkspaceId id, IRulesetWorkspaceCodecResolver codecs) : IWorkspaceCurrentDisplayObservation,
         IWorkspaceCurrentConditionMonitorObservation, IWorkspaceCurrentWeaponsObservation,
-        IWorkspaceCurrentWeaponsSnapshotObservation
+        IWorkspacePlayEquipmentObservation
     {
         private readonly object gate = new();
         private bool retired;
@@ -51,6 +65,59 @@ public sealed partial class FileWorkspaceStore
         private PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? evaluation;
         private CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation? completionArchive;
         private const int MaximumReadsPerEvaluation = 128;
+        private bool openingPlay, playEquipment;
+
+        public bool ObservePlayOpening(IOwnerContextLeaseAccessor openingOwners, OwnerContextStamp expected,
+            IOwnerContextLease lease, CharacterWorkspaceId workspace, Func<bool> project, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(project);
+            lock (gate)
+            {
+                if (retired || openingPlay || playEquipment || reads != 0 || expected != expectedOwner
+                    || !ReferenceEquals(owners, openingOwners) || id != workspace
+                    || !IsCurrentDisplayOwner(owners, expected, lease))
+                {
+                    Retire();
+                    return false;
+                }
+
+                // Only this synchronous session read can offer its detached calculation.
+                // Neither the lease nor the registration may survive the callback.
+                openingPlay = true;
+                var opening = new PlayOpening(this, openingOwners, expected, id, Environment.CurrentManagedThreadId);
+                bool registered = store.playOpenings.TryAdd(lease, opening);
+                try
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!registered || !project() || retired || !IsCurrentDisplayOwner(owners, expected, lease))
+                    {
+                        Retire();
+                        return false;
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    playEquipment = true;
+                    return true;
+                }
+                catch { Retire(); throw; }
+                finally
+                {
+                    if (registered) store.playOpenings.TryRemove(lease, out _);
+                    openingPlay = false;
+                }
+            }
+        }
+
+        internal bool AcceptPlayCalculation(string digest, string? slot, DateTimeOffset savedAt,
+            CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation calculation)
+        {
+            if (!Monitor.IsEntered(gate) || !openingPlay || retired || recordDigest is not null
+                || completionArchive is not null || !calculation.HasProjection) return false;
+            recordDigest = digest;
+            continuation = slot;
+            timestamp = savedAt;
+            completionArchive = calculation;
+            return true;
+        }
 
         internal PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? BindRecord(
             string record, string? slot, WorkspaceDocumentSnapshot snapshot,
@@ -170,7 +237,7 @@ public sealed partial class FileWorkspaceStore
             IOwnerContextLease lease, CancellationToken cancellationToken = default)
         {
             var projection = new DisplayRead(DisplayPart.Weapons);
-            var result = Read(lease, projection, cancellationToken);
+            var result = Read(lease, projection, cancellationToken, equipmentSnapshot: true);
             return result.Success && result.Value is { } snapshot && projection.Weapons is { } weapons
                 ? new(true, new(snapshot, weapons), null, WorkspaceOperationOutcome.Success)
                 : new(false, null, result.Error, result.Outcome);
@@ -186,10 +253,11 @@ public sealed partial class FileWorkspaceStore
         }
 
         private CommandResult<WorkspaceDocumentSnapshot> Read(IOwnerContextLease ownerLease,
-            DisplayRead projection, CancellationToken cancellationToken)
+            DisplayRead projection, CancellationToken cancellationToken, bool equipmentSnapshot = false)
         {
             lock (gate)
             {
+                if (openingPlay || playEquipment && (!equipmentSnapshot || reads != 0)) Retire();
                 if (retired)
                 {
                     RecordDenial(RecoveryPhase.DisplayObservationRetired);
@@ -246,6 +314,7 @@ public sealed partial class FileWorkspaceStore
                 }
                 catch (OperationCanceledException) { Retire(); throw; }
                 catch { RecordDenial(RecoveryPhase.DisplayObservationException); Retire(); throw; }
+                finally { if (playEquipment) Retire(); }
             }
         }
 

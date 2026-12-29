@@ -42,3 +42,14 @@ public interface IWorkspaceCurrentWeaponsSnapshotObservation
 }
 
 public sealed record WorkspaceWeaponsSnapshot(WorkspaceDocumentSnapshot Snapshot, CharacterWeaponsSection Weapons);
+
+/// <summary>
+/// Optional scope covering one synchronous Play opening and its first explicit equipment read.
+/// The callback runs under the caller's original lease. A later snapshot needs a fresh lease.
+/// No equipment is loaded by the opening itself.
+/// </summary>
+public interface IWorkspacePlayEquipmentObservation : IWorkspaceCurrentWeaponsSnapshotObservation
+{
+    bool ObservePlayOpening(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease,
+        CharacterWorkspaceId id, Func<bool> project, CancellationToken cancellationToken);
+}

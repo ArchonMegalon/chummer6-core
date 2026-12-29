@@ -45,8 +45,14 @@ public sealed partial class FileWorkspaceStore
             var timestamp = File.GetLastWriteTimeUtc(path);
             var queries = store._retainedCharacterQueries;
             using var readback = new NativePlayReadback1414(expected.Owner, id, digest, semantics);
+            // Enrollment changes custody. Only the independent postcommit read
+            // can contribute to the equipment display, never the incoming record.
+            var display = store.OpeningForPlay(owners, expected, lease, id);
+            using var completed = display is null ? null
+                : LeasedCompletionProjection.ForSingleRead(store, expected.Owner, id, path);
             var read = store.ReadWorkspaceUnderLease(expected.Owner, id, path, out _, continuationRead: true,
-                privateClosureRead: true, reuseCurrentCaptureForRead: true, nativePlayRead: readback);
+                privateClosureRead: true, reuseCurrentCaptureForRead: true, nativePlayRead: readback,
+                completionProjection: completed);
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved)
                 || saved.LocalHistory?.LastRestore != receipt || readback.Recovery is not { } recovery
                 || !recovery.TryRecoverRuleSourceCapture(environment.CaptureDigest, out var capture) || capture is null)
@@ -93,6 +99,7 @@ public sealed partial class FileWorkspaceStore
             if (context is not null && !context.VerifyRetainedArchive())
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-changed"));
             Fence(validateSemantics: true);
+            if (display is not null) completed!.OfferToPlay(display, saved, record);
             Result = result;
         }
     }
