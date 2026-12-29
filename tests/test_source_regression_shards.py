@@ -315,7 +315,13 @@ class SourceShardTests(unittest.TestCase):
                          for hook in ('capture', 'stamp')),
                        *((hook, 'staged-bytes') for hook in ('flush', 'evaluation', 'capture', 'stamp')),
                        *(('stamp', 'staged-' + suffix) for suffix in ('length', 'time', 'mode', 'link')))]
-        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations, callbacks, storage):
+        method = 'VerifiedArchive4807_verified_review_rechecks_changes_after_temp_flush_without_commit_or_replay'
+        archive = [case(f'archive-{change}-{direct}', fixture, method, f'{method} ("{change}",{direct})')
+                   for direct in (False, True)
+                   for change in ('revoked-apply', 'campaign-transition', 'source', 'cancellation')
+                   if direct or change != 'cancellation']
+        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations,
+                      callbacks, storage, archive):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
                 self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)

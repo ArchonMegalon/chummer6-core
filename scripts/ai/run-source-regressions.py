@@ -62,6 +62,10 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52419556298 timed out with all seven archive faults in one
+    # host. Each row prepares its own reviewed save and flush callback.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "VerifiedArchive4807_verified_review_rechecks_changes_after_temp_flush_without_commit_or_replay",
     # Run 52071101843 grouped three full retained-store journeys into one
     # 45-minute session. Keep every original row and its exact VSTest name.
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
