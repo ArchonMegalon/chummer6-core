@@ -162,6 +162,55 @@ public sealed partial class CharacterCreationCompletionPlannerTests
         Assert.IsNull(review.Value.Balances.RemainingCreationKarma);
     }
 
+    private sealed class PurchaseEnumeration(
+        IReadOnlyList<CharacterCreationSkillKarmaPurchase> rows, Action onRead)
+        : IReadOnlyList<CharacterCreationSkillKarmaPurchase>
+    {
+        public int Count => rows.Count;
+        public CharacterCreationSkillKarmaPurchase this[int index] => rows[index];
+
+        public IEnumerator<CharacterCreationSkillKarmaPurchase> GetEnumerator()
+        {
+            onRead();
+            return rows.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [TestMethod]
+    public void Completion_skill_karma_preview_detaches_before_reading_purchases_and_rechecks_each_call()
+    {
+        using var context = ReadyContext.Create(false, includeSkillPurchase: true);
+        var inputs = SkillKarmaInputs(context);
+        var choices = CharacterCreationCompletionReviewServiceTests.BaselineSelections(inputs);
+        var source = inputs.Skills.Authority.KnowledgeSkills.First(row => !row.CanBeNativeLanguage);
+
+        CharacterCreationFoundationResult<CharacterCreationAttributeSkillsPreview> Preview(
+            CharacterCreationSkillsCompletionInputs skills, IReadOnlyList<CharacterCreationSkillKarmaPurchase> purchases,
+            CancellationToken token = default)
+            => CharacterCreationSkillsService.PreviewCompletionPurchases(skills, choices.AttributeAllocations,
+                choices.SkillAllocations, choices.GroupAllocations, purchases, token);
+
+        foreach (var rows in new[] { Array.Empty<CharacterCreationSkillKarmaPurchase>(), new[] { Purchase(source, 2) } })
+        {
+            var baseline = Preview(inputs.Skills, rows);
+            Assert.AreEqual(CharacterCreationFoundationOutcomes.Success, baseline.Outcome, string.Join(",", baseline.Blockers));
+            var catalog = inputs.Skills.Authority.KnowledgeSkills.ToList();
+            var mutable = inputs.Skills with { Authority = inputs.Skills.Authority with { KnowledgeSkills = catalog } };
+            var actual = Preview(mutable, new PurchaseEnumeration(rows, catalog.Clear));
+            Assert.AreEqual(0, catalog.Count);
+            CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(baseline), JsonSerializer.SerializeToUtf8Bytes(actual));
+            var stale = Preview(mutable, rows);
+            Assert.IsNull(stale.Value);
+            CollectionAssert.Contains(stale.Blockers.ToArray(), CharacterCreationSkillsBlockers.AuthorityUnavailable);
+        }
+
+        using var cancel = new CancellationTokenSource();
+        Assert.ThrowsExactly<OperationCanceledException>(() =>
+            Preview(inputs.Skills, new PurchaseEnumeration([Purchase(source, 2)], cancel.Cancel), cancel.Token));
+    }
+
     [TestMethod]
     public void Completion_skill_karma_knowledge_purchase_leaves_knowledge_points_and_native_language_unchanged()
     {
