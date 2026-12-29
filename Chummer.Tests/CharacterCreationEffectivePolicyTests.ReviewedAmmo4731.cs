@@ -481,57 +481,6 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
     [TestMethod]
     public void ReviewedAmmo4731_native_Troll_mixed_Knife_and_ready_sidearm_confirm_and_apply_with_both_weapons()
-        => WithReviewedMixedAmmoFirstPlay4731();
-
-    [TestMethod]
-    public void ReviewedAmmo4731_native_Troll_saved_metadata_edit_before_first_Play_preserves_historical_completion_and_Origin()
-        => WithReviewedMixedAmmoFirstPlay4731((fixture, completed) =>
-        {
-            // Typed advancement requires a current environment. The unbound
-            // Career contact writer cannot recover this committed campaign's
-            // completion archive. Use the supported metadata edit + save path
-            // to advance the saved revision without inventing a Career receipt.
-            var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
-            var codec = new Sr5WorkspaceCodec(fixture.Queries,
-                new XmlCharacterSectionQueries(new CharacterSectionService(fixture.Resolver)),
-                new XmlCharacterMetadataCommands(new CharacterFileService()));
-            var workspaces = new WorkspaceService(store, new RulesetWorkspaceCodecResolver([codec]),
-                new WorkspaceImportRulesetDetector());
-            var owner = fixture.Owners.Capture();
-            const string alias = "Troll after completion, before first Play";
-            var edited = workspaces.UpdateMetadata(owner.Owner, completed.Id, completed.ContentRevision,
-                new UpdateWorkspaceMetadata(null, alias, null));
-            Assert.IsTrue(edited.Success, edited.Error);
-            Assert.IsNotNull(edited.Value);
-            Assert.AreEqual(completed.ContentRevision + 1, edited.Value.ContentRevision);
-            Assert.AreEqual(completed.SavedRevision, edited.Value.SavedRevision);
-            var checkpoint = workspaces.Save(owner.Owner, completed.Id, edited.Value.ContentRevision);
-            Assert.IsTrue(checkpoint.Success, checkpoint.Error);
-            Assert.IsNotNull(checkpoint.Value);
-            Assert.AreEqual(edited.Value.ContentRevision, checkpoint.Value.ContentRevision);
-            Assert.AreEqual(checkpoint.Value.ContentRevision, checkpoint.Value.SavedRevision);
-
-            var read = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries).Get(completed.Id);
-            Assert.IsTrue(read.Success, read.Error);
-            var saved = read.Value!;
-            Assert.AreEqual(checkpoint.Value.ContentRevision, saved.ContentRevision);
-            Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
-            Assert.AreEqual(alias, XElement.Parse(saved.Document.Content).Element("alias")!.Value);
-            Assert.AreEqual(JsonSerializer.Serialize(completed.Document.AuxiliaryState),
-                JsonSerializer.Serialize(saved.Document.AuxiliaryState),
-                "A legal metadata edit must keep the original finalization receipt and archive unchanged.");
-            Assert.AreEqual(completed.LocalHistory!.IncarnationId, saved.LocalHistory!.IncarnationId);
-            Assert.AreEqual(0L, saved.LocalHistory.ImportedThroughRevision);
-            Assert.IsNull(saved.LocalHistory.LastRestore);
-            Assert.IsNull(saved.LocalHistory.LocalAdoption);
-            var historical = saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt;
-            Assert.AreEqual(completed.ContentRevision, historical.ContentRevision);
-            Assert.IsTrue(historical.ContentRevision < saved.ContentRevision);
-            return saved;
-        });
-
-    private static void WithReviewedMixedAmmoFirstPlay4731(
-        Func<MixedAmmoCase4731, WorkspaceStoredDocument, WorkspaceStoredDocument>? beforeFirstPlay = null)
     {
         WithMixedAmmo4731(fixture =>
         {
@@ -847,6 +796,107 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 return true;
             });
             AssertIdentityFiles809(fixture.Directory, persisted);
+            Assert.AreEqual(0, fixture.Owners.ActiveLeases);
+        });
+    }
+
+    [TestMethod]
+    public void ReviewedAmmo4731_native_Troll_first_Play_preserves_reviewed_load_and_reopens_the_same_Origin()
+        => WithReviewedMixedAmmoFirstPlay4731();
+
+    [TestMethod]
+    public void ReviewedAmmo4731_native_Troll_saved_metadata_edit_before_first_Play_preserves_historical_completion_and_Origin()
+        => WithReviewedMixedAmmoFirstPlay4731((fixture, completed) =>
+        {
+            // Typed advancement requires a current environment. The unbound
+            // Career contact writer cannot recover this committed campaign's
+            // completion archive. Use the supported metadata edit + save path
+            // to advance the saved revision without inventing a Career receipt.
+            var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var codec = new Sr5WorkspaceCodec(fixture.Queries,
+                new XmlCharacterSectionQueries(new CharacterSectionService(fixture.Resolver)),
+                new XmlCharacterMetadataCommands(new CharacterFileService()));
+            var workspaces = new WorkspaceService(store, new RulesetWorkspaceCodecResolver([codec]),
+                new WorkspaceImportRulesetDetector());
+            var owner = fixture.Owners.Capture();
+            const string alias = "Troll after completion, before first Play";
+            var edited = workspaces.UpdateMetadata(owner.Owner, completed.Id, completed.ContentRevision,
+                new UpdateWorkspaceMetadata(null, alias, null));
+            Assert.IsTrue(edited.Success, edited.Error);
+            Assert.IsNotNull(edited.Value);
+            Assert.AreEqual(completed.ContentRevision + 1, edited.Value.ContentRevision);
+            Assert.AreEqual(completed.SavedRevision, edited.Value.SavedRevision);
+            var checkpoint = workspaces.Save(owner.Owner, completed.Id, edited.Value.ContentRevision);
+            Assert.IsTrue(checkpoint.Success, checkpoint.Error);
+            Assert.IsNotNull(checkpoint.Value);
+            Assert.AreEqual(edited.Value.ContentRevision, checkpoint.Value.ContentRevision);
+            Assert.AreEqual(checkpoint.Value.ContentRevision, checkpoint.Value.SavedRevision);
+
+            var read = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries).Get(completed.Id);
+            Assert.IsTrue(read.Success, read.Error);
+            var saved = read.Value!;
+            Assert.AreEqual(checkpoint.Value.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+            Assert.AreEqual(alias, XElement.Parse(saved.Document.Content).Element("alias")!.Value);
+            Assert.AreEqual(JsonSerializer.Serialize(completed.Document.AuxiliaryState),
+                JsonSerializer.Serialize(saved.Document.AuxiliaryState),
+                "A legal metadata edit must keep the original finalization receipt and archive unchanged.");
+            Assert.AreEqual(completed.LocalHistory!.IncarnationId, saved.LocalHistory!.IncarnationId);
+            Assert.AreEqual(0L, saved.LocalHistory.ImportedThroughRevision);
+            Assert.IsNull(saved.LocalHistory.LastRestore);
+            Assert.IsNull(saved.LocalHistory.LocalAdoption);
+            var historical = saved.Document.AuxiliaryState.CharacterCreationFinalizationReceipts!.Single().Receipt;
+            Assert.AreEqual(completed.ContentRevision, historical.ContentRevision);
+            Assert.IsTrue(historical.ContentRevision < saved.ContentRevision);
+            return saved;
+        });
+
+    private static void WithReviewedMixedAmmoFirstPlay4731(
+        Func<MixedAmmoCase4731, WorkspaceStoredDocument, WorkspaceStoredDocument>? beforeFirstPlay = null)
+    {
+        WithMixedAmmo4731(fixture =>
+        {
+            // Start each Play case from its own reviewed, committed runner. The
+            // separate Complete case exercises the delegated parser, alternative
+            // loadout and forged Skills history before touching Play.
+            var owner = fixture.Owners.Capture();
+            var evaluated = AssertMixedAmmoReady4731(fixture, fixture.Request);
+            var calculation = Success425(fixture.Service.PrepareCompletionReviewWithCampaign(owner,
+                fixture.Original.Id, fixture.Request, fixture.Cash, MixedAmmoCampaign4731(fixture)));
+            var review = Success425(fixture.Service.CompleteCompletionReviewWithCampaign(owner,
+                fixture.Original.Id, fixture.Request, fixture.Cash, calculation, MixedAmmoCampaign4731(fixture)));
+            Assert.AreEqual(JsonSerializer.Serialize(fixture.Request), JsonSerializer.Serialize(review.Proposal));
+            Assert.AreEqual(fixture.Cash, review.Projection.StartingCash.Choice);
+            Assert.AreEqual(evaluated.ReviewDigest, review.Projection.ReviewDigest);
+            var finalIds = MixedAmmoIds4731(fixture, evaluated, review.Projection.ReviewDigest);
+            AssertMixedAmmoGraph4731(review.Projection.CharacterXml, fixture, review.Projection, finalIds);
+            AssertMixedAmmoUnchanged4731(fixture);
+
+            var command = Command(review) with { IdempotencyKey = "reviewed-ammo4731-native-troll-mixed" };
+            Assert.IsTrue(CharacterCreationCompletionTransaction.IsConfirmed(command));
+            var receipt = Success425(fixture.Service.ApplyReviewedWithCampaign(owner, review, command,
+                CharacterCreationCampaignExecutionContext.Capture(fixture.Authority, CharacterCreationCampaignPhase.Apply)));
+            Assert.AreEqual(fixture.Original.ContentRevision + 1, receipt.ContentRevision);
+            var cold = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var read = cold.Get(fixture.Original.Id);
+            Assert.IsTrue(read.Success, read.Error);
+            var saved = read.Value!;
+            Assert.AreEqual(receipt.ContentRevision, saved.ContentRevision);
+            Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+            Assert.AreEqual(review.Projection.CharacterXml, saved.Document.Content);
+            AssertMixedAmmoGraph4731(saved.Document.Content, fixture, review.Projection, finalIds);
+            Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(saved.Document.AuxiliaryState
+                .CharacterCreationFinalizationReceipts!.Single().Receipt),
+                "Cold read must retain the exact receipt returned by the original reviewed Apply.");
+            var archive = saved.Document.AuxiliaryState.CharacterCreationFinalizationArchive!;
+            var persisted = IdentityFiles809(fixture.Directory);
+            using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(
+                fixture.Directory, "workspaces", saved.Id.Value + ".json")));
+            var manifest = record.RootElement.GetProperty("RetainedRuleSources");
+            var references = manifest.GetProperty("References")
+                .Deserialize<CharacterCreationRetainedRuleSourceReference[]>()!;
+            var committedCampaign = manifest.GetProperty("CommittedCampaign")
+                .Deserialize<CharacterCreationCommittedCampaign>()!;
             Assert.AreEqual(0, fixture.Owners.ActiveLeases);
 
             if (beforeFirstPlay is not null)
