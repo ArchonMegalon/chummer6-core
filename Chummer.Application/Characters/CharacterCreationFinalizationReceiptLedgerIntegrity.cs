@@ -36,21 +36,32 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
         ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken,
         CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
         WorkspaceDocument? currentDocument = null)
+        => TryReadValidatedArchive(workspaceId, currentContentRevision, archive, receipts, recovery,
+            cancellationToken, currentReview8568, currentDocument, out _);
+
+    internal static bool TryReadValidatedArchive(CharacterWorkspaceId workspaceId, long currentContentRevision,
+        CharacterCreationFinalizationArchive archive, IReadOnlyList<CharacterCreationFinalizationReceiptLedgerEntry>? receipts,
+        ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview8568,
+        WorkspaceDocument? currentDocument, out string? completionXml)
     {
+        completionXml = null;
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(archive);
-        return archive.State is not null
+        bool valid = archive.State is not null
                && archive.State.CharacterCreationFinalizationArchive is null
                && archive.State.CharacterCreationFinalizationReceipts is null
                && receipts is { Count: 1 }
                && IsValidLedger(workspaceId, currentContentRevision, receipts)
                && CharacterCreationKarmaFinalizationTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt)
                && CharacterCreationLifeModuleFinalizationTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt)
-               && CharacterCreationCompletionTransaction.IsValidArchive(workspaceId, archive, receipts[0].Receipt, recovery, null,
-                   cancellationToken, currentReview8568, currentDocument, currentContentRevision)
+               && CharacterCreationCompletionTransaction.TryReadValidatedArchive(workspaceId, archive, receipts[0].Receipt, recovery, null,
+                   cancellationToken, currentReview8568, currentDocument, currentContentRevision, out completionXml)
                && IsValidStartingCashArchive(archive, receipts[0].Receipt)
                && string.Equals(archive.State.ComputeDigest(),
                    receipts[0].Receipt.PreviousAuxiliaryStateDigest, StringComparison.Ordinal);
+        if (!valid) completionXml = null;
+        return valid;
     }
 
     private static bool IsValidStartingCashArchive(CharacterCreationFinalizationArchive archive,
@@ -80,15 +91,22 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
     internal static bool TryReadReceiptHistory(WorkspaceStoredDocument workspace,
         out WorkspaceDocumentAuxiliaryState history, out long historyRevision,
         ICharacterCreationRuleSourceRecovery? recovery = null)
+        => TryReadReceiptHistory(workspace, out history, out historyRevision, out _, recovery);
+
+    internal static bool TryReadReceiptHistory(WorkspaceStoredDocument workspace,
+        out WorkspaceDocumentAuxiliaryState history, out long historyRevision, out string? completionXml,
+        ICharacterCreationRuleSourceRecovery? recovery)
     {
+        completionXml = null;
         if (recovery is null && workspace.CreationReceiptHistory3659 is { } validated)
             return validated.TryRead(workspace, out history, out historyRevision);
         history = workspace.Document.AuxiliaryState;
         historyRevision = workspace.ContentRevision;
         if (history.CharacterCreationFinalizationArchive is not { } archive)
             return true;
-        if (!IsValidArchive(workspace.Id, workspace.ContentRevision, archive,
-                history.CharacterCreationFinalizationReceipts, recovery))
+        if (!TryReadValidatedArchive(workspace.Id, workspace.ContentRevision, archive,
+                history.CharacterCreationFinalizationReceipts, recovery, CancellationToken.None, null, null,
+                out completionXml))
             return false;
         historyRevision = history.CharacterCreationFinalizationReceipts![0].Receipt.PreviousContentRevision;
         history = archive.State;

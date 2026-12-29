@@ -94,6 +94,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [TestMethod]
     public void CompletionReadback5035_verified_save_acknowledges_without_historical_replay_then_cold_read_replays_once()
     {
+        using var verifiedReads = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807();
         using var context = ReviewedApplyContext4637();
         AssertArchiveQueryGate4846(context.Queries, expectedStateless: true);
         var writes = new ArchiveWrites4807(context, () => { });
@@ -102,6 +103,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, boundary);
         var prepared = PrepareReviewedApply4637(context, store, writes.Workspace);
         _ = VerifiedArchive4807_Calculation(prepared);
+        Assert.AreEqual(0, verifiedReads.SuccessfulReads, "Reviewed setup is not a verified Apply archive read.");
         int replays = 0, validations = 0;
         using var listener = CompletionReadbackListener5035(() => afterRename,
             () => replays++, () => validations++);
@@ -110,6 +112,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             prepared.Review, prepared.Command,
             CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply)));
 
+        int verifiedReadsAtCommit = verifiedReads.SuccessfulReads;
+        Assert.IsTrue(verifiedReadsAtCommit > 0, "Successful reviewed Apply must read its verified archive projection.");
         Assert.AreEqual(1, boundary.RunnerReplacements);
         Assert.AreEqual(0, replays, "Immediate acknowledgment must not replay the committed Complete archive.");
         Assert.AreEqual(1, validations, "Immediate acknowledgment must perform its ordinary auxiliary validation.");
@@ -125,6 +129,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         Assert.IsTrue(read.Success, read.Error);
         Assert.AreEqual(1, replays,
             "The first cold read must exercise the actual SelectedReplay activity exactly once.");
+        Assert.AreEqual(verifiedReadsAtCommit, verifiedReads.SuccessfulReads,
+            "Cold archive replay must not count as a verified Apply read.");
         Assert.AreEqual(validationsBeforeColdRead + 1, validations);
         AssertCompletionReadbackReceipt5035(read.Value!, receipt, prepared);
         writes.AssertSingleSaveAttempt(prepared);
@@ -132,9 +138,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     [TestMethod]
-    [DataRow("retained")]
-    [DataRow("runner")]
-    public void CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay(string target)
+    [DataRow("retained", false)]
+    [DataRow("runner", false)]
+    [DataRow("retained", true)]
+    [DataRow("runner", true)]
+    public void CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay(string target, bool directStore)
     {
         using var context = ReviewedApplyContext4637();
         AssertArchiveQueryGate4846(context.Queries, expectedStateless: true);
@@ -163,7 +171,6 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         });
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, boundary);
         var prepared = PrepareReviewedApply4637(context, store, writes.Workspace);
-        _ = VerifiedArchive4807_Calculation(prepared);
         string digest = prepared.Command.Proposal.RuleSourceCaptureDigest!;
         sourcePath = Path.Combine(context.Directory, "workspaces", ".retained-rule-sources",
             context.WorkspaceId.Value, prepared.Original.LocalHistory!.IncarnationId, digest[7..] + ".bin");
@@ -172,9 +179,11 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             () => replays++, () => validations++);
         try
         {
-            var rejected = prepared.Service.ApplyReviewedWithCampaign(prepared.Owners.Capture(),
-                prepared.Review, prepared.Command,
-                CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply));
+            var apply = CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply);
+            if (!directStore) _ = VerifiedArchive4807_Calculation(prepared);
+            var rejected = directStore
+                ? store.CommitCompletion(prepared.Command, context.Resolver, context.Queries, apply)
+                : prepared.Service.ApplyReviewedWithCampaign(prepared.Owners.Capture(), prepared.Review, prepared.Command, apply);
 
             Assert.AreEqual(1, boundary.RunnerReplacements);
             Assert.AreEqual(1, tamperWrites, "The post-rename hook must alter the published test file.");

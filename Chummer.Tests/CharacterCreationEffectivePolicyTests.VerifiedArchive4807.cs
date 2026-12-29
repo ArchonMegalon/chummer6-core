@@ -14,10 +14,48 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    public void VerifiedArchive4807_diagnostics_are_thread_local_nested_and_retired()
+    {
+        using var outer = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807();
+        using (var inner = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807())
+        {
+            CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+            Assert.AreEqual(0, outer.SuccessfulReads);
+            Assert.AreEqual(1, inner.SuccessfulReads);
+            int separateInitialReads = -1, separateReads = -1;
+            var thread = new Thread(() =>
+            {
+                CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+                inner.Dispose(); // Another thread cannot retire this thread's observer.
+                using var separate = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807();
+                separateInitialReads = separate.SuccessfulReads;
+                CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+                separateReads = separate.SuccessfulReads;
+            });
+            thread.Start();
+            thread.Join();
+            Assert.AreEqual(0, separateInitialReads);
+            Assert.AreEqual(1, separateReads);
+            CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+            Assert.AreEqual(2, inner.SuccessfulReads);
+            outer.Dispose(); // Retire out of order; inner disposal must not restore outer.
+        }
+        CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+        Assert.AreEqual(0, outer.SuccessfulReads);
+        using var fresh = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807();
+        Assert.AreEqual(0, fresh.SuccessfulReads);
+        CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+        fresh.Dispose();
+        CharacterCreationCompletionCost3340.RecordVerifiedArchiveRead4807();
+        Assert.AreEqual(1, fresh.SuccessfulReads, "Disposed observers cannot receive later reads.");
+    }
+
+    [TestMethod]
     [DataRow("store")]
     [DataRow("queries")]
     public void VerifiedArchive4807_verified_calculation_rejects_foreign_identity_and_cannot_retry(string mismatch)
     {
+        using var verifiedReads = CharacterCreationCompletionCost3340.BeginVerifiedArchiveReads4807();
         using var context = ReviewedApplyContext4637();
         var writes = new CampaignWriteFault512(() => { });
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
@@ -64,20 +102,26 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply)));
             AssertReviewedApplyUnchanged4637(context, store, prepared, writes, before);
         }
+        Assert.AreEqual(0, verifiedReads.SuccessfulReads, "Rejected continuation admission cannot count as a verified archive read.");
     }
 
     [TestMethod]
-    [DataRow("revoked-apply")]
-    [DataRow("campaign-transition")]
-    [DataRow("source")]
-    public void VerifiedArchive4807_verified_review_rechecks_changes_after_temp_flush_without_commit_or_replay(string change)
+    [DataRow("revoked-apply", false)]
+    [DataRow("campaign-transition", false)]
+    [DataRow("source", false)]
+    [DataRow("revoked-apply", true)]
+    [DataRow("campaign-transition", true)]
+    [DataRow("source", true)]
+    [DataRow("cancellation", true)]
+    public void VerifiedArchive4807_verified_review_rechecks_changes_after_temp_flush_without_commit_or_replay(string change, bool directStore)
     {
         using var context = ReviewedApplyContext4637();
         Action? afterFlush = null;
         var writes = new ArchiveWrites4807(context, () => afterFlush?.Invoke());
         var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
         var prepared = PrepareReviewedApply4637(context, store, writes.Workspace);
-        _ = VerifiedArchive4807_Calculation(prepared);
+        if (!directStore) _ = VerifiedArchive4807_Calculation(prepared);
+        using var cancellation = new CancellationTokenSource();
         var stamp = prepared.Owners.Capture();
         var before = PersistedBytes925(context);
         var binding = prepared.Authority.Binding;
@@ -87,7 +131,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         afterFlush = () =>
         {
             readsAtFlush = prepared.Authority.Reads;
-            if (change == "revoked-apply")
+            if (change == "cancellation") cancellation.Cancel();
+            else if (change == "revoked-apply")
             {
                 prepared.Authority.State = CharacterCreationCampaignState.Denied;
                 prepared.Authority.Failure = CharacterCreationCampaignFailure.Denied;
@@ -112,14 +157,16 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             prepared.Command.Proposal.CampaignAuthority, CharacterCreationCampaignPhase.Apply));
         try
         {
-            var rejected = prepared.Service.ApplyReviewedWithCampaign(stamp, prepared.Review, prepared.Command, apply);
+            var rejected = directStore
+                ? store.CommitCompletion(prepared.Command, context.Resolver, context.Queries, apply, cancellation.Token)
+                : prepared.Service.ApplyReviewedWithCampaign(stamp, prepared.Review, prepared.Command, apply);
             writes.AssertSingleSaveAttempt(prepared, before);
             Assert.AreEqual(CharacterCreationFoundationOutcomes.Blocked, rejected.Outcome);
             Assert.IsNull(rejected.Value);
             Assert.IsTrue(rejected.Blockers.Count > 0);
             Assert.AreEqual(0, prepared.Owners.ActiveLeases);
             AssertPersistedBytes925(context, before);
-            if (change != "source")
+            if (change is "revoked-apply" or "campaign-transition")
                 Assert.IsTrue(prepared.Authority.Reads > readsAtFlush, "Apply must observe the changed live grant after flush.");
         }
         finally
@@ -135,9 +182,10 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         VerifiedArchive4807_Unchanged(context, store, prepared, writes.Workspace, before);
         // Restoring source bytes and the original live grant cannot turn a
         // denied Apply into a committed receipt or reopen the published review.
-        AssertReviewedApplyRejected4613(prepared.Service.ApplyReviewedWithCampaign(stamp,
-            prepared.Review, prepared.Command,
-            CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply)));
+        if (!directStore)
+            AssertReviewedApplyRejected4613(prepared.Service.ApplyReviewedWithCampaign(stamp,
+                prepared.Review, prepared.Command,
+                CharacterCreationCampaignExecutionContext.Capture(prepared.Authority, CharacterCreationCampaignPhase.Apply)));
         writes.AssertSingleSaveAttempt(prepared);
         VerifiedArchive4807_Unchanged(context, store, prepared, writes.Workspace, before);
     }
@@ -158,6 +206,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
         internal void AssertNoSaveAttempt() => Assert.AreEqual(0, flushed.Count);
 
+        internal void AssertSingleSaveWrites(string capture)
+        {
+            CollectionAssert.AreEqual(new[] { capture, Record418(context) }, flushed.ToArray());
+            Assert.AreEqual(1, Workspace.Flushed);
+        }
+
         internal void AssertSingleSaveAttempt(ReviewedApplyPrepared4637 prepared,
             Dictionary<string, byte[]>? expectedAfterDenial = null)
         {
@@ -165,8 +219,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             string relative = Path.Combine(".retained-rule-sources", context.WorkspaceId.Value,
                 prepared.Original.LocalHistory!.IncarnationId, digest[7..] + ".bin");
             string capture = Path.Combine(context.Directory, "workspaces", relative);
-            CollectionAssert.AreEqual(new[] { capture, Record418(context) }, flushed.ToArray());
-            Assert.AreEqual(1, Workspace.Flushed);
+            AssertSingleSaveWrites(capture);
             byte[] bytes = File.ReadAllBytes(capture);
             Assert.AreEqual(digest, RetainedCharacterRuleSourceInputs.Digest(bytes));
 

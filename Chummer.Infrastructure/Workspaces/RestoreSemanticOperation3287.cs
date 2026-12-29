@@ -64,10 +64,12 @@ internal sealed class RestoreSemanticOperation3287 : IDisposable
     // Its first evaluation is already the exact mechanics-only storage snapshot
     // consumed by OpenWriteRuleSources. No observation crosses semantic roles.
     internal Observation? ObserveNativeStorage(WorkspaceContinuationSnapshot snapshot,
-        CharacterCreationRuleSourceCapture capture, ICharacterFileQueries queries)
+        CharacterCreationRuleSourceCapture capture, ICharacterFileQueries queries,
+        ICharacterCreationRuleSourceRecovery? recovery = null,
+        Func<WorkspaceStoredDocument, ICharacterCreationRuleSourceRecovery?, CancellationToken, WorkspaceStoredDocument>? initialCompletion = null)
     {
         var result = ObserveCore(RestoreSemanticRole3287.StoredNewWorkspace, snapshot, capture,
-            null, queries, null, allowInitialExport: true);
+            null, queries, recovery, allowInitialExport: true, initialCompletion: initialCompletion);
         nativeStorage = true;
         BeginInitialConfirm(owner);
         return result;
@@ -118,7 +120,8 @@ internal sealed class RestoreSemanticOperation3287 : IDisposable
 
     private Observation? ObserveCore(RestoreSemanticRole3287 role, WorkspaceContinuationSnapshot snapshot,
         CharacterCreationRuleSourceCapture capture, WorkspaceCurrentRuleEnvironmentBinding? environment,
-        ICharacterFileQueries queries, ICharacterCreationRuleSourceRecovery? recovery, bool allowInitialExport) => Guard(() =>
+        ICharacterFileQueries queries, ICharacterCreationRuleSourceRecovery? recovery, bool allowInitialExport,
+        Func<WorkspaceStoredDocument, ICharacterCreationRuleSourceRecovery?, CancellationToken, WorkspaceStoredDocument>? initialCompletion = null) => Guard(() =>
     {
         if (environment is null)
         {
@@ -163,7 +166,7 @@ internal sealed class RestoreSemanticOperation3287 : IDisposable
             observation.ValidateInputs();
             if (!ReferenceEquals(culture, CultureInfo.CurrentCulture) || !ReferenceEquals(uiCulture, CultureInfo.CurrentUICulture))
                 throw WorkspacePrivateRuleSourceClosure.Rejected();
-            observation.Evaluate(recovery);
+            observation.Evaluate(recovery, initialCompletion);
             if (environment is null)
             {
                 bytes += observation.SealInitialExportEnvironment();
@@ -341,13 +344,15 @@ internal sealed class RestoreSemanticOperation3287 : IDisposable
                 && ReferenceEquals(w.Environment, environment))) witnesses.Add((snapshot, capture, environment));
         }
 
-        internal void Evaluate(ICharacterCreationRuleSourceRecovery? recovery)
+        internal void Evaluate(ICharacterCreationRuleSourceRecovery? recovery,
+            Func<WorkspaceStoredDocument, ICharacterCreationRuleSourceRecovery?, CancellationToken, WorkspaceStoredDocument>? initialCompletion = null)
         {
             var snapshot = owned ?? throw WorkspacePrivateRuleSourceClosure.Rejected();
             var workspace = snapshot.Workspace;
             var current = new WorkspaceStoredDocument(workspace.Id, workspace.Document,
                 workspace.ContentRevision, workspace.SavedRevision, workspace.LastUpdatedUtc);
-            current = current.WithValidatedCreationReceiptHistory(recovery);
+            current = initialCompletion is null ? current.WithValidatedCreationReceiptHistory(recovery)
+                : initialCompletion(current, recovery, operation.cancellation);
             operation.SemanticEvaluations++;
             var result = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(
                 current, ownedCapture!, queries, operation.cancellation);

@@ -79,8 +79,58 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         return Array.AsReadOnly(observed.Distinct().ToArray());
     }
 
+    // Only the first Play enrollment of an independently replayed local
+    // completion has a before-creation capture and a finalized character.
+    // Generic edits and imports keep their original, stricter recapture path.
+    internal static CharacterCreationRuleSourceCapture? ObserveCompletedNativePlay(
+        CharacterCreationRuleSourceCapture verifiedCompletion, string characterXml)
+        => verifiedCompletion is RuleSourceCapture capture ? capture.ObserveCompletedNativePlay(characterXml) : null;
+
     private sealed partial class RuleSourceCapture
     {
+        internal CharacterCreationRuleSourceCapture? ObserveCompletedNativePlay(string characterXml)
+        {
+            if (!Chummer5aLegacyImportCompatibility.IsSupportedProfile(CompatibilityProfile)
+                || !_inputs.IsPortable || !HasIntactPrivateInputs()
+                || _inputs.CompatibilityDiagnostics.Any(row => row.Severity == RulePackResolutionSeverityLevels.Error)
+                || RetainedCharacterRuleSourceInputs.Digest(_inputs.Export()) != IntegrityDigest) return null;
+            try
+            {
+                var seed = _inputs.SeedCurrentCharacterObservation(characterXml);
+                var resolver = CreateRetainedResolver(seed);
+                RetainedCharacterRuleSourceInputs? observation;
+                using (var reads = resolver.CreateValidatedReadScope())
+                using (var operation = new SynchronousOperationScope(reads))
+                {
+                    if (operation.TryCreateContext(characterXml, captureBounded: true, CompatibilityProfile)
+                        is not SourceDataContext context) return null;
+                    reads.ValidateOperationBoundary([context]);
+                    if (!context.TryCaptureInputs(characterXml, out observation) || observation is null
+                        || !_inputs.MatchesNativeCompletionObservation(characterXml, observation)) return null;
+                    reads.ValidateOperationBoundary([context]);
+                }
+
+                // Cold restore must reproduce this policy and dependency recipe
+                // without the original resolver, creation cache or ambient files.
+                byte[] bytes = observation.Export();
+                try
+                {
+                    if (!TryRestoreRuleSourceCapture(bytes, RetainedCharacterRuleSourceInputs.Digest(bytes), out var current)
+                        || current is not RuleSourceCapture restored
+                        || restored.CompatibilityProfile != CompatibilityProfile
+                        || !restored.MatchesOriginalCharacter(characterXml)
+                        || !observation.HasSameCurrentSourceClosure(restored._inputs)
+                        || restored.CreateCurrentEnvironmentResolution(CurrentCharacterRuleSourceSemantics.ProfileV2,
+                            CurrentCharacterRuleSourceSemantics.FingerprintV2) is null
+                        || !HasIntactPrivateInputs()
+                        || RetainedCharacterRuleSourceInputs.Digest(_inputs.Export()) != IntegrityDigest) return null;
+                    return restored;
+                }
+                finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes); }
+            }
+            catch (Exception error) when (IsCaptureRejection(error)) { return null; }
+        }
+
         // Only immutable retained-input metadata is memoized; currentness remains live.
         private readonly object _sourceMetadataGate = new();
         private IReadOnlyList<ArtifactVersionReference>? _requiredRulePacks;

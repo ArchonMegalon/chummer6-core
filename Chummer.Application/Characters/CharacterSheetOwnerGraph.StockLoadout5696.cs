@@ -79,7 +79,31 @@ internal sealed partial class CharacterSheetOwnerGraph
     // Recheck both inventories and the live source witnesses before/after the
     // existing stock kernel. All saved effects remain in the calculation tree.
     internal bool MatchesCurrentStockLoadout5696(XElement calculation)
+        => Text(root, "buildmethod", "") == CharacterCreationBuildMethods.Priority
+            && MatchesCurrentWeaponLoadout5696(calculation);
+
+    internal static bool SupportsNativeWeaponMethod(string method)
+        => method is CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen;
+
+    internal bool IsSumToTenWeaponLoadout => Text(root, "buildmethod", "") == CharacterCreationBuildMethods.SumToTen;
+
+    // The shared stock adapter also feeds armor and capacity calculations.
+    // A weapon never grants another item a Sum to Ten armor proof.
+    internal static bool IsWeaponInventoryWithoutArmor5696(XElement graph)
+        => graph.Elements("weapons").Elements("weapon").Any()
+            && !graph.Elements("armors").Elements().Any();
+
+    // Only the weapon calculation can consume the additional method. Check this
+    // boundary before the cache and keep focus, armor and owner reuse on Priority.
+    internal bool MatchesCurrentWeaponLoadout5696(XElement calculation)
     {
+        string method = Text(root, "buildmethod", "");
+        if (!SupportsNativeWeaponMethod(method)
+            || (method == CharacterCreationBuildMethods.SumToTen
+                && (!nativeSumToTenGrants3563 || !IsWeaponInventoryWithoutArmor5696(root)
+                    || !IsWeaponInventoryWithoutArmor5696(calculation))))
+            return false;
+
         // A successful whole-owner/source reconciliation can be observed again
         // only inside the same privately issued current evaluation. Source and
         // mutable-current queries still run before and after each graph comparison.
@@ -102,7 +126,7 @@ internal sealed partial class CharacterSheetOwnerGraph
                 && ReferenceEquals(after, stockMatchedAuthority);
         }
         if (!CharacterCreationFinalizationDigest.IsCanonical(AuthorityDigest)
-            || !Flag(root, "created") || Text(root, "buildmethod", "") != "Priority"
+            || !Flag(root, "created")
             || !checks.All(check => check())) return false;
         var expected = new XElement(root);
         expected.Elements("improvements").Remove();
@@ -142,7 +166,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         bool matchedCurrent = TryReadCurrentStockAuthority(out var final, validate: false)
             && (stockEvaluation is null ? CharacterCreationFinalizationDigest.Compute(final) == digest
                 : ReferenceEquals(final, authority)) && checks.All(check => check());
-        if (matchedCurrent && stockEvaluation is not null)
+        if (matchedCurrent && stockEvaluation is not null && method == CharacterCreationBuildMethods.Priority)
         {
             if (!TryReadCurrentStockAuthority(out var admitted, validate: false)
                 || !ReferenceEquals(admitted, authority)) return false;

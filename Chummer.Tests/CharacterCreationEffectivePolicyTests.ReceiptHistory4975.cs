@@ -149,6 +149,128 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     }
 
     [TestMethod]
+    [DataRow(false, false)]
+    [DataRow(true, true)]
+    public void ReceiptHistory4975_retained_current_display_replays_once_and_retires_on_late_source_tamper(
+        bool orderedHistory, bool currentSource)
+    {
+        using var context = DisplayReceiptHistoryContext4975(orderedHistory);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, orderedHistory);
+        RetainLeasedProjection(context, prepared.Owners, context.Queries);
+        var committed = PersistedBytes925(context);
+        // Local capture changed the incarnation: tamper its live historical/current
+        // source, not the obsolete artifact addressed by DisplaySource4975.
+        string sourcePath = LeasedProjectionSource(context, prepared, current: currentSource);
+        byte[] source = File.ReadAllBytes(sourcePath), changed = source.ToArray();
+        changed[^1] ^= 1;
+        DateTime sourceTime = File.GetLastWriteTimeUtc(sourcePath);
+        int replays = 0, validations = 0, completedValidations = 0, tamperWrites = 0;
+        bool tamperAfterValidation = false;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++, _ =>
+        {
+            completedValidations++;
+            if (!tamperAfterValidation) return;
+            tamperAfterValidation = false;
+            tamperWrites++;
+            File.WriteAllBytes(sourcePath, changed);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+        });
+        using var observation = BeginDisplayReceiptHistory4975(context, store, prepared.Owners);
+        var weapons = observation as IWorkspaceCurrentWeaponsObservation;
+        Assert.IsNotNull(weapons, "Use the real display observation's weapons projection.");
+        Assert.IsTrue(weapons.SupportsWeapons);
+        var leases = new List<IOwnerContextLease>();
+        string? expectedSnapshot = null;
+
+        var first = ReadWorkspace(observation);
+        Assert.AreEqual("sr5", first.Document.RulesetId);
+        Assert.AreEqual(prepared.Review.Projection.CharacterXml, first.Document.Content);
+        Assert.AreEqual(prepared.Original.ContentRevision + 1, first.ContentRevision);
+        Assert.AreEqual(first.ContentRevision, first.SavedRevision);
+        Assert.IsFalse(XDocument.Parse(first.Document.Content).Root!.Element("weapons")?.Elements("weapon").Any() == true);
+        AssertCounts(1, 1);
+        ReadWorkspace(observation);
+        var armament = Read(lease => weapons.GetWeapons(lease));
+        Assert.IsTrue(armament.Success, armament.Error);
+        Assert.IsNotNull(armament.Value);
+        Assert.AreEqual(0, armament.Value.Count);
+        Assert.AreEqual(0, armament.Value.Weapons.Count);
+        ReadWorkspace(observation);
+        ReadWorkspace(observation);
+        Assert.AreEqual(5, leases.Count);
+        AssertCounts(1, 5);
+        AssertPersistedBytes925(context, committed);
+
+        try
+        {
+            tamperAfterValidation = true;
+            var rejected = Read(lease => observation.GetWorkspace(lease));
+            Assert.AreEqual(1, tamperWrites, "Drift must occur after the warm read's full auxiliary validation.");
+            Assert.IsFalse(rejected.Success, "A retained calculation must not hide late live-source drift.");
+            Assert.IsNull(rejected.Value);
+            AssertCounts(1, 6);
+            Assert.AreEqual(source.LongLength, new FileInfo(sourcePath).Length);
+            Assert.AreEqual(sourceTime, File.GetLastWriteTimeUtc(sourcePath));
+            var tampered = committed.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+            tampered[Path.GetRelativePath(Path.Combine(context.Directory, "workspaces"), sourcePath)] = changed;
+            AssertPersistedBytes925(context, tampered);
+        }
+        finally
+        {
+            tamperAfterValidation = false;
+            File.WriteAllBytes(sourcePath, source);
+            File.SetLastWriteTimeUtc(sourcePath, sourceTime);
+        }
+
+        var retired = Read(lease => observation.GetWorkspace(lease));
+        Assert.IsFalse(retired.Success, "Restored bytes must not revive the refused observation.");
+        Assert.IsNull(retired.Value);
+        Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, retired.Outcome);
+        var retiredWeapons = Read(lease => weapons.GetWeapons(lease));
+        Assert.IsFalse(retiredWeapons.Success);
+        Assert.IsNull(retiredWeapons.Value);
+        Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, retiredWeapons.Outcome);
+        AssertCounts(1, 6);
+        using var independent = BeginDisplayReceiptHistory4975(context, store, prepared.Owners);
+        ReadWorkspace(independent);
+        AssertCounts(2, 7);
+        Assert.IsFalse(Read(lease => observation.GetWorkspace(lease)).Success);
+        AssertCounts(2, 7);
+        writes.AssertSingleSaveAttempt(prepared);
+        AssertPersistedBytes925(context, committed);
+
+        T Read<T>(Func<IOwnerContextLease, T> read)
+            => DisplayLease4975(prepared.Owners, lease =>
+            {
+                Assert.IsFalse(leases.Any(previous => ReferenceEquals(previous, lease)), "Every read needs a distinct lease.");
+                leases.Add(lease);
+                Assert.AreEqual(1, prepared.Owners.ActiveLeases);
+                return read(lease);
+            });
+
+        WorkspaceDocumentSnapshot ReadWorkspace(IWorkspaceCurrentDisplayObservation selected)
+        {
+            var result = Read(lease => selected.GetWorkspace(lease));
+            Assert.IsTrue(result.Success, result.Error);
+            Assert.IsNotNull(result.Value);
+            Assert.AreEqual(context.WorkspaceId, result.Value.Id);
+            expectedSnapshot ??= JsonSerializer.Serialize(result.Value);
+            Assert.AreEqual(expectedSnapshot, JsonSerializer.Serialize(result.Value));
+            return result.Value;
+        }
+
+        void AssertCounts(int expectedReplays, int expectedValidations)
+        {
+            Assert.AreEqual(expectedReplays, replays, "Count genuine SelectedReplay entries, including current-environment admission.");
+            Assert.AreEqual(expectedValidations, validations, "Every admitted read must run full auxiliary validation.");
+            Assert.AreEqual(expectedValidations, completedValidations);
+            Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+        }
+    }
+
+    [TestMethod]
     [DataRow("owner")]
     [DataRow("owner-epoch")]
     [DataRow("record")]

@@ -315,7 +315,36 @@ class SourceShardTests(unittest.TestCase):
                          for hook in ('capture', 'stamp')),
                        *((hook, 'staged-bytes') for hook in ('flush', 'evaluation', 'capture', 'stamp')),
                        *(('stamp', 'staged-' + suffix) for suffix in ('length', 'time', 'mode', 'link')))]
-        for cases in (campaign, receipt, reserve, queued, loans, writes, transfers, evaluations, callbacks, storage):
+        method = 'VerifiedArchive4807_verified_review_rechecks_changes_after_temp_flush_without_commit_or_replay'
+        archive = [case(f'archive-{change}-{direct}', fixture, method, f'{method} ("{change}",{direct})')
+                   for direct in (False, True)
+                   for change in ('revoked-apply', 'campaign-transition', 'source', 'cancellation')
+                   if direct or change != 'cancellation']
+        method = 'Initial_native_completion_refuses_changed_inputs_before_semantic_borrow'
+        changed_inputs = [case(f'borrow-{ordered}-{change}', fixture, method, f'{method} ({ordered},"{change}")')
+                          for ordered in (False, True)
+                          for change in ('source', 'receipt', 'authority', 'campaign', 'owner')]
+        method = 'LocalCaptureProjection_initial_Play_read_reuses_completion_replays_independently_and_refuses_source_tamper'
+        initial_play = [case(f'play-{ordered}', fixture, method, f'{method} ({ordered})')
+                        for ordered in (False, True)]
+        method = 'RiggerTransportDrone_native_resources_A_mundane_starter_equipment_completes_applies_and_reopens'
+        rigger = [case(f'rigger-{drone}', fixture, method, f'{method} ({drone})') for drone in (False, True)]
+        method = 'LeasedProjection_canceled_previews_and_late_write_faults_cannot_publish_or_reuse_calculation'
+        previews = [case(f'preview-{fault}', fixture, method, f'{method} ("{fault}")')
+                    for fault in ('retained-source', 'cancellation')]
+        method = 'LeasedProjection_late_retained_source_drift_refuses_result_and_next_operation_replays'
+        late_drift = [case(f'drift-{phase}', fixture, method, f'{method} ("{phase}")')
+                      for phase in ('preview', 'recovery-read')]
+        method = 'LocalCaptureStoreProjection_same_store_confirm_reuses_until_publication_and_reopens_independently'
+        store = [case(f'store-{value}', fixture, method, f'{method} ({value})') for value in (False, True)]
+        method = 'MutableQueries4846_immutable_and_injected_parsers_commit_once_and_revalidate_archive'
+        parsers = [case(f'parser-{value}', fixture, method, f'{method} ({value})') for value in (False, True)]
+        method = 'CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay'
+        rename = [case(f'rename-{source}-{value}', fixture, method, f'{method} ("{source}",{value})')
+                  for source in ('runner', 'retained') for value in (False, True)]
+        for cases in (previews, late_drift, store, parsers, rename,
+                      campaign, receipt, reserve, queued, loans, writes, transfers, evaluations,
+                      callbacks, storage, archive, changed_inputs, initial_play, rigger):
             with self.subTest(method=cases[0]['fqn']):
                 batches = shards.partition(cases)
                 self.assertEqual([[r] for r in sorted(cases, key=lambda row: row['id'])], batches)
@@ -535,6 +564,21 @@ class SourceShardTests(unittest.TestCase):
 
     def test_zero_exit_with_missing_trx_fails(self):
         with self.assertRaises(FileNotFoundError): self.run_stub('pass')
+
+    def test_saved_troll_first_play_stays_whole_and_both_first_play_cases_have_placement_costs(self):
+        fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"
+        saved = case(1, fixture, "ReviewedAmmo4731_native_Troll_saved_metadata_edit_before_first_Play_preserves_historical_completion_and_Origin")
+        original = case(2, fixture, "ReviewedAmmo4731_native_Troll_first_Play_preserves_reviewed_load_and_reopens_the_same_Origin")
+        batches = shards.partition([saved, original])
+        self.assertCountEqual([[saved], [original]], batches)
+        self.assertEqual(75 * 60, shards.session_budget([saved]))
+        self.assertEqual(45 * 60, shards.session_budget([original]))
+        self.assertEqual(45 * 60, shards.session_budget([saved, original]))
+        self.assertEqual(0.1, shards.session_budget([saved], override=0.1))
+        self.assertEqual(3600, shards.HOSTED_METHOD_SECONDS[saved["fqn"]])
+        self.assertEqual(2340, shards.HOSTED_METHOD_SECONDS[original["fqn"]])
+        self.assertEqual(330 * 60, shards.BUDGET_SECONDS)
+        self.assertCountEqual([[0], [1]], shards.hosted_partition(batches))
 
     def test_committed_retry_has_more_time_only_as_a_single_original_case(self):
         fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"

@@ -298,12 +298,24 @@ public sealed class WorkspacePrivateRuleSourceClosure
     // does not grant execution; the real store separately admits its own context.
     internal static Decoded PrepareForNativeEnrollment(WorkspaceContinuationSnapshot snapshot,
         CharacterCreationRuleSourceCapture capture, WorkspaceCurrentRuleEnvironmentBinding environment,
-        WorkspaceAuthenticatedHistory? authenticatedHistory)
+        WorkspaceAuthenticatedHistory? authenticatedHistory,
+        IReadOnlyDictionary<string, CharacterCreationRuleSourceCapture> retainedCaptures,
+        IReadOnlyList<CharacterCreationCommittedCampaign> campaigns)
     {
-        _ = PrepareOwned(snapshot, [capture.ExportPrivateInputs()], [],
+        var captures = retainedCaptures.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        captures.TryAdd(capture.IntegrityDigest, capture);
+        if (captures.Count > WorkspacePrivateRuleSourceClosureBinding.MaximumArchives) throw Rejected();
+        var archives = new List<byte[]>();
+        long total = 0;
+        foreach (var retained in captures.Values)
+        {
+            byte[] bytes = retained.ExportPrivateInputs();
+            if ((total = checked(total + bytes.LongLength)) > WorkspacePrivateRuleSourceClosureBinding.MaximumBytes) throw Rejected();
+            archives.Add(bytes);
+        }
+        _ = PrepareOwned(snapshot, archives, campaigns,
             WorkspacePrivateRuleSourceClosureBinding.MaximumBytes, default, environment, authenticatedHistory,
-            new Dictionary<string, CharacterCreationRuleSourceCapture>(StringComparer.Ordinal)
-                { [capture.IntegrityDigest] = capture }, out var decoded);
+            captures, out var decoded);
         return decoded;
     }
 

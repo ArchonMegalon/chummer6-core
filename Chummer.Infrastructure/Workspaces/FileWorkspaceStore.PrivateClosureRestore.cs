@@ -78,8 +78,14 @@ public sealed partial class FileWorkspaceStore
 
     private PrivateClosureRestoreTarget ReadPrivateClosureTargetUnderLease(OwnerScope owner, CharacterWorkspaceId id,
         string path, out PersistedWorkspaceRecord? record, PrivateClosureRestoreAdmission? capture = null)
+        => ReadPrivateClosureTargetUnderLease(owner, id, path, out record, out _, capture);
+
+    private PrivateClosureRestoreTarget ReadPrivateClosureTargetUnderLease(OwnerScope owner, CharacterWorkspaceId id,
+        string path, out PersistedWorkspaceRecord? record, out WorkspaceStoredDocument? saved,
+        PrivateClosureRestoreAdmission? capture = null, InitialNativePlayCompletion? initialNativeCompletion = null)
     {
         record = null;
+        saved = null;
         using var history = WorkspacePrivateRuleSourceClosureCompletion.BeginHistoryObservation();
         // A post-publication or cold read earns its own calculation. Share it
         // only between environment and auxiliary validation of that one record.
@@ -89,7 +95,7 @@ public sealed partial class FileWorkspaceStore
         using var projection = LeasedCompletionProjection.ForSingleRead(this, owner, id, path);
         var read = ReadWorkspaceUnderLease(owner, id, path, out var ledger, continuationRead: true,
             privateClosureRead: true, reuseCurrentCaptureForRead: true, localCapture: capture,
-            completionProjection: projection);
+            completionProjection: projection, initialNativeCompletion: initialNativeCompletion);
         string? slot = ReadContinuationSlotUnderLease(path);
         if (read.Outcome == WorkspaceOperationOutcome.Missing)
             return new(MissingRestoreTarget(owner, id, slot), CharacterCreationFinalizationDigest.Compute<object?>(null));
@@ -105,6 +111,9 @@ public sealed partial class FileWorkspaceStore
         if (binding is not null && binding.ContinuationDigest != digest) return new(RestoreUnavailable());
         if (binding is null && record.RetainedRuleSources?.ActivatedClosureBinding is { } activated
             && activated.ContinuationDigest == digest) binding = activated;
+        // Native first-use keeps this exact validated observation and its
+        // object-bound history proof; the portable snapshot cannot recreate it.
+        saved = stored;
         return new(new(WorkspaceContinuationRestoreOutcome.Available, Target: new(owner.NormalizedValue, id, true,
             stored.LocalHistory.IncarnationId, stored.ContentRevision, stored.SavedRevision, digest, slot)),
             CharacterCreationFinalizationDigest.Compute(record), binding,

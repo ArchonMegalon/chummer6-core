@@ -10,31 +10,46 @@ public sealed partial class DurableSessionPlayService
     // uses the actual ammunition/fire reducers; there is no second round formula
     // or durable intent until explicit confirmation enters Execute.
     public SessionApiResult<SessionPlayAmmunitionReview5701> PreviewCharacterAmmunition5701(OwnerScope owner,
-        string characterId, SessionPatchRequest request) => Guard(() =>
+        string characterId, SessionPatchRequest request)
+        => PreviewCharacterAmmunition5701(owner, characterId, request, CancellationToken.None);
+
+    // Cancellation belongs only to this synchronous read. Confirmation retains
+    // its original durable operation identity and reconciliation semantics.
+    public SessionApiResult<SessionPlayAmmunitionReview5701> PreviewCharacterAmmunition5701(OwnerScope owner,
+        string characterId, SessionPatchRequest request, CancellationToken cancellationToken) => Guard(() =>
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var intent = AmmunitionIntent5701(request);
-        return store.Inspect(owner, characterId, reader =>
+        var review = store.Inspect(owner, characterId, reader =>
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var origin = reader?.ReadOrigin() ?? throw new SessionPlayException(SessionPlayFailures.Conflict("journal-origin-missing"));
             var operations = reader!.ReadOperations();
             Conflict(operations.All(o => o.Result is not null && o.Intent.OperationId != intent.OperationId), "original-operation-needs-inspection");
-            var current = ResolveCurrentWithContinuation(reader, owner, characterId);
+            var current = ResolveCurrentWithContinuation(reader, owner, characterId, cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             ValidateAuthority(current, owner, characterId);
             Conflict(MatchesOrigin5082(origin.Authority, current) && intent.OverlayId == origin.OverlayId
                 && intent.BaseCharacterVersion == CurrentPlayVersion5712(reader!, current), "canonical-base-or-runtime-changed");
             var history = History(operations);
             SessionPlayMagicUpgrade5311.ValidateCurrent(origin, current, history);
+            cancellationToken.ThrowIfCancellationRequested();
             var before = Replay(reader, origin, history, operations.LastOrDefault(o => o.Result?.Snapshot is not null)?.Intent.OperationId ?? "");
+            cancellationToken.ThrowIfCancellationRequested();
             CheckReplay(reader, operations, before);
             ValidateCurrentEnvelope5712(reader!, origin, intent.Events[0]);
             Conflict(intent.Events[0].Sequence == history.Length + 1L && intent.Events[0].ParentEventId == history.LastOrDefault()?.EventId,
                 "event-order-divergence");
+            cancellationToken.ThrowIfCancellationRequested();
             var after = Replay(reader, origin, history.Concat(intent.Events).ToArray(), intent.OperationId);
+            cancellationToken.ThrowIfCancellationRequested();
             Require(before.Play?.Ammunition is not null && after.Play?.Ammunition is not null, "ammunition-authority-unavailable");
             SessionAmmunitionSettlementRules5712.ValidateIdentitySets(before.Play!.Ammunition!, after.Play!.Ammunition!);
             var reviewed = new SessionPatchRequest(intent.OverlayId, intent.BaseCharacterVersion, intent.Events) { OperationId = intent.OperationId };
             return new SessionPlayAmmunitionReview5701(reviewed, intent.PayloadDigest, before.Play!.Ammunition!, after.Play!.Ammunition!);
         });
+        cancellationToken.ThrowIfCancellationRequested();
+        return review;
     });
 
     public SessionApiResult<SessionOverlaySnapshot> ConfirmCharacterAmmunition5701(OwnerScope owner,

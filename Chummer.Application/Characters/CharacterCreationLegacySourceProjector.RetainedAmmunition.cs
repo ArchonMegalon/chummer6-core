@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Xml.Linq;
 using Chummer.Application.Session;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 
 namespace Chummer.Application.Characters;
@@ -70,15 +71,19 @@ public static partial class CharacterCreationLegacySourceProjector
 
         internal bool TryProjectSaved(XElement saved, CharacterCareerGearPurchaseRequest request,
             string settings, Guid instance, out string payload, out decimal unit, out decimal total,
-            out int availability, out string legality)
+            out int availability, out string legality, WorkspaceStoredDocument? reviewedObservation = null)
         {
             payload = legality = string.Empty; unit = total = 0m; availability = 0;
+            string? category = ReadOptionalScalar(saved, "extra");
+            bool reviewedEmpty = category == string.Empty
+                && reviewedObservation?.CreationReceiptHistory3659 is { } history
+                && history.TryReadReviewedAmmunitionCategories(reviewedObservation, saved, request, instance, out var reviewedCategories)
+                && reviewedCategories.All(categories.Contains);
             if (instance == Guid.Empty || saved.HasAttributes
                 || saved.Elements().GroupBy(e => e.Name).Any(g => g.Count() != 1)
                 || !Guid.TryParse(ReadOptionalScalar(saved, "sourceid"), out var id) || id != request.SourceId
                 || !Guid.TryParse(ReadOptionalScalar(source, "id"), out var sourceId) || id != sourceId
-                || ReadOptionalScalar(saved, "extra") is not { Length: > 0 } category
-                || !categories.Contains(category)
+                || (string.IsNullOrEmpty(category) ? !reviewedEmpty : !categories.Contains(category))
                 || ReadOptionalScalar(saved, "ammoforweapontype") != ReadOptionalScalar(source, "ammoforweapontype")
                 || request.Quantity < 0m || request.Quantity != decimal.Truncate(request.Quantity)
                 || !TryBuildCareerGearFromSource(source,
@@ -86,7 +91,7 @@ public static partial class CharacterCreationLegacySourceProjector
                     out payload, out unit, out total, out availability, out legality, out _)) return false;
 
             var projected = XElement.Parse(payload);
-            projected.Element("extra")!.Value = category;
+            projected.Element("extra")!.Value = category!;
             // Settlement retains empty stacks. Purchase deliberately requires a
             // positive amount, so use its unit projection for source validation,
             // then retain the actual zero inventory and its zero replacement total.

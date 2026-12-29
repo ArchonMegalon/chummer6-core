@@ -136,6 +136,11 @@ public sealed partial class FileWorkspaceStore
 
     internal sealed class RetainedRuleSourceWorkspace : ICharacterCreationRuleSourceRecovery, IDisposable
     {
+        internal bool IsInitialNativeCompletionRecovery(FileWorkspaceStore store, OwnerScope owner,
+            CharacterWorkspaceId id, string incarnation, ICharacterFileQueries? queries)
+            => _active && !_observationOnly && ReferenceEquals(_store, store) && _owner == owner && _id == id
+                && _incarnation == incarnation && ReferenceEquals(_queries, queries);
+
         internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation.Recovery? BindLocalProjection(
             WorkspacePrivateRuleSourceClosure.IncomingCompletion? capture, WorkspaceDocument document,
             long revision, long saved, CancellationToken cancellation)
@@ -979,7 +984,8 @@ public sealed partial class FileWorkspaceStore
         WizardWriteAdmission? wizardPreparation = null, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
         WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
         LeasedCompletionProjection? completionProjection = null,
-        bool conditionHistoryReuse = false, RetainedRuleSourceWorkspace? conditionBefore = null)
+        bool conditionHistoryReuse = false, RetainedRuleSourceWorkspace? conditionBefore = null,
+        CurrentDisplayObservation6178? displayObservation = null)
     {
         using var sourcesTiming = StartupActivities8910.StartActivity("record-rule-sources");
         currentRead?.ValidateRecord(owner.NormalizedValue, id, CharacterCreationFinalizationDigest.Compute(record));
@@ -1048,7 +1054,7 @@ public sealed partial class FileWorkspaceStore
             {
                 using var environmentTiming = StartupActivities8910.StartActivity("record-current-environment");
                 AdmitRetainedCurrentEnvironment(record, owner, id, recovery, environment, currentRead, cancellation,
-                    newWorkspaceStorageSemantics, localCompletion, completionProjection);
+                    newWorkspaceStorageSemantics, localCompletion, completionProjection, displayObservation);
             }
             return recovery;
         }
@@ -1114,7 +1120,8 @@ public sealed partial class FileWorkspaceStore
         PrivateCurrentRuleEnvironmentAdmission.CurrentReadEvaluation? currentRead = null,
         CancellationToken cancellation = default, RestoreSemanticOperation3287? newWorkspaceStorageSemantics = null,
         WorkspacePrivateRuleSourceClosure.IncomingCompletion? localCompletion = null,
-        LeasedCompletionProjection? completionProjection = null)
+        LeasedCompletionProjection? completionProjection = null,
+        CurrentDisplayObservation6178? displayObservation = null)
     {
         currentRead?.ValidateRecord(owner.NormalizedValue, id, CharacterCreationFinalizationDigest.Compute(record));
         if (_retainedCharacterQueries is null || !TryMaterializeRecord(record, out var document, out var revision, out var saved, out bool migration)
@@ -1124,13 +1131,16 @@ public sealed partial class FileWorkspaceStore
         // boundary. Other callers keep their existing mechanics-only timestamp.
         var snapshot = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
             new(id, document, currentRead?.LastUpdatedUtc ?? DateTimeOffset.UnixEpoch, revision, saved), []);
+        using var displayRecovery = displayObservation?.BindCompletionArchive(owner, record, document, recovery,
+            migration, cancellation);
         using var localProjection = recovery.BindLocalProjection(localCompletion, document, revision, saved, cancellation);
         using var leasedProjection = localProjection is null
             ? completionProjection?.Bind(record, document, recovery, cancellation, migration) : null;
         if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(snapshot, capture, environment, _retainedCharacterQueries,
             cancellation, out _, out var blockers, currentRead, newWorkspaceStorageSemantics, RestoreSemanticRole3287.StoredNewWorkspace,
             recovery: (ICharacterCreationRuleSourceRecovery?)localProjection
-                ?? (ICharacterCreationRuleSourceRecovery?)leasedProjection ?? recovery))
+                ?? (ICharacterCreationRuleSourceRecovery?)leasedProjection
+                ?? (ICharacterCreationRuleSourceRecovery?)displayRecovery ?? recovery))
             throw new WorkspaceCurrentRuleEnvironmentUnavailableException(blockers);
     }
 

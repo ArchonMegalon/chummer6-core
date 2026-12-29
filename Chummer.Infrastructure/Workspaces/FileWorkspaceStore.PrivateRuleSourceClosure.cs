@@ -216,6 +216,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                 ordinaryRosterRead?.AllowReuse(record, capturedDocument, capturedRevision, capturedSavedRevision, before);
             else
                 ordinaryRosterRead = null; // Migrating records keep their original readers.
+            if (includeWeapons && !migration)
+                displayRead.RequireStableBytes();
             WorkspaceStoreReadResult? validatedOrdinary = null;
             IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ordinaryLedger = [];
             if (ordinaryUnboundRead)
@@ -242,7 +244,14 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                 // Migration uses the existing atomic writer. Observe what it actually
                 // published (including an acknowledged post-replace interruption), not
                 // the old digest or an assumed handcrafted migration result.
+                // A successful ordinary migration may legitimately replace the
+                // original record. Bind its published bytes before projection,
+                // without enabling reuse of the pre-migration materialization.
+                if (includeWeapons && migration)
+                    ordinaryRosterRead = displayRead;
                 record = ReadPrivateRecord(path, ordinaryRosterRead);
+                if (includeWeapons && migration)
+                    displayRead.RequireStableBytes();
                 if (record.RetainedRuleSources is not null
                     || !TryMaterializeDisplayRecord(record, ordinaryRosterRead, out capturedDocument, out capturedRevision,
                         out capturedSavedRevision, out migration) || migration
@@ -306,7 +315,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             // recovery alive through projection and the final live-source fences.
             exceptionStage = RecoveryPhase.DisplayExceptionSources;
             using var recoveryLifetime = ordinaryRosterRead is { CanReuse: true }
-                ? null : OpenRecordRuleSources(owner, id, record, reuseCurrentCaptureForRead: true, currentRead: currentRead);
+                ? null : OpenRecordRuleSources(owner, id, record, reuseCurrentCaptureForRead: true, currentRead: currentRead,
+                    cancellation: cancellationToken, displayObservation: observation);
             var recovery = ordinaryRosterRead is { CanReuse: true } ? ordinaryRosterRead.RuleSources : recoveryLifetime;
             var environment = record.RetainedRuleSources?.CurrentEnvironment;
             if (record.RetainedRuleSources?.PrivateClosureBinding is not null
@@ -354,8 +364,11 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
                     {
                         DelegatedGmHistorySegmentStarts = stored.DelegatedGmHistorySegmentStarts.ToArray()
                     };
+                    using var projectionRecovery = observation?.BindCompletionArchive(owner, record, stored.Document, recovery,
+                        migration, cancellationToken);
                     if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(continuation, capture, environment,
-                        _retainedCharacterQueries, cancellationToken, out admission, out _, currentRead, recovery: recovery) || admission is null)
+                        _retainedCharacterQueries, cancellationToken, out admission, out _, currentRead,
+                        recovery: (ICharacterCreationRuleSourceRecovery?)projectionRecovery ?? recovery) || admission is null)
                         return Refuse(RecoveryPhase.DisplayAdmission);
                     // The admitted SR5 capture and exact document are the only rules input.
                     // Match the canonical SR5 codec envelope, parser and validation semantics.
@@ -486,7 +499,8 @@ public sealed partial class FileWorkspaceStore : ICharacterCreationCurrentLifeMo
             if (recovery is not null && !recovery.ValidateRetainedRuleSources())
                 return Refuse(RecoveryPhase.DisplaySourceFence);
             if (environment is not null)
-                AdmitRetainedCurrentEnvironment(record, owner, id, recovery!, environment, currentRead);
+                AdmitRetainedCurrentEnvironment(record, owner, id, recovery!, environment, currentRead, cancellationToken,
+                    displayObservation: observation);
             if (!IsCurrentDisplayOwner(owners, expectedOwner, ownerLease))
                 return Refuse(RecoveryPhase.DisplayOwnerFence);
             if (File.GetLastWriteTimeUtc(path) != displayTimestamp.UtcDateTime)

@@ -151,16 +151,37 @@ internal static class CharacterCreationSelectedCompletionEvaluator
         private readonly CharacterCreationRuleSourceExecutionContext? ruleSources;
         private readonly CharacterCreationCampaignExecutionContext? campaign;
         private readonly int evaluationThread8562 = Environment.CurrentManagedThreadId;
+        private readonly ReputationArchiveBinding? reputationArchive;
+
+        // Private retained bytes, captured before the full evaluation. Neither a
+        // public capture digest nor a returned review can construct this binding.
+        private sealed record ReputationArchiveBinding(string Owner, byte[] Inputs)
+        {
+            internal static ReputationArchiveBinding? Capture(CharacterCreationRuleSourceExecutionContext? sources)
+            {
+                if (sources is not { HasStatelessArchiveQueries: true, HistoricalObservationOwner: { Length: > 0 } owner })
+                    return null;
+                var bytes = sources.ExportPrivateInputs();
+                return bytes.Length > 0 ? new(owner, bytes) : null;
+            }
+
+            internal bool Matches(CharacterCreationRuleSourceExecutionContext? sources)
+                => sources is { HasStatelessArchiveQueries: true }
+                    && sources.HistoricalObservationOwner == Owner
+                    && Inputs.AsSpan().SequenceEqual(sources.ExportPrivateInputs());
+        }
 
         private ReviewedCompletion(CharacterCreationCompletionReviewInputs inputs,
             CharacterCreationCompletionReviewRequest request, CharacterCreationCompletionReview review,
-            CharacterCreationRuleSourceExecutionContext? ruleSources, CharacterCreationCampaignExecutionContext? campaign)
+            CharacterCreationRuleSourceExecutionContext? ruleSources, CharacterCreationCampaignExecutionContext? campaign,
+            ReputationArchiveBinding? reputationArchive = null)
         {
             this.inputs = inputs;
             this.request = request;
             this.review = review;
             this.ruleSources = ruleSources;
             this.campaign = campaign;
+            this.reputationArchive = reputationArchive;
         }
 
         internal static CharacterCreationFoundationResult<ReviewedCompletion> Evaluate(
@@ -175,6 +196,11 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                     [CharacterCreationCompletionReviewSchemas.SnapshotConflict]);
             inputs = Detach(inputs);
             request = Detach(request);
+            var archiveBinding = request.PolicyRequirement == CharacterCreationPolicyRequirement.Complete
+                && request.RuleSourceExecutionSchema == CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
+                && inputs.EffectivePolicy is { Consumers.Schema: CharacterCreationCompletionConsumerPolicy.SchemaV5 }
+                && campaign is { IsCommittedReplay: false }
+                    ? ReputationArchiveBinding.Capture(ruleSources) : null;
             // A content-free span counts actual full reviews on admission/capture,
             // without a global counter, character identifiers or authority cache.
             using var activity = Activities.StartActivity("Review");
@@ -202,7 +228,8 @@ internal static class CharacterCreationSelectedCompletionEvaluator
             activity?.SetTag("completion.blocker.count", result.Blockers.Count);
             return new(result.Outcome,
                 result.Outcome == CharacterCreationFoundationOutcomes.Success && result.Value is { } value
-                    ? new ReviewedCompletion(inputs, request, value, ruleSources, campaign) : null,
+                    ? new ReviewedCompletion(inputs, request, value, ruleSources, campaign,
+                        archiveBinding?.Matches(ruleSources) == true ? archiveBinding : null) : null,
                 result.Blockers);
         }
 
@@ -217,10 +244,13 @@ internal static class CharacterCreationSelectedCompletionEvaluator
         internal static Activity? ObserveSelectedReplay8577()
             => Activities.StartActivity("SelectedReplay");
 
+        internal static Activity? ObserveReviewCore()
+            => Activities.StartActivity("ReviewCore");
+
         internal CharacterCreationCompletionReview ReviewSnapshot => Detach(review);
 
         internal ReviewedCompletion DetachForContinuation()
-            => new(inputs, request, review, null, null);
+            => new(inputs, request, review, null, null, reputationArchive);
 
         internal bool MatchesRequest(CharacterCreationCompletionReviewRequest currentRequest)
             => Same(request, currentRequest);
@@ -263,6 +293,7 @@ internal static class CharacterCreationSelectedCompletionEvaluator
 
             // Resolve requires the whole retained input graph to match canonically,
             // not merely its public source digest or selected source inventory.
+            bool archiveMatches = reputationArchive?.Matches(currentSources) == true;
             if (currentSources.Resolve(inputs, currentRequest, cancellationToken) is null) return null;
             var execution = current.Execute(currentRequest, inputs.SnapshotDigest,
                 inputs.Skills.Binding.RawCharacterXmlDigest, policy.PolicyDigest, cancellationToken);
@@ -270,7 +301,8 @@ internal static class CharacterCreationSelectedCompletionEvaluator
 
             cancellationToken.ThrowIfCancellationRequested();
             return Same(request, currentRequest)
-                ? new ReviewedCompletion(inputs, request, review, currentSources, current) : null;
+                ? new ReviewedCompletion(inputs, request, review, currentSources, current,
+                    archiveMatches && reputationArchive!.Matches(currentSources) ? reputationArchive : null) : null;
         }
 
         internal CharacterCreationFoundationResult<CharacterCreationSelectedCompletionWitness> CaptureCurrent(
@@ -321,6 +353,50 @@ internal static class CharacterCreationSelectedCompletionEvaluator
                     currentInputs.Skills.Binding.RawCharacterXmlDigest, currentInputs.EffectivePolicy.PolicyDigest,
                     cancellationToken);
                 return fresh is not null && Same(assessment, fresh.Project(assessment, cancellationToken));
+            }
+        }
+
+        // A separate reputation-only handoff for a recovered committed candidate.
+        // Independent selected replay still runs. Every use binds the entire freshly
+        // reconstructed inputs/request, both retained captures, parser and owner,
+        // and freshly projects the committed campaign assessment. Never save authority.
+        internal CharacterCreationCompletionReview? CopyCommittedReputationReview(
+            WorkspaceStoredDocument original, CharacterCreationRuleSourceExecutionContext currentSources,
+            ICharacterFileQueries queries, CharacterCreationCompletionReviewInputs currentInputs,
+            CharacterCreationCompletionReviewRequest currentRequest,
+            CharacterCreationCampaignExecutionContext currentCampaign, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Matches()) return null;
+            var copy = Detach(review);
+            cancellationToken.ThrowIfCancellationRequested();
+            return Matches() ? copy : null;
+
+            bool Matches()
+            {
+                if (Environment.CurrentManagedThreadId != evaluationThread8562
+                    || reputationArchive is not { } binding
+                    || ruleSources is not { HasStatelessArchiveQueries: true }
+                    || currentSources is not { HasStatelessArchiveQueries: true }
+                    || campaign is not { IsCommittedReplay: false }
+                    || currentCampaign is not { IsCommittedReplay: true, Phase: CharacterCreationCampaignPhase.Replay }
+                    || request.PolicyRequirement != CharacterCreationPolicyRequirement.Complete
+                    || inputs.EffectivePolicy is not { Consumers.Schema: CharacterCreationCompletionConsumerPolicy.SchemaV5 }
+                    || review.Blockers.Count != 0
+                    || review.CompleteAssessment is not { Schema: CharacterCreationCompleteAssessment.SchemaV4,
+                        SatisfiesComplete: true } assessment
+                    || !ruleSources.MatchesArchiveInputBytes(queries, binding.Owner, binding.Inputs)
+                    || !currentSources.MatchesArchiveInputBytes(queries, binding.Owner, binding.Inputs)
+                    || !Same(inputs, currentInputs) || !Same(request, currentRequest)
+                    || !currentCampaign.AuthorizesOriginal(binding.Owner, original, currentRequest.CampaignAuthority,
+                        CharacterCreationCampaignPhase.Replay, cancellationToken)) return false;
+                var fresh = currentCampaign.Execute(currentRequest, currentInputs.SnapshotDigest,
+                    currentInputs.Skills.Binding.RawCharacterXmlDigest, currentInputs.EffectivePolicy!.PolicyDigest,
+                    cancellationToken, committedReplay: true);
+                return fresh is not null && Same(assessment, fresh.Project(assessment, cancellationToken))
+                    && ruleSources.MatchesArchiveInputBytes(queries, binding.Owner, binding.Inputs)
+                    && currentSources.MatchesArchiveInputBytes(queries, binding.Owner, binding.Inputs)
+                    && Same(inputs, currentInputs) && Same(request, currentRequest);
             }
         }
 

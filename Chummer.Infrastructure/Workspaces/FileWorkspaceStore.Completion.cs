@@ -73,7 +73,8 @@ public sealed partial class FileWorkspaceStore
                 return CharacterCreationCompletionTransaction.Blocked(CharacterCreationCampaignExecutionContext.Blocker);
             CharacterCreationCompletionCost3340.Log.Checkpoint(857701);
             if (!CharacterCreationCompletionTransaction.TryBuild(this, owner, saved, sourceResolver, characterQueries,
-                    request, cancellationToken, out var replacement, out var receipt, value => captured = value, authorityRecovery, campaign))
+                    request, cancellationToken, out var replacement, out var receipt, out var currentReview,
+                    value => captured = value, authorityRecovery, campaign))
                 return CharacterCreationCompletionTransaction.Blocked(CharacterCreationCompletionReviewSchemas.SnapshotConflict);
             if (campaign is not null && requiresRetention
                 && ReferenceEquals(characterQueries, _retainedCharacterQueries)
@@ -121,7 +122,8 @@ public sealed partial class FileWorkspaceStore
                         throw new IOException("Completion source changed before commit.");
                     CharacterCreationCompletionCost3340.Log.Checkpoint(857707);
                     cancellationToken.ThrowIfCancellationRequested();
-                }, cancellation: cancellationToken, completionCampaign: campaign, completionReadback: completionReadback);
+                }, cancellation: cancellationToken, completionCampaign: campaign, completionReadback: completionReadback,
+                completionReview: currentReview);
             CharacterCreationCompletionCost3340.Log.Checkpoint(857708);
         }
         // A local cancellation is observed before replacement only. Campaign

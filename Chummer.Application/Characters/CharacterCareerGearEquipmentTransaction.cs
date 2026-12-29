@@ -69,8 +69,15 @@ public static class CharacterCareerGearEquipmentTransaction
         string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration)
         => TryReadCaptured(owner, saved, sources, runtime, out catalog, slotGeneration, displayObservation: true);
 
+    internal static bool TryReadForDisplay(OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
+        string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration,
+        Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants)
+        => TryReadCaptured(owner, saved, sources, runtime, out catalog, slotGeneration, displayObservation: true,
+            capturePriorityGrants: capturePriorityGrants);
+
     private static bool TryReadCaptured(OwnerScope owner, WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
-        string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration, bool displayObservation)
+        string runtime, out CharacterCareerGearEquipmentCatalog? catalog, string? slotGeneration, bool displayObservation,
+        Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants = null)
     {
         catalog = null;
         if (sources is not ICharacterCreationRuleSourceCapture authority
@@ -79,7 +86,7 @@ public static class CharacterCareerGearEquipmentTransaction
         if (!TryReadBound(owner, saved, runtime, () => TryCapturedEnvironment(capture, resolver, saved.Document.Content,
             out string environment) ? environment : null, out catalog, slotGeneration, displayObservation)) return false;
         catalog = AttachWeaponSwaps(catalog!, resolver, saved.Document.Content, true);
-        catalog = AttachAutosofts(catalog, resolver, saved.Document.Content);
+        catalog = AttachAutosofts(catalog, resolver, saved.Document.Content, capturePriorityGrants);
         return true;
     }
 
@@ -87,7 +94,8 @@ public static class CharacterCareerGearEquipmentTransaction
         .Elements("vehicles").Elements("vehicle").Elements("weaponmounts").Elements("weaponmount").Any();
 
     private static CharacterCareerGearEquipmentCatalog AttachAutosofts(CharacterCareerGearEquipmentCatalog catalog,
-        ICharacterSourceDataResolver resolver, string xml)
+        ICharacterSourceDataResolver resolver, string xml,
+        Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants = null)
     {
         var root = CharacterGearEquipmentCapture.Parse(xml).Root!;
         if (!root.Elements("vehicles").Elements("vehicle").Any()
@@ -95,9 +103,18 @@ public static class CharacterCareerGearEquipmentTransaction
             return catalog with { Autosofts = new([], []) };
         try
         {
-            if (resolver.TryCreateContext(xml) is { } context
-                && context.TryResolveDroneAutosoftCatalog(xml, out var autosofts) && autosofts is not null)
-                return catalog with { Autosofts = autosofts };
+            if (resolver.TryCreateContext(xml) is { } context)
+            {
+                CharacterDroneAutosoftCatalog? autosofts;
+                bool resolved = capturePriorityGrants is not null
+                    && context is Chummer.Application.Session.ISessionDroneAttackSourceContext attackContext
+                    ? attackContext.TryResolveDroneAutosoftCatalog(xml,
+                        new Lazy<CharacterCreationPriorityGrantAuthority3563?>(() => capturePriorityGrants(context),
+                            LazyThreadSafetyMode.None), out autosofts)
+                    : context.TryResolveDroneAutosoftCatalog(xml, out autosofts);
+                if (resolved && autosofts is not null)
+                    return catalog with { Autosofts = autosofts };
+            }
         }
         catch (Exception error) when (error is InvalidOperationException or ArgumentException or XmlException
             or IOException or UnauthorizedAccessException or FormatException) { }
@@ -135,10 +152,20 @@ public static class CharacterCareerGearEquipmentTransaction
         => TryReadCurrentEnvironmentCore(owner, saved, capture, execution, queries, runtime,
             out catalog, slotGeneration, cancellationToken, displayObservation: true);
 
+    internal static bool TryReadCurrentEnvironmentForDisplay(OwnerScope owner, WorkspaceStoredDocument saved,
+        CharacterCreationRuleSourceCapture capture, CharacterCurrentRuleEnvironmentExecution execution,
+        ICharacterFileQueries queries, string runtime, out CharacterCareerGearEquipmentCatalog? catalog,
+        string? slotGeneration, CancellationToken cancellationToken,
+        Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants)
+        => TryReadCurrentEnvironmentCore(owner, saved, capture, execution, queries, runtime,
+            out catalog, slotGeneration, cancellationToken, displayObservation: true,
+            capturePriorityGrants: capturePriorityGrants);
+
     private static bool TryReadCurrentEnvironmentCore(OwnerScope owner, WorkspaceStoredDocument saved,
         CharacterCreationRuleSourceCapture capture, CharacterCurrentRuleEnvironmentExecution execution,
         ICharacterFileQueries queries, string runtime, out CharacterCareerGearEquipmentCatalog? catalog,
-        string? slotGeneration, CancellationToken cancellationToken, bool displayObservation)
+        string? slotGeneration, CancellationToken cancellationToken, bool displayObservation,
+        Func<ICharacterSourceDataContext, CharacterCreationPriorityGrantAuthority3563?>? capturePriorityGrants = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CharacterCurrentRuleCatalogValidation? ReadCatalog(CharacterCurrentRuleDomain domain)
@@ -158,7 +185,7 @@ public static class CharacterCareerGearEquipmentTransaction
             catalog = catalog with { Loadouts = null, LoadoutError = "Current Armor rule authority is unavailable." };
         catalog = AttachWeaponSwaps(catalog!, resolution.Resolver, saved.Document.Content,
             !HasOwnedMounts(saved.Document.Content) || ReadCatalog(CharacterCurrentRuleDomain.Weapons) is not null);
-        catalog = AttachAutosofts(catalog, resolution.Resolver, saved.Document.Content);
+        catalog = AttachAutosofts(catalog, resolution.Resolver, saved.Document.Content, capturePriorityGrants);
         cancellationToken.ThrowIfCancellationRequested();
         if (displayObservation && capture.SourcebookSelection is null
             ? execution.RevalidateDisplayObservation(saved, capture, queries, cancellationToken)

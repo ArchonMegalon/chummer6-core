@@ -29,12 +29,29 @@ public static partial class CharacterCreationCompletionReviewService
         WorkspaceStoredDocument original,
         CharacterCreationRuleSourceExecutionContext ruleSources, CharacterCreationCampaignExecutionContext campaign,
         CancellationToken cancellationToken)
+        => ReplayCommittedCampaign(inputs, request, original, ruleSources, campaign, cancellationToken, null, null, out _);
+
+    internal static CharacterCreationFoundationResult<CharacterCreationCompletionReview> ReplayCommittedCampaign(
+        CharacterCreationCompletionReviewInputs inputs, CharacterCreationCompletionReviewRequest request,
+        WorkspaceStoredDocument original,
+        CharacterCreationRuleSourceExecutionContext ruleSources, CharacterCreationCampaignExecutionContext campaign,
+        CancellationToken cancellationToken,
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? currentReview,
+        ICharacterFileQueries? reputationQueries, out bool reusedReview)
     {
+        reusedReview = false;
         if (campaign is not { IsCommittedReplay: true, Phase: CharacterCreationCampaignPhase.Replay,
                 Binding.RetainedIdentity: { } identity }
             || !campaign.AuthorizesOriginal(identity.OwnerId, original, request.CampaignAuthority,
                 CharacterCreationCampaignPhase.Replay, cancellationToken))
             return Refused(CharacterCreationFoundationOutcomes.Blocked, CharacterCreationCampaignExecutionContext.Blocker);
+
+        if (reputationQueries is not null && currentReview?.CopyCommittedReputationReview(
+                original, ruleSources, reputationQueries, inputs, request, campaign, cancellationToken) is { } copy)
+        {
+            reusedReview = true;
+            return new(CharacterCreationFoundationOutcomes.Success, copy, []);
+        }
 
         // Reputation rebuilds the full review after the selected replay scope ends.
         // Reuse canonical results only for identical, freshly captured inputs in this call.
@@ -77,6 +94,7 @@ public static partial class CharacterCreationCompletionReviewService
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(request);
         CharacterCreationCompletionCost3340.Log.Checkpoint(1); // cost3340 review.begin
+        using var reviewActivity = CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion.ObserveReviewCore();
         using var validation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
         cancellationToken.ThrowIfCancellationRequested();
         if (inputs.OriginalCharacter is { } originalInput
@@ -544,6 +562,50 @@ internal sealed class CharacterCreationCompletionCost3340 : System.Diagnostics.T
 {
     internal static readonly CharacterCreationCompletionCost3340 Log = new();
     private CharacterCreationCompletionCost3340() { }
+
+    [ThreadStatic] private static VerifiedArchiveReads4807? verifiedArchiveReads4807;
+
+    // Opt-in synchronous accounting, separate from replay checkpoints. No events,
+    // callbacks or product data; only the innermost scope on this thread counts.
+    // A successful projection read is not proof of commit; check Apply's result too.
+    [System.Diagnostics.Tracing.NonEvent]
+    internal static VerifiedArchiveReads4807 BeginVerifiedArchiveReads4807() => new();
+
+    [System.Diagnostics.Tracing.NonEvent]
+    internal static void RecordVerifiedArchiveRead4807() => verifiedArchiveReads4807?.RecordSuccess();
+
+    internal sealed class VerifiedArchiveReads4807 : IDisposable
+    {
+        private VerifiedArchiveReads4807? previous;
+        internal int SuccessfulReads { get; private set; }
+
+        internal VerifiedArchiveReads4807()
+        {
+            previous = verifiedArchiveReads4807;
+            verifiedArchiveReads4807 = this;
+        }
+
+        internal void RecordSuccess()
+        {
+            if (SuccessfulReads < int.MaxValue) SuccessfulReads++;
+        }
+
+        // Dispose on the observing thread. Unlink out-of-order scopes as well,
+        // so an inner scope cannot restore a retired observer.
+        public void Dispose()
+        {
+            if (ReferenceEquals(verifiedArchiveReads4807, this))
+                verifiedArchiveReads4807 = previous;
+            else
+            {
+                var active = verifiedArchiveReads4807;
+                while (active is not null && !ReferenceEquals(active.previous, this)) active = active.previous;
+                if (active is null) return;
+                active.previous = previous;
+            }
+            previous = null;
+        }
+    }
 
     private int settingsInvocations3365;
 

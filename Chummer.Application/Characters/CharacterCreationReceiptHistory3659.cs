@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Xml.Linq;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Workspaces;
@@ -17,11 +19,12 @@ internal sealed class CharacterCreationReceiptHistory3659
     private readonly long revision;
     private readonly bool composite;
     private readonly string? observationOwner;
+    private readonly string? completionXml;
 
     private CharacterCreationReceiptHistory3659(string binding, string historyJson, long revision,
-        bool composite = false, string? observationOwner = null)
-        => (this.binding, this.historyJson, this.revision, this.composite, this.observationOwner)
-            = (binding, historyJson, revision, composite, observationOwner);
+        bool composite = false, string? observationOwner = null, string? completionXml = null)
+        => (this.binding, this.historyJson, this.revision, this.composite, this.observationOwner, this.completionXml)
+            = (binding, historyJson, revision, composite, observationOwner, completionXml);
 
     internal static CharacterCreationReceiptHistory3659? Find(WorkspaceStoredDocument observation)
         => Proofs.TryGetValue(observation, out var proof) ? proof : null;
@@ -54,14 +57,14 @@ internal sealed class CharacterCreationReceiptHistory3659
             || auxiliary.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
             || receipts[0]?.Receipt is not { } receipt
             || auxiliary.CharacterCreationCompletionDrafts is { Count: > 0 }
-            || !WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(
-                unproven.Id, unproven.ContentRevision, unproven.Document, recovery))
+            || !WorkspaceAuxiliaryStateIntegrity.TryReadCurrentCompletion(
+                unproven.Id, unproven.ContentRevision, unproven.Document, recovery, out var completionXml))
             return null;
         string historyJson = JsonSerializer.Serialize(archive.State);
         if (Binding(unproven) != binding || Binding(observation) != binding)
             throw new InvalidDataException("Creation observation changed.");
         var proven = observation with { };
-        Proofs.Add(proven, new(binding, historyJson, receipt.PreviousContentRevision));
+        Proofs.Add(proven, new(binding, historyJson, receipt.PreviousContentRevision, completionXml: completionXml));
         return proven;
     }
 
@@ -90,6 +93,7 @@ internal sealed class CharacterCreationReceiptHistory3659
         WorkspaceDocumentAuxiliaryState history;
         long revision;
         string? observationOwner = null;
+        string? completionXml = null;
         if (composite)
         {
             using var validation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
@@ -107,15 +111,133 @@ internal sealed class CharacterCreationReceiptHistory3659
             revision = unproven.ContentRevision;
         }
         else if (!CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(
-                unproven, out history, out revision, recovery))
+                unproven, out history, out revision, out completionXml, recovery))
             throw new InvalidDataException("Creation receipt history is unavailable.");
         string historyJson = JsonSerializer.Serialize(history);
         if (Binding(unproven) != binding || Binding(observation) != binding)
             throw new InvalidDataException("Creation observation changed.");
         var proven = observation with { };
-        Proofs.Add(proven, new(binding, historyJson, revision, composite, observationOwner));
+        Proofs.Add(proven, new(binding, historyJson, revision, composite, observationOwner, completionXml));
         return proven;
     }
+
+    // Empty Extra is admitted only for the canonical inventory reconstructed by
+    // a source-replayed native completion with an explicit load review. XML flags,
+    // copied observations and receipt DTOs cannot issue this proof. Current source
+    // category, price and effect checks remain the retained consumer's responsibility.
+    internal bool TryReadReviewedAmmunitionCategories(WorkspaceStoredDocument observation, XElement saved,
+        CharacterCareerGearPurchaseRequest request, Guid instance, out IReadOnlyList<string> categories)
+    {
+        categories = [];
+        if (composite || completionXml is null || !IsBoundTo(observation)
+            || observation.Document.RulesetId != "sr5" || request.WorkspaceId != observation.Id
+            || instance == Guid.Empty || request.SourceId == Guid.Empty
+            || observation.Document.AuxiliaryState.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+            || receipts[0]?.Receipt is not { } receipt || receipt.WorkspaceId != observation.Id
+            || observation.ContentRevision < receipt.ContentRevision
+            || observation.ContentRevision == receipt.ContentRevision
+                && CharacterCreationFinalizationDigest.ComputeUtf8(observation.Document.Content) != receipt.RawCharacterXmlDigest
+            || saved.Elements("extra").ToArray() is not [var extra]
+            || extra.HasAttributes || extra.Nodes().Any()
+            || observation.Document.AuxiliaryState.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal
+                is not { RuleSourceExecutionSchema: CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4,
+                    EquipmentReviewSchema: CharacterCreationAmmunitionEvaluation.ChoicesV1,
+                    Selections.InitialAmmunitionLoads3847: { Count: > 0 } loads }
+            || loads.Count > 16
+            || CharacterCurrentRuleEnvironmentConsumers.ParsePurchaseXml(completionXml) is not { } original
+            || CharacterCurrentRuleEnvironmentConsumers.ParsePurchaseXml(observation.Document.Content) is not { } current
+            || !bool.TryParse(Scalar(current, "created"), out bool created) || !created
+            || Scalar(current, "buildmethod") != receipt.BuildMethod
+            || InventoryOwner(original, "gears", "gear", instance, request.SourceId) is not { } originalAmmo
+            || InventoryOwner(current, "gears", "gear", instance, request.SourceId) is not { } currentAmmo
+            || !XNode.DeepEquals(saved, currentAmmo)
+            || !int.TryParse(Scalar(saved, "rating"), NumberStyles.None, CultureInfo.InvariantCulture, out int rating)
+            || rating != request.Rating
+            || !decimal.TryParse(Scalar(originalAmmo, "qty"), NumberStyles.Number, CultureInfo.InvariantCulture, out var originalQuantity)
+            || !decimal.TryParse(Scalar(saved, "qty"), NumberStyles.Number, CultureInfo.InvariantCulture, out var quantity)
+            || originalQuantity < 0 || originalQuantity != decimal.Truncate(originalQuantity)
+            || quantity != request.Quantity || quantity < 0 || quantity > originalQuantity
+            || quantity != decimal.Truncate(quantity)) return false;
+
+        // Depletion changes only quantity. Retain the exact source, instance,
+        // empty scalar, historical effects and all other canonical writer fields.
+        var retained = new XElement(saved);
+        retained.Element("qty")!.Value = originalAmmo.Element("qty")!.Value;
+        if (!XNode.DeepEquals(retained, originalAmmo)) return false;
+        var weaponIds = new HashSet<Guid>();
+        var reviewedCategories = new HashSet<string>(StringComparer.Ordinal);
+        decimal loadedRounds = 0;
+        foreach (var load in loads)
+        {
+            // Resolve every authenticated choice exactly, including optional instance
+            // ids. A missing/ambiguous reference must not disappear during filtering.
+            if (load is null
+                || ReviewedInventoryOwner(original, "gears", "gear", load.AmmunitionSourceId, load.AmmunitionId) is not { } ammunition
+                || ReviewedInventoryOwner(original, "weapons", "weapon", load.WeaponSourceId, load.WeaponId) is not { } originalWeapon
+                || !Guid.TryParse(Scalar(originalWeapon, "guid"), out var weaponId)
+                || !weaponIds.Add(weaponId)) return false;
+            if (!ReferenceEquals(ammunition, originalAmmo)) continue;
+            if (weaponId == instance
+                || InventoryOwner(current, "weapons", "weapon", weaponId, load.WeaponSourceId) is not { } currentWeapon
+                || !TryReadReviewedClip(originalWeapon, instance, load.Rounds, out int rounds)
+                || Scalar(originalWeapon, "category") is not { Length: > 0 } weaponCategory
+                || Scalar(currentWeapon, "category") != weaponCategory) return false;
+            // Gear quantity is total owned cartridges, not the available remainder.
+            // Shared allocations must fit that total, even across weapon categories.
+            loadedRounds += rounds;
+            if (loadedRounds > originalQuantity) return false;
+            reviewedCategories.Add(weaponCategory);
+        }
+        // The live clip can be depleted or unloaded; its current custody remains
+        // subject to the ordinary weapon/session validation, never this history.
+        if (reviewedCategories.Count == 0 || !IsBoundTo(observation)) return false;
+        categories = reviewedCategories.ToArray();
+        return true;
+    }
+
+    private static XElement? ReviewedInventoryOwner(XElement root, string container, string row, Guid source, Guid? instance)
+    {
+        var matches = root.Elements(container).Elements(row).Where(node =>
+            Guid.TryParse(Scalar(node, "sourceid"), out var sourceId) && sourceId == source
+            && (instance is null || Guid.TryParse(Scalar(node, "guid"), out var id) && id == instance)).ToArray();
+        return matches is [var match] && Guid.TryParse(Scalar(match, "guid"), out var owner)
+            && ReferenceEquals(InventoryOwner(root, container, row, owner, source), match) ? match : null;
+    }
+
+    private static bool TryReadReviewedClip(XElement weapon, Guid ammunition, int? reviewedRounds, out int rounds)
+    {
+        rounds = 0;
+        // Weapon.Save omits clips when unloaded. Only explicit Keep authenticates
+        // that shape; an absent round choice continues to require a positive load.
+        var containers = weapon.Elements("clips").ToArray();
+        if (containers.Length == 0) return reviewedRounds == 0;
+        if (containers is not [var clips] || clips.HasAttributes
+            || clips.Elements().ToArray() is not [var clip] || clip.Name != "clip" || clip.HasAttributes
+            || clips.Nodes().Any(node => node is not XElement && (node is not XText text || !string.IsNullOrWhiteSpace(text.Value)))
+            || clip.Elements().Count() != 2
+            || clip.Nodes().Any(node => node is not XElement && (node is not XText text || !string.IsNullOrWhiteSpace(text.Value)))
+            || !Guid.TryParse(Scalar(clip, "id"), out var loadedId)
+            || !int.TryParse(Scalar(clip, "count"), NumberStyles.None, CultureInfo.InvariantCulture, out rounds)) return false;
+        // A zero allocation may have no gear id or retain this exact stack's id;
+        // malformed and unrelated references are never an unloaded allocation.
+        return (rounds == 0 ? loadedId == Guid.Empty || loadedId == ammunition : loadedId == ammunition)
+            && (reviewedRounds is { } expected ? expected == rounds : rounds > 0);
+    }
+
+    private static XElement? InventoryOwner(XElement root, string container, string row, Guid instance, Guid source)
+    {
+        if (instance == Guid.Empty || source == Guid.Empty
+            || root.Elements(container).ToArray() is not [var inventory]
+            || root.Descendants("guid").Count(node => Guid.TryParse(node.Value, out var id) && id == instance) != 1)
+            return null;
+        var matches = inventory.Elements(row).Where(node => Guid.TryParse(Scalar(node, "guid"), out var id) && id == instance).ToArray();
+        return matches is [var match] && Guid.TryParse(Scalar(match, "sourceid"), out var sourceId) && sourceId == source
+            ? match : null;
+    }
+
+    private static string? Scalar(XElement node, string name)
+        => node.Elements(name).ToArray() is [var scalar] && !scalar.HasAttributes && !scalar.HasElements
+            && scalar.Nodes().All(child => child is XText) ? scalar.Value : null;
 
     internal bool TryRead(WorkspaceStoredDocument observation,
         out WorkspaceDocumentAuxiliaryState history, out long historyRevision)

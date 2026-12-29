@@ -40,6 +40,16 @@ internal static class NativeSessionPlayInitialization
         SessionPlayInitialConditionSource5412.ValidateScalars(root);
     }
 
+    internal static WorkspaceContinuationRestoreReceipt? Retain(FileWorkspaceStore store, IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, CharacterWorkspaceId id,
+        ICharacterSourceDataResolver sources, FileWorkspaceStore.InitialNativePlayProjection1414? initialRead = null)
+    {
+        // Guard the original lease before observing the ID's saved record, and
+        // keep that same synchronous guard through capture and publication.
+        using var guarded = new GuardedNativeLease(owners, expected, lease);
+        return store.EnrollInitialNativePlaySources(owners, expected, guarded, id, sources, initialRead);
+    }
+
     internal static WorkspaceContinuationRestoreReceipt Retain(FileWorkspaceStore store, IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, WorkspaceStoredDocument saved,
         ICharacterSourceDataResolver sources, ICharacterFileQueries queries,

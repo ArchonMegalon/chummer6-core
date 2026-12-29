@@ -12,7 +12,8 @@ internal static partial class SessionPlayWeaponAuthority
     // stock allocation. Its context resolves equipment without re-entering
     // attack capture. No clip is loaded or spent by this preview.
     internal static bool TryReadLoadedDroneAttack(XElement root, string xml,
-        ICharacterSourceDataContext context, Guid weaponId, out string blocker)
+        ICharacterSourceDataContext context, Guid weaponId, out string blocker,
+        CharacterCreationPriorityGrantAuthority3563? priorityGrants = null)
     {
         blocker = "Loaded ammunition needs current owner, slot and shared-stock authority before this attack can be calculated.";
         // Custody may retain a proven flag whose attack semantics are unsupported.
@@ -22,7 +23,8 @@ internal static partial class SessionPlayWeaponAuthority
             blocker = "This drone attack cannot account for one or more character effects.";
             return false;
         }
-        var states = ResolveForPhysicalRoutine3828(root, xml, new PhysicalRoutineContext3828(xml, context), [], out var custody);
+        var states = ResolveForPhysicalRoutine3828(root, xml, new PhysicalRoutineContext3828(xml, context), [], out var custody,
+            priorityGrants);
         var weapon = custody?.Weapons.SingleOrDefault(w => w.WeaponId == weaponId);
         var state = states.SingleOrDefault(w => w.Identity.WeaponId == weaponId);
         var inventory = custody?.Inventory.SingleOrDefault(a => a.GearId == weapon?.LoadedGearId);

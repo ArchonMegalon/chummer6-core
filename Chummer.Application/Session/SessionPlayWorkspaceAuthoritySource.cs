@@ -43,11 +43,33 @@ public interface ISessionPlayWorkspaceAuthoritySource
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
         => Read(owners, expected, lease, characterId, (saved, sources, environment) => project(saved, sources, environment, null));
 
+    SessionPlayAuthority ReadCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ReadCurrent5699(owners, expected, lease, characterId, project);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
+
     SessionConditionTransferBinding ReadContinuationCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
         => ReadContinuation(owners, expected, lease, characterId,
             (saved, sources, environment) => project(saved, sources, environment, null));
+
+    SessionConditionTransferBinding ReadContinuationCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ReadContinuationCurrent5699(owners, expected, lease, characterId, project);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
 
     SessionConditionTransferBinding ReadContinuation(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
@@ -150,18 +172,29 @@ public sealed partial class DurableSessionPlayService
             return result;
         }
         public SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId)
+            => ResolveContinuation(owner, characterId, CancellationToken.None);
+
+        public SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Conflict(expected.IsValid && owner == expected.Owner && owners.Capture() == expected && lease.Stamp == expected,
                 "session-owner-lease-changed");
-            var result = inner.ResolveContinuationWithOwnerLease(owners, expected, lease, characterId);
+            var result = inner.ResolveContinuationWithOwnerLease(owners, expected, lease, characterId, cancellationToken);
             Conflict(owners.Capture() == expected && lease.Stamp == expected, "session-owner-lease-changed");
+            cancellationToken.ThrowIfCancellationRequested();
             return result;
         }
         public SessionPlayAuthority Resolve(OwnerScope owner, string characterId)
+            => Resolve(owner, characterId, CancellationToken.None);
+
+        public SessionPlayAuthority Resolve(OwnerScope owner, string characterId, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             void Check() => Conflict(expected.IsValid && owner == expected.Owner && owners.Capture() == expected && lease.Stamp == expected,
                 "session-owner-lease-changed");
-            Check(); var result = inner.ResolveWithOwnerLease(owners, expected, lease, characterId); Check(); return result;
+            Check(); var result = inner.ResolveWithOwnerLease(owners, expected, lease, characterId, cancellationToken); Check();
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
         }
     }
 }
