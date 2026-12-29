@@ -542,6 +542,21 @@ class SourceShardTests(unittest.TestCase):
     def test_zero_exit_with_missing_trx_fails(self):
         with self.assertRaises(FileNotFoundError): self.run_stub('pass')
 
+    def test_saved_troll_first_play_stays_whole_and_both_first_play_cases_have_placement_costs(self):
+        fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"
+        saved = case(1, fixture, "ReviewedAmmo4731_native_Troll_saved_metadata_edit_before_first_Play_preserves_historical_completion_and_Origin")
+        original = case(2, fixture, "ReviewedAmmo4731_native_Troll_first_Play_preserves_reviewed_load_and_reopens_the_same_Origin")
+        batches = shards.partition([saved, original])
+        self.assertCountEqual([[saved], [original]], batches)
+        self.assertEqual(75 * 60, shards.session_budget([saved]))
+        self.assertEqual(45 * 60, shards.session_budget([original]))
+        self.assertEqual(45 * 60, shards.session_budget([saved, original]))
+        self.assertEqual(0.1, shards.session_budget([saved], override=0.1))
+        self.assertEqual(3600, shards.HOSTED_METHOD_SECONDS[saved["fqn"]])
+        self.assertEqual(2340, shards.HOSTED_METHOD_SECONDS[original["fqn"]])
+        self.assertEqual(330 * 60, shards.BUDGET_SECONDS)
+        self.assertCountEqual([[0], [1]], shards.hosted_partition(batches))
+
     def test_committed_retry_has_more_time_only_as_a_single_original_case(self):
         fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"
         method = "Initiative925_committed_v4_complete_retry_requires_genuine_complete_and_reconciles_before_refusal"
