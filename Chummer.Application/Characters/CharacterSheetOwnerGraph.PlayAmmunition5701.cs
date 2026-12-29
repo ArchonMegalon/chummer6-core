@@ -59,6 +59,48 @@ internal sealed partial class CharacterSheetOwnerGraph
         return rows.Length > 0 && rows.All(row => Text(row, "condition").Length == 0);
     }
 
+    // Filled only by this graph's actual Matrix device consumer, before custody
+    // projection. A saved device, public sheet DTO or source name is not proof.
+    private IReadOnlyList<CharacterSheetMatrixDeviceValue> consumedMatrixDevices12589 = [];
+
+    internal bool ConsumesTechnomancerCustody12589(XElement calculation, XElement row)
+    {
+        string type = Text(row, "improvementttype");
+        if (type is not ("Gear" or "Skill" or "SpecialTab" or "SpecialSkills")
+            || Flag(root, "created") || !Flag(root, "resenabled", false)
+            || !Flag(root, "technomancer", false) || !MatchesAmmunitionGraph5701(calculation)) return false;
+        var talents = owners.Where(owner => owner.Kind == "Quality"
+            && owner.SourceId == Guid.Parse("c4b35412-bd91-45b4-b428-29da7edd5ff4")
+            && nativePriorityQualityOwners9569.Contains(owner.Id)
+            && owner.Enabled && !suppressedOwners.Contains(owner.Id)).ToArray();
+        if (talents is not [var talent]) return false;
+        // BindGrantedGear3474 executed the source's grant and linked this exact
+        // owner to the native priority talent. MatrixDevices3474 must also have
+        // executed that active device; dormant or unrelated gear cannot qualify.
+        var personas = owners.Where(owner => IsGrantedLivingPersona11131(owner)
+            && Text(owner.Saved, "parentid", "") == talent.Id.ToString("D")
+            && owner.Enabled && !suppressedOwners.Contains(owner.Id)).ToArray();
+        if (personas is not [var persona] || !consumedMatrixDevices12589.Any(device =>
+            device.OwnerId == persona.Id && device.SourceId == persona.SourceId
+            && device.Active && device.SourceDigest == AuthorityDigest)) return false;
+
+        string target = type switch { "Gear" => persona.Id.ToString("D"), "Skill" => "Computer", _ => "Technomancer" };
+        var expectedRow = Improvement(talent, "", true, type, target, type == "Skill" ? 2 : 0,
+            0, 0, 0, 0, false, type == "Skill" ? "Matrix Perception" : "",
+            type == "SpecialTab" ? 0 : 1, type == "SpecialTab" ? "enabletab" : "", "");
+        string key = Key(expectedRow);
+        if (Key(row) != key || Effects.Count(effect => Key(effect) == key) != 1) return false;
+        // ValidateAwakenedFlags and CompileSkillUnlock3778 executed the native
+        // tab/unlock. For the conditional bonus, use the existing scoped modifier
+        // projection and conditional skill gate: no Computer dice are granted to
+        // this cartridge operation, and its generic skill pool stays unavailable.
+        if (type == "Skill" && (!HasConditionalSkill(target, "", "", "")
+            || RuleModifiers()?.Count(modifier => modifier == new CharacterSheetRuleModifier(
+                talent.Id, CharacterSheetRuleModifierKind.ConditionalSkill, target, 2, "Matrix Perception")) != 1))
+            return false;
+        return MatchesAmmunitionGraph5701(calculation);
+    }
+
     // This native flag changes the creation contact budget, never a cartridge.
     // Execute that consumer against the same source-reconciled graph: classifying
     // the flag alone must not waive missing or overspent contact authority.

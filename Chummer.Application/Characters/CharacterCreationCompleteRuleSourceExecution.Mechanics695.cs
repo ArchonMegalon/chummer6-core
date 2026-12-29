@@ -8,6 +8,108 @@ namespace Chummer.Application.Characters;
 
 internal sealed partial class CharacterCreationCompleteRuleSourceExecution
 {
+    // Completion needs the real contextual action, not the sheet/custody modifier.
+    // Reconcile the entire ordered talent chain against retained native sources
+    // before allowing its one conditional Skill row to leave the ordinary pool.
+    internal bool TryExecuteTechnomancerMechanics(XElement graph, CharacterCreationAttributeSkillsPreview actual,
+        CharacterCreationSkillsAuthority skillAuthority, CharacterCreationMagicResonanceCompletionProjection magic,
+        string compilationSeed, out int conditionalIndex, out IReadOnlyList<CharacterCreationRoleFinding> findings)
+    {
+        conditionalIndex = -1;
+        findings = [];
+        if (!Mechanics695Execution.CanAttempt(request)
+            || requestDigest != CharacterCreationFinalizationDigest.Compute(request)
+            || request.InputsSnapshotDigest != Inputs.SnapshotDigest
+            || Inputs.SnapshotDigest != CharacterCreationCompletionReviewRules.ComputeInputsDigest(Inputs)
+            || request.EffectivePolicyDigest != Inputs.EffectivePolicy?.PolicyDigest
+            || request.RuleSourceCaptureDigest != Inputs.RuleSourceCaptureDigest
+            || request.RuleSourceExecutionSchema != Inputs.RuleSourceExecutionSchema
+            || !original.MatchesInputs(Inputs.SnapshotDigest)
+            || !CharacterCreationProfileInputRead8576.Matches(Inputs)
+            || Inputs.Skills.PrerequisiteDraft is not { BuildMethod: CharacterCreationBuildMethods.Priority or CharacterCreationBuildMethods.SumToTen } prerequisite
+            || Inputs.Magic.SelectedTalent.Kind != CharacterCreationMagicResonanceKinds.Technomancer
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(Inputs.Skills.Authority, skillAuthority)
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(prerequisite, Inputs.Magic.PrerequisiteDraft)
+            || compilationSeed != CharacterCreationFinalizationDigest.Compute(new
+            {
+                Schema = request.CompleteAssessmentSchema, InputsSnapshotDigest = Inputs.SnapshotDigest,
+                SelectionsDigest = CharacterCreationFinalizationDigest.Compute(request.Selections)
+            })
+            || graph.Element("gameedition")?.Value != "SR5"
+            || graph.Element("technomancer")?.Value != "True"
+            || graph.Element("resenabled")?.Value != "True") return false;
+        using var scope = (resolution.Resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
+        var context = (scope ?? resolution.Resolver).TryCreateContext(Inputs.OriginalCharacter!.RawCharacterXml);
+        if (context is null || !CharacterCreationTalentQualityGrants.TryResolveTalent(prerequisite, context, out _, out var talent)
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(talent, Inputs.Magic.SelectedTalent)
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(talent, magic.Talent)
+            || talent.GrantedQualitySources is not [var quality]) return false;
+        var replay = CharacterCreationMagicResonanceService.PreviewCompletion(Inputs.Magic,
+            request.Selections.AttributeAllocations, request.Selections.MagicSelections);
+        if (replay.Blockers.Count != 0 || replay.Value is null
+            || replay.Outcome != CharacterCreationFoundationOutcomes.Success
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(replay.Value, magic)
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(magic.Attributes.Attributes, actual.Attributes.Attributes))
+            return false;
+
+        string owner = CharacterCreationFinalizationProjector.StableGuid(
+            $"heritage-quality:{quality.SourceId}:{quality.ForcedSelection}:{quality.SourceNodeDigest}:{compilationSeed}").ToString("D");
+        var expected = new List<XElement>();
+        var gear = new List<(XElement Saved, CharacterCreationTalentGearSource Source)>();
+        var flags = new HashSet<string>(StringComparer.Ordinal);
+        string extra = CharacterCreationAwakenedLegacyProjector.CompileBonus(
+            XElement.Parse(quality.CanonicalSourceXml).Element("bonus"), quality.ForcedSelection,
+            CharacterCreationSkillsAccessRules.SelectedGroups(prerequisite), quality, owner, flags, expected, gear);
+        if (!flags.SetEquals(["resenabled", "technomancer"]) || gear.Count != 1
+            || !expected.Select(row => row.Element("improvementttype")?.Value)
+                .SequenceEqual(["Gear", "Attribute", "SpecialTab", "SpecialSkills", "Skill"])
+            || expected[1].Element("improvedname")?.Value != "RES"
+            || expected[2].Element("improvedname")?.Value != "Technomancer"
+            || expected[3].Element("improvedname")?.Value != "Technomancer"
+            || expected[4].Element("improvedname")?.Value != "Computer"
+            || expected[4].Element("val")?.Value != "2"
+            || expected[4].Element("condition")?.Value != "Matrix Perception"
+            || expected[4].Element("addtorating")?.Value != "0"
+            || !CharacterCreationLegacySourceProjector.TryBuildHeritageQualityInstance(quality, owner, extra, out var savedQuality)
+            || graph.Element("qualities")?.Elements("quality").Count(row => XNode.DeepEquals(row, savedQuality)) != 1)
+            return false;
+        var persona = gear[0].Saved;
+        // These are the native innate-persona expressions, executed by the Matrix
+        // consumer below. A changed grant needs its own supported semantics.
+        foreach (var (field, value) in new[] { ("name", "Living Persona"), ("canformpersona", "Self"),
+            ("devicerating", "{RES}"), ("attack", "{CHA}"), ("sleaze", "{INT}"),
+            ("dataprocessing", "{LOG}"), ("firewall", "{WIL}") })
+            if (persona.Element(field)?.Value != value) return false;
+        persona.SetElementValue("active", "True");
+        if (graph.Element("gears")?.Elements("gear").Count(row => XNode.DeepEquals(row, persona)) != 1) return false;
+        var effects = graph.Element("improvements")?.Elements("improvement").ToArray() ?? [];
+        var owned = effects.Select((row, index) => (Row: row, Index: index))
+            .Where(item => item.Row.Element("sourcename")?.Value == owner).ToArray();
+        if (owned.Length != expected.Count || !owned.Select((item, index) =>
+                XNode.DeepEquals(item.Row, expected[index]) && item.Index == owned[0].Index + index).All(match => match))
+            return false;
+        var computer = actual.Skills.Where(row => row.Kind == CharacterCreationSkillKinds.Active && row.Name == "Computer"
+            && row.IsEnabled && !row.IsNativeLanguage && row.EffectiveRating > 0).ToArray();
+        if (computer is not [var skill]) return false; // The existing routine requires a trained skill.
+        var routine = new CharacterCreationRoleRoutineObjective(CharacterCreationRoleObjectiveSchemas.RoutineV1,
+            "creation-matrix-perception", CharacterCreationRole.Technomancer, CharacterCreationRoleRoutineKind.DeckerMatrix,
+            skill.SourceSkillId, new(), new(0), [], Action: new(Target: "matrix-perception",
+                AccessMode: "living-persona;wireless;noise=0;target=visible;same-grid"));
+        var evaluated = CharacterCreationMatrixRoutineRules3470.Evaluate(routine, graph,
+            actual.Attributes.Attributes.Where(row => row.IsEnabled).ToDictionary(row => row.AttributeId,
+                row => row.UnaugmentedCurrent, StringComparer.Ordinal), actual.Skills, context,
+            CharacterCreationFinalizationDigest.Compute(new { Graph = graph.ToString(SaveOptions.DisableFormatting), actual, compilationSeed }),
+            priorityGrants: original.PriorityGrants3563(context));
+        if (evaluated.Count == 0 || evaluated.Any(row => row.State != CharacterCreationRoleFindingState.AssessedPass)
+            || evaluated.Count(row => row.Code == "routine-action-pool" && row.Actual is not null) != 1
+            || evaluated.Count(row => row.Code == "routine-action-limit" && row.Actual > 0) != 1
+            || !CharacterCreationTalentQualityGrants.TryResolveTalent(prerequisite, context, out _, out var finalTalent)
+            || !CharacterCreationFoundationDraftLedgerIntegrity.CanonicallyEquals(talent, finalTalent)) return false;
+        conditionalIndex = owned[^1].Index;
+        findings = evaluated;
+        return true;
+    }
+
     // No resolver receipt or public DTO can invoke this through the review API.
     // Both full and selected replay reach this instance only after reconstructing
     // the exact original character and full inputs from the retained source capture.
@@ -298,6 +400,13 @@ internal sealed partial class Mechanics695Execution
             var effectResults = new List<EffectResult>();
             var ambidextrous = new List<bool>();
             var dice = new Dictionary<string, int>(StringComparer.Ordinal);
+            int matrixPerceptionIndex = -1;
+            IReadOnlyList<CharacterCreationRoleFinding> matrixPerception = [];
+            if ((consumers.MagicResult.Talent.Kind == CharacterCreationMagicResonanceKinds.Technomancer
+                    || graph.Element("technomancer")?.Value is "True" or "true"
+                    || vehicles10802?.Inputs.Magic.SelectedTalent.Kind == CharacterCreationMagicResonanceKinds.Technomancer)
+                && (vehicles10802 is null || !vehicles10802.TryExecuteTechnomancerMechanics(graph, actual, authority,
+                    consumers.MagicResult, compilationSeed, out matrixPerceptionIndex, out matrixPerception))) return false;
             for (int index = 0; index < improvements.Length; index++)
             {
                 XElement effect = improvements[index];
@@ -349,6 +458,11 @@ internal sealed partial class Mechanics695Execution
                         ambidextrous.Add(enabled);
                         break; // Handedness is executed after all occurrences.
                     case "Skill":
+                        if (index == matrixPerceptionIndex)
+                        {
+                            Add(index, effect, "matrix-perception", matrixPerception);
+                            break; // Contextual INT + Computer [Data Processing], never ordinary Computer dice.
+                        }
                         if (!enabled || Scalar(effect, "condition") != "" || Integer(effect, "addtorating") != 0
                             || !actual.Skills.Any(row => row.Name == name && row.IsEnabled && !row.IsNativeLanguage)
                                 && !authority.ActiveSkills.Any(row => row.Name == name
@@ -505,6 +619,7 @@ internal sealed partial class Mechanics695Execution
             }
             for (int index = 0; index < improvements.Length; index++)
             {
+                if (index == matrixPerceptionIndex) continue;
                 string type = Scalar(improvements[index], "improvementttype");
                 string name = Scalar(improvements[index], "improvedname");
                 if (type is not ("Skill" or "SkillBase" or "SkillGroupBase")) continue;
@@ -523,7 +638,8 @@ internal sealed partial class Mechanics695Execution
                 => effectResults.Add(new(index, Scalar(node, "improvementttype"),
                     CharacterCreationFinalizationDigest.ComputeUtf8(node.ToString(SaveOptions.DisableFormatting)), consumer, calculation));
         }
-        catch (Exception error) when (error is InvalidDataException or InvalidOperationException or ArgumentException
+        catch (Exception error) when (error is InvalidDataException or IOException or XmlException
+            or InvalidOperationException or ArgumentException
             or OverflowException or FormatException or NullReferenceException) { return false; }
     }
 
