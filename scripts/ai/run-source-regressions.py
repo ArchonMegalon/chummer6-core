@@ -68,6 +68,10 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52603552649, shard 8, batch 10 timed out after 2700s. Each
+    # equipment scenario builds and persists its own completed runner.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Play_equipment_opening_revalidates_current_sources_and_ends_after_one_request",
     # Run 52505315381, shard 2, batch 17 exceeded 2700s for two
     # LeasedProjection faults. These independent policy transactions also
     # have little headroom on slower hosts (1600s+ observed or estimated).

@@ -639,6 +639,18 @@ class HostedBundleTests(unittest.TestCase):
 
 
 class HostedPartitionTests(unittest.TestCase):
+    def test_equipment_opening_scenarios_get_exact_independent_filters(self):
+        fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"
+        method = "Play_equipment_opening_revalidates_current_sources_and_ends_after_one_request"
+        rows = [case(scenario, fixture, method, display=f'{method} ("{scenario}")')
+                for scenario in ("cancel", "source", "equipment", "refused")]
+        batches = shards.partition(rows)
+        self.assertCountEqual([[row] for row in rows], batches)
+        for group in batches:
+            row, = group
+            expected = rf'(FullyQualifiedName={fixture}.{method}&Name={method} \("{row["id"]}"\))'
+            self.assertEqual(expected, shards.test_filter(group))
+
     def test_unknown_timings_preserve_exact_existing_placement(self):
         batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(18)]
         batches[0] = [case('phase2', *shards.RETAINED_PHASES[1].rsplit('.', 1))]
