@@ -777,6 +777,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             {
                 var scopes = new List<P.Scope>();
                 using var inventoryHash = new SourcebookInventoryHash800();
+                // Reuse only the XML writer buffers during this inventory read. Each
+                // node is still serialized independently, including nested source gates.
+                using var inventoryXml = new ElementXmlWriter();
                 // Exhaustiveness comes from the original policy's fixed source recipes,
                 // plus the quality-level dependency actually read by its consumers.
                 foreach (string scope in CharacterCreationEffectivePolicyContext.RulesScopes.Where(scope => scope != "profile")
@@ -810,7 +813,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                         if (!TryEnumerateTargets(file, [shape.Container], shape.Entry, out var rows)) throw SourcebooksRejected800();
                         for (int index = 0; index < rows.Length; index++)
                         {
-                            string xml = rows[index].ToString(SaveOptions.DisableFormatting);
+                            string xml = inventoryXml.Serialize(rows[index]);
                             effectiveRows.Add(xml);
                             int nodeIndex = 0;
                             var rootRow = rows[index];
@@ -822,7 +825,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                                 // The root was serialized above; SourceGate800 only reads it.
                                 // Descendants keep their own serialization and every gate/hash still runs.
                                 string nodeDigest = inventoryHash.Node(
-                                    row == rootRow ? xml : row.ToString(SaveOptions.DisableFormatting));
+                                    row == rootRow ? xml : inventoryXml.Serialize(row));
                                 string identity = inventoryHash.Identity(scope, shape.Container, shape.Entry, index, nodeIndex++, nodeDigest);
                                 choices.Add(new(identity, nodeDigest, gate.Book, gate.Rule));
                                 if (gate.Eligible) eligible.Add(identity);
@@ -887,7 +890,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             private string Finish()
             {
                 writer.Flush();
-                string result = "sha256:" + Convert.ToHexStringLower(hash.GetHashAndReset());
+                Span<byte> digest = stackalloc byte[System.Security.Cryptography.SHA256.HashSizeInBytes];
+                hash.GetHashAndReset(digest);
+                string result = "sha256:" + Convert.ToHexStringLower(digest);
                 writer.Reset(this);
                 return result;
             }

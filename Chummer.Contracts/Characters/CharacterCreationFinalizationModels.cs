@@ -673,13 +673,63 @@ public static class CharacterCreationFinalizationDigest
     {
         using var output = new CanonicalHashBufferWriter();
         using (var writer = new Utf8JsonWriter(output))
-        {
-            writer.WriteStartObject();
-            writer.WriteString("Schema", schema);
-            writer.WriteString("Xml", xml);
-            writer.WriteEndObject();
-        }
+            WriteSourceXmlEnvelope(writer, schema, xml);
         return Prefix + output.GetDigest();
+    }
+
+    private static void WriteSourceXmlEnvelope(Utf8JsonWriter writer, string schema, string? xml)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("Schema", schema);
+        writer.WriteString("Xml", xml);
+        writer.WriteEndObject();
+    }
+
+    // One synchronous catalog check owns the buffers. Each envelope and each
+    // option is independently serialized and hashed, even with repeated IDs.
+    internal sealed class LoadoutDigestWriter : IDisposable
+    {
+        private readonly CanonicalHashBufferWriter output = new();
+        private readonly Utf8JsonWriter writer;
+        private readonly CanonicalPreparation3273 preparation = new(prepareRoot: true);
+
+        internal LoadoutDigestWriter() => writer = new(output);
+
+        internal string Envelope(string schema, string? xml)
+        {
+            WriteSourceXmlEnvelope(writer, schema, xml);
+            return Finish();
+        }
+
+        internal string Option(CharacterCreationLoadoutCatalogOption option)
+        {
+            using var timing = CharacterCreationValidationTiming8991.BeginDefaultDigest();
+            var value = option with { OptionDigest = string.Empty };
+            using (JsonDocument document = timing is null ? CaptureDefaultJson(value) : timing.Serialize(value))
+            {
+                timing?.BeginHash();
+                WriteCanonical(document.RootElement, writer, preparation, 0);
+                timing?.PauseHash();
+            }
+            timing?.ResumeHash();
+            string digest = Finish();
+            timing?.CompleteHash();
+            return digest;
+        }
+
+        private string Finish()
+        {
+            writer.Flush();
+            string digest = Prefix + output.GetDigest(); // GetHashAndReset
+            writer.Reset(output);
+            return digest;
+        }
+
+        public void Dispose()
+        {
+            try { writer.Dispose(); }
+            finally { output.Dispose(); }
+        }
     }
 
     public static string ComputeUtf8(string value) =>
@@ -784,11 +834,11 @@ public static class CharacterCreationFinalizationDigest
         }
     }
 
-    // One serialization owns this preparation. Only detached property-name/order
-    // metadata is shared between sibling objects in its immutable JsonDocument;
+    // Owned by one serialization or synchronous loadout check. Only detached
+    // property-name/order metadata is shared between objects of matching shape;
     // every value is independently written and hashed, including decimal spelling.
     // No authority, report, source adapter, character or result survives the call.
-    private sealed class CanonicalPreparation3273
+    private sealed class CanonicalPreparation3273(bool prepareRoot = false)
     {
         private const int MaximumDepth = 16;
         private const int MaximumProperties = 128;
@@ -839,8 +889,8 @@ public static class CharacterCreationFinalizationDigest
         {
             // These are preparation limits, never input/validation limits. The
             // unmodified cold writer handles larger/deeper/non-ASCII objects.
-            // The root occurs once, so preparing its shape cannot help this call.
-            if (depth == 0 || depth >= MaximumDepth || count > MaximumProperties
+            // Only a loadout batch has repeated roots.
+            if ((depth == 0 && !prepareRoot) || depth >= MaximumDepth || count > MaximumProperties
                 || shapes?[depth]?.Count >= MaximumShapesPerDepth) return;
             int characters = 0;
             for (int i = 0; i < count; i++)

@@ -1494,8 +1494,20 @@ internal static class CharacterVehicleWorkshopCatalogProjector
     private static bool TryReadScalar(XElement row, string field, out string value)
     {
         value = string.Empty;
-        XElement[] matches = row.Elements(field).Take(2).ToArray();
-        return matches.Length == 1 && TryReadScalarElement(matches[0], out value);
+        XName name = field;
+        XElement? match = row.Element(name);
+        if (match is null)
+            return false;
+
+        // Check live siblings without allocating an iterator chain and array
+        // for every scalar read. A later exact-name duplicate still refuses.
+        for (XNode? sibling = match.NextNode; sibling is not null; sibling = sibling.NextNode)
+        {
+            if (sibling is XElement element && element.Name == name)
+                return false;
+        }
+
+        return TryReadScalarElement(match, out value);
     }
 
     private static bool TryReadScalarElement(XElement element, out string value)

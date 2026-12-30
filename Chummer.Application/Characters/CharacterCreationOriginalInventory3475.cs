@@ -40,7 +40,8 @@ internal sealed class CharacterCreationOriginalInventory3475
 
     private static bool TryCaptureInventory3847(XElement original, ICharacterSourceDataResolver? resolver,
         out CharacterCreationOriginalInventory3475? evidence, CharacterCreationPriorityGrantAuthority3563? priorityGrants,
-        bool finalizedPhysical)
+        bool finalizedPhysical, ICharacterSourceDataResolver? reader = null,
+        CharacterCreationInventorySheetRead8573? sheets = null)
     {
         evidence = null;
         var createdFields3847 = original.Elements().Where(row => row.Name.LocalName == "created").ToArray();
@@ -58,7 +59,8 @@ internal sealed class CharacterCreationOriginalInventory3475
         try
         {
             var loadoutValidation = new LoadoutValidation8553();
-            if (!ReadCurrent(original, resolver, priorityGrants, loadoutValidation, out string? digest)) return false;
+            if (!ReadCurrent(original, reader ?? resolver, priorityGrants, loadoutValidation, out string? digest, sheets))
+                return false;
             evidence = new(original, resolver, digest!, priorityGrants, loadoutValidation);
             return true;
         }
@@ -70,6 +72,12 @@ internal sealed class CharacterCreationOriginalInventory3475
     internal bool MatchesLoadout3478(XElement compiled)
         => HasBoundInventoryTraversal3518(compiled) && Matches(compiled) && new[] { "weapons", "armors" }.All(name =>
             XNode.DeepEquals(original.Element(name), compiled.Element(name)));
+
+    internal bool IsLoadedCreationStockFor(CharacterCreationPriorityGrantAuthority3563 grants)
+        => grants.SameNativeGrant(priorityGrants)
+            && CharacterCreationOriginalCharacterSource.HasSingleCreationFieldOnRoot(original)
+            && original.Element("weapons")?.Elements("weapon")
+                .Any(weapon => weapon.Element("clips")?.Element("clip") is not null) == true;
 
     // A completed typed transfer has already compiled every purchase. Its final
     // handoff may change lifecycle/cash/reputation, but cannot acquire another
@@ -97,12 +105,74 @@ internal sealed class CharacterCreationOriginalInventory3475
         return true;
     }
 
+    // Capture and check the same projected transfer synchronously. Only the
+    // immutable sheet result can be shared. The returned proof keeps the durable
+    // resolver and cannot retain either the read scope or the sheet cache.
+    internal static bool TryCaptureTransferredStock(XElement graph, ICharacterSourceDataResolver resolver,
+        CharacterCreationPriorityGrantAuthority3563? grants, string? seed, Func<bool> currentSources,
+        out CharacterCreationOriginalInventory3475? evidence)
+    {
+        evidence = null;
+        CharacterCreationOriginalInventory3475? captured = null;
+        bool finalized = bool.TryParse(graph.Element("created")?.Value, out bool created) && created;
+        bool Check(ICharacterSourceDataResolver? reader, CharacterCreationInventorySheetRead8573? sheets)
+        {
+            if (!TryCaptureInventory3847(graph, resolver, out captured, grants, finalized, reader, sheets)
+                || captured is null || !currentSources()) return false;
+            var basket = CharacterCreationCompleteRuleSourceExecution.EmptyPhysicalStockBasket3861();
+            return reader is null
+                ? captured.MatchesCombinedLoadout3497(graph, basket, seed)
+                : HasBoundInventoryTraversal3518(graph)
+                    && captured.MatchesCombinedLoadoutCore(graph, basket, seed, reader, sheets);
+        }
+
+        bool verified = resolver is ICharacterCreationCompiledGraphResolver && grants?.IsImported5693 != true
+            ? WithComparisonReader(resolver, grants, Check)
+            : Check(null, null);
+        if (!verified) return false;
+        evidence = captured;
+        return true;
+    }
+
     internal bool MatchesCombinedLoadout3497(XElement graph,
         CharacterCreationLoadoutCompletionProjection? proposal, string? seed)
     {
+        if (proposal is null || !HasBoundInventoryTraversal3518(graph)) return false;
+        return WithComparisonReader(resolver, priorityGrants, (reader, sheets) =>
+            MatchesCombinedLoadoutCore(graph, proposal, seed, reader, sheets));
+    }
+
+    // Share only the retained sheet calculation. Recheck the live graph and
+    // source bindings after the stock calculation, even on a sheet cache hit.
+    internal bool WithVerifiedStockLoadout(XElement graph, CharacterCreationLoadoutCompletionProjection? proposal,
+        string? seed, Func<bool> calculate)
+    {
+        if (resolver is not ICharacterCreationCompiledGraphResolver || priorityGrants?.IsImported5693 == true)
+            return MatchesCombinedLoadout3497(graph, proposal, seed)
+                && calculate() && MatchesCombinedLoadout3497(graph, proposal, seed);
+
+        if (proposal is null || !HasBoundInventoryTraversal3518(graph)) return false;
+        return WithComparisonReader(resolver, priorityGrants, (reader, sheets) =>
+            MatchesCombinedLoadoutCore(graph, proposal, seed, reader, sheets)
+            && calculate()
+            && HasBoundInventoryTraversal3518(graph)
+            && MatchesCombinedLoadoutCore(graph, proposal, seed, reader, sheets));
+    }
+
+    private bool MatchesCombinedLoadoutCore(XElement graph, CharacterCreationLoadoutCompletionProjection proposal,
+        string? seed, ICharacterSourceDataResolver reader, CharacterCreationInventorySheetRead8573? sheets)
+        => MatchesWithResolvers8556(graph, reader, reader, sheets)
+            && TryLoadoutContainers3497(proposal, seed, out var weapons, out var armor, reader, sheets)
+            && CharacterCreationOwnedGearGraph1233.SameStructure1277(graph.Element("weapons"), weapons)
+            && CharacterCreationOwnedGearGraph1233.SameStructure1277(graph.Element("armors"), armor)
+            && MatchesWithResolvers8556(graph, reader, reader, sheets);
+
+    private static bool WithComparisonReader(ICharacterSourceDataResolver resolver,
+        CharacterCreationPriorityGrantAuthority3563? priorityGrants,
+        Func<ICharacterSourceDataResolver, CharacterCreationInventorySheetRead8573?, bool> compare)
+    {
         try
         {
-            if (proposal is null || !HasBoundInventoryTraversal3518(graph)) return false;
             // One comparison owns both original fences and the priced basket
             // replay. Reuse source parsing within that synchronous lifetime;
             // every current context and every domain comparison still executes.
@@ -114,11 +184,7 @@ internal sealed class CharacterCreationOriginalInventory3475
             using var sheets = reader is ICharacterCreationRetainedSheetScope8573 retained
                 && priorityGrants?.IsImported5693 != true && retained.IsRetainedCreationSheetScope8573()
                     ? new CharacterCreationInventorySheetRead8573(reader, priorityGrants) : null;
-            return MatchesWithResolvers8556(graph, reader, reader, sheets)
-                && TryLoadoutContainers3497(proposal, seed, out var weapons, out var armor, reader, sheets)
-                && CharacterCreationOwnedGearGraph1233.SameStructure1277(graph.Element("weapons"), weapons)
-                && CharacterCreationOwnedGearGraph1233.SameStructure1277(graph.Element("armors"), armor)
-                && MatchesWithResolvers8556(graph, reader, reader, sheets);
+            return compare(reader, sheets);
         }
         catch (Exception error) when (Malformed(error)) { return false; }
     }

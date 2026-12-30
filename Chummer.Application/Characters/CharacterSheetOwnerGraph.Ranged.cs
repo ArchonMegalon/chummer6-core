@@ -48,10 +48,13 @@ internal sealed partial class CharacterSheetOwnerGraph
                 }
                 Require(range is not null, "The current effective firearm range table or modifiers are unavailable.");
                 if (range is null) throw new InvalidDataException();
-                // Resolve each weapon afresh. Use the same validated, detached catalog
-                // for both the source match and the one-item basket.
-                if (!context.TryResolveCreationLoadoutAuthority(out var loadout)
-                    || CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218.Create(loadout) is not { } catalog)
+                // Admit each weapon afresh. The filesystem context already owns
+                // a validated snapshot. Never fall back after it reports drift.
+                var catalog = context is IRangedLoadoutSource owned
+                    ? owned.ResolveRangedCatalog()?.Evaluation
+                    : context.TryResolveCreationLoadoutAuthority(out var loadout)
+                        ? CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218.Create(loadout) : null;
+                if (catalog is null)
                 {
                     Require(false, "Current firearm category/loadout source evidence is unavailable.");
                     throw new InvalidDataException();

@@ -19,7 +19,7 @@ internal static class CharacterCreationNativeCompatibility1430
     // SHA256 of the sorted compact UTF-8 JSON path-to-SHA256 map for all 13 pins.
     // Keys are core-relative forward-slash paths; lowercase hashes; no final newline.
     // Evidence identity, not execution authority; SourceVersion remains independent.
-    internal const string ReviewedSourceFingerprint = "81bcd21479fba7edf36e5e3e966d6909863e9aca45137652ec433c816b27f9c4";
+    internal const string ReviewedSourceFingerprint = "b4a19cdcabfdf563b270a78104ab4a648ac0352abef52fe57be48a15e0642594";
 
     internal static CharacterCreationNativeCompatibilityPolicy1430? ReadPolicy(XElement profile)
     {

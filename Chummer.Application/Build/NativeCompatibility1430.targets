@@ -40,7 +40,7 @@
       <ExpectedSha256>0a4b1678e9c2a39fc53a579ec67db26e8480e0a6e25823b746aa79b35105bf34</ExpectedSha256>
     </NativeCompatibilitySource1430>
     <NativeCompatibilitySource1430 Include="$(MSBuildThisFileDirectory)../../Chummer.Application/Characters/CharacterCreationAwakenedLegacyProjector.cs">
-      <ExpectedSha256>e700d1bc48721a85bbf70d0c75c13f4c569f9835c56167530b8ddb5c1c45f507</ExpectedSha256>
+      <ExpectedSha256>b6d6a3fe517248cda901db3de165697a7f08a4594d1ff0d7b9ae951a6b73f03b</ExpectedSha256>
     </NativeCompatibilitySource1430>
   </ItemGroup>
   <Target Name="VerifyNativeCompatibility1430" BeforeTargets="CoreCompile">

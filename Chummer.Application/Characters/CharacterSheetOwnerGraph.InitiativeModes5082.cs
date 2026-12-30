@@ -9,7 +9,7 @@ internal sealed partial class CharacterSheetOwnerGraph
     private static readonly Guid Magician5082 = new("0e741331-d776-4be8-abc5-4101228abdef");
     private static readonly Guid Explorer5082 = new("2f20c108-d724-4684-a642-d40ffe7c51e1");
     private static readonly Guid AstralForm5082 = new("0ea84be4-a293-44bf-bc60-52314495cc9a");
-    private static readonly Guid LivingPersona5082 = new("73b55822-dfb8-48f5-8ff8-37ef498ab9ef");
+    internal static readonly Guid LivingPersona5082 = new("73b55822-dfb8-48f5-8ff8-37ef498ab9ef");
     private static readonly Guid Trodes5082 = new("418d5ba1-dd19-4179-add8-074be445a7b2");
     private static readonly Guid Datajack5082 = new("47c48542-48c3-417e-91f0-b5a456183f05");
     private static readonly Guid DatajackPlus5082 = new("8496afd6-ad34-4e73-b3f4-191ef11e121c");

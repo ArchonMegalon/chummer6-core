@@ -1407,6 +1407,230 @@ public sealed class CharacterCreationFinalizationServiceTests
     [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority)]
     [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_reopen_custody_rejects_changed_xml_at_the_receipt_revision(string method)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method);
+        var stored = FinalizeTechnomancerForCustody(context);
+        var root = XElement.Parse(stored.Document.Content);
+        var source = context.Resolver.TryCreateContext(stored.Document.Content)!;
+        Assert.IsTrue(CharacterCreationPriorityGrantAuthority3563.TryCapture(stored, source, out var genuine));
+        Assert.IsTrue(genuine!.CoversCareerCustody(root));
+
+        root.SetElementValue("notes", "Changed without a Career revision.");
+        var changed = stored with { Document = WithCharacterXml(stored.Document, root) };
+        Assert.AreEqual(stored.ContentRevision, changed.ContentRevision);
+        var historical = CharacterCreationReceiptHistory3659.Attach(changed, null);
+        Assert.IsTrue(historical.CreationReceiptHistory3659!.TryRead(historical, out _, out _),
+            "The archive remains valid historical data even though the current XML changed.");
+        Assert.IsFalse(historical.CreationReceiptHistory3659.IsCurrentDocumentBoundTo(historical));
+        Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(historical, source, out var rejected));
+        Assert.IsNull(rejected);
+        Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.Capture(historical, source)!.CoversCareerCustody(root));
+
+        // Ordinary legacy archives do not compare current XML inside the shared
+        // validator. Its capability must not bypass the custody receipt fence.
+        var completed = CharacterCreationReceiptHistory3659.ValidateCompletedRead(changed, null);
+        Assert.IsNotNull(completed);
+        Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(completed, source, out rejected));
+        Assert.IsNull(rejected);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_reopen_custody_requires_full_current_validation_and_matching_binding(string method)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method);
+        var stored = FinalizeTechnomancerForCustody(context);
+        var source = context.Resolver.TryCreateContext(stored.Document.Content)!;
+        var wrongWorkspace = new CharacterWorkspaceId(Guid.NewGuid().ToString("N"));
+        var auxiliary = stored.Document.AuxiliaryState;
+        var invalidCurrent = stored with
+        {
+            Document = stored.Document with
+            {
+                State = stored.Document.State with
+                {
+                    AuxiliaryState = auxiliary with
+                    {
+                        CharacterCreationBootstrapBinding = auxiliary.CharacterCreationFinalizationArchive!
+                            .State.CharacterCreationBootstrapBinding! with { WorkspaceId = wrongWorkspace }
+                    }
+                }
+            }
+        };
+        var historical = CharacterCreationReceiptHistory3659.Attach(invalidCurrent, null);
+        Assert.IsTrue(historical.CreationReceiptHistory3659!.TryRead(historical, out _, out _));
+        Assert.IsNull(CharacterCreationReceiptHistory3659.ValidateCompletedRead(historical, null));
+        Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(historical, source, out var rejected),
+            "A valid archive cannot replace validation of the current auxiliary graph.");
+        Assert.IsNull(rejected);
+
+        var completed = CharacterCreationReceiptHistory3659.ValidateCompletedRead(stored, null)!;
+        Assert.IsNotNull(completed);
+        foreach (var changed in new[]
+        {
+            completed with { Id = wrongWorkspace },
+            completed with { ContentRevision = stored.ContentRevision - 1 }
+        })
+        {
+            Assert.IsFalse(completed.CreationReceiptHistory3659!.IsCurrentDocumentBoundTo(changed));
+            Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(changed, source, out rejected));
+            Assert.IsNull(rejected);
+        }
+    }
+
+    [TestMethod]
+    public void Native_technomancer_reopen_custody_reuses_only_an_exact_fully_validated_read()
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer");
+        var stored = FinalizeTechnomancerForCustody(context);
+        var source = context.Resolver.TryCreateContext(stored.Document.Content)!;
+        var historical = CharacterCreationReceiptHistory3659.Attach(stored, null);
+        var recovery = new CustodyReadRecovery();
+        Assert.IsFalse(historical.CreationReceiptHistory3659!.IsCurrentDocumentBoundTo(historical));
+        Assert.IsTrue(CharacterCreationPriorityGrantAuthority3563.TryCapture(historical, source, out var fromHistory, recovery));
+        Assert.IsTrue(fromHistory!.CoversCareerCustody(XElement.Parse(stored.Document.Content)));
+        Assert.IsTrue(recovery.ValidationCount > 1, "Bare history must run full current and archived-state validation.");
+
+        var completed = CharacterCreationReceiptHistory3659.ValidateCompletedRead(stored, null)!;
+        Assert.IsNotNull(completed);
+        var proof = completed.CreationReceiptHistory3659!;
+        Assert.IsTrue(proof.IsCurrentDocumentBoundTo(completed));
+        recovery.ValidationCount = 0;
+        Assert.IsTrue(CharacterCreationPriorityGrantAuthority3563.TryCapture(completed, source, out var reused, recovery));
+        Assert.IsTrue(reused!.CoversCareerCustody(XElement.Parse(completed.Document.Content)));
+        Assert.AreEqual(1, recovery.ValidationCount,
+            "Retained sources are fenced, but an exact completed read must not replay the archive again.");
+        recovery.ValidationCount = 0;
+        Assert.IsTrue(CharacterCreationPriorityGrantAuthority3563.Capture(completed, source, recovery)!
+            .CoversCareerCustody(XElement.Parse(completed.Document.Content)));
+        Assert.AreEqual(1, recovery.ValidationCount, "Capture should validate only once.");
+        var revoked = new CustodyReadRecovery { Retained = false };
+        Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(completed, source, out var denied, revoked));
+        Assert.IsNull(denied);
+        Assert.AreEqual(1, revoked.ValidationCount);
+
+        var copy = completed.CopyDataOnly();
+        Assert.IsNull(copy.CreationReceiptHistory3659);
+        Assert.IsFalse(proof.IsCurrentDocumentBoundTo(copy));
+        recovery.ValidationCount = 0;
+        Assert.IsTrue(CharacterCreationPriorityGrantAuthority3563.TryCapture(copy, source, out _, recovery));
+        Assert.IsTrue(recovery.ValidationCount > 1, "A data copy must earn its own current validation.");
+
+        var assignments = (System.Collections.IList)completed.Document.AuxiliaryState.CharacterCreationFinalizationArchive!
+            .State.CharacterCreationPrerequisiteDraft!.Assignments;
+        var original = assignments[0];
+        try
+        {
+            assignments[0] = assignments[1];
+            Assert.IsFalse(proof.IsCurrentDocumentBoundTo(completed));
+            Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(completed, source, out var rejected));
+            Assert.IsNull(rejected);
+        }
+        finally { assignments[0] = original; }
+
+        recovery = new CustodyReadRecovery { OnValidation = () => assignments[0] = assignments[1] };
+        try
+        {
+            Assert.IsFalse(CharacterCreationPriorityGrantAuthority3563.TryCapture(stored, source, out var rejected, recovery),
+                "A change during detached current validation must fail closed, including its binding exception.");
+            Assert.IsNull(rejected);
+            Assert.IsTrue(recovery.ValidationCount > 0);
+            Assert.IsFalse(proof.IsCurrentDocumentBoundTo(completed));
+        }
+        finally { assignments[0] = original; }
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_reopen_custody_allows_later_career_edits(string method)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method);
+        var stored = FinalizeTechnomancerForCustody(context);
+        var root = XElement.Parse(stored.Document.Content);
+        root.SetElementValue("name", "Technomancer after a Career session");
+        root.SetElementValue("notes", "Updated after the first run.");
+        var edit = context.Store.ReplaceWorkspaceDocumentAndCheckpoint(context.WorkspaceId,
+            stored.ContentRevision, WithCharacterXml(stored.Document, root));
+        Assert.IsTrue(edit.Success, edit.Error);
+        using var cold = context.Restart();
+        var later = cold.Store.Get(cold.WorkspaceId).Value!.CopyDataOnly();
+        Assert.IsTrue(later.ContentRevision > stored.ContentRevision);
+        Assert.AreNotEqual(later.Document.AuxiliaryState.CharacterCreationFinalizationReceipts![0].Receipt.RawCharacterXmlDigest,
+            CharacterCreationFinalizationDigest.ComputeUtf8(later.Document.Content));
+        Assert.IsTrue(CharacterCreationPriorityGrantAuthority3563.TryCapture(later,
+            cold.Resolver.TryCreateContext(later.Document.Content)!, out var grants));
+        var reopened = XElement.Parse(later.Document.Content);
+        Assert.IsTrue(grants!.CoversCareerCustody(reopened));
+        Assert.IsTrue(CharacterCreationOriginalInventory3475.TryCaptureFinalizedPhysical3847(
+            reopened, cold.Resolver, out var stock, grants));
+        Assert.IsNotNull(stock);
+    }
+
+    private static WorkspaceStoredDocument FinalizeTechnomancerForCustody(ReadyContext context)
+    {
+        var state = AssertAvailable(context.Finalizer.Load(new(context.WorkspaceId)));
+        var review = AssertAvailable(context.Finalizer.Review(new(state.Binding) { StartingCash = FixtureCashChoice(context) }));
+        Assert.IsTrue(review.CanConfirm, string.Join(",", review.Blockers));
+        var confirmed = context.Finalizer.Confirm(new(state.Binding, review.PreviewDigest, review.Plan!.PlanDigest,
+            "technomancer-custody-reopen", true) { StartingCash = review.Plan.StartingCash });
+        Assert.AreEqual(CharacterCreationFinalizationOutcomes.Applied, confirmed.Outcome, string.Join(",", confirmed.Blockers));
+        using var cold = context.Restart();
+        return cold.Store.Get(cold.WorkspaceId).Value!.CopyDataOnly();
+    }
+
+    [TestMethod]
+    public void Play_receipt_read_observes_cancellation_before_and_during_history_validation()
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer");
+        var saved = FinalizeTechnomancerForCustody(context);
+        var original = System.Text.Json.JsonSerializer.Serialize(saved);
+        using var stop = new CancellationTokenSource();
+        var recovery = new CustodyReadRecovery { OnValidation = stop.Cancel };
+        var canceled = Assert.ThrowsExactly<OperationCanceledException>(() =>
+            CharacterCreationReceiptHistory3659.ValidateCompletedRead(saved, recovery, stop.Token));
+        Assert.AreEqual(stop.Token, canceled.CancellationToken);
+        Assert.AreEqual(1, recovery.ValidationCount, "Cancellation must stop before the next archive read.");
+        Assert.IsNull(saved.CreationReceiptHistory3659);
+
+        Assert.AreEqual(stop.Token, Assert.ThrowsExactly<OperationCanceledException>(() =>
+            saved.WithValidatedCreationReceiptHistory(recovery, stop.Token)).CancellationToken);
+        Assert.AreEqual(stop.Token, Assert.ThrowsExactly<OperationCanceledException>(() =>
+            CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(
+                saved, out _, out _, out _, recovery, stop.Token)).CancellationToken);
+        Assert.AreEqual(1, recovery.ValidationCount);
+        Assert.IsNull(saved.CreationReceiptHistory3659);
+        Assert.AreEqual(original, System.Text.Json.JsonSerializer.Serialize(saved));
+
+        var fresh = saved.WithValidatedCreationReceiptHistory(null, CancellationToken.None);
+        Assert.IsTrue(fresh.CreationReceiptHistory3659!.IsBoundTo(fresh));
+        Assert.IsNull(saved.CreationReceiptHistory3659);
+    }
+
+    private sealed class CustodyReadRecovery : ICharacterCreationRuleSourceRecovery
+    {
+        public int ValidationCount { get; set; }
+        public Action? OnValidation { get; init; }
+        public bool Retained { get; init; } = true;
+        public bool ValidateRetainedRuleSources()
+        {
+            ValidationCount++;
+            OnValidation?.Invoke();
+            return Retained;
+        }
+        public bool TryRecoverRuleSources(string captureDigest, out CharacterCreationRuleSourceExecutionContext? execution)
+        {
+            execution = null;
+            Assert.Fail("Ordinary finalization must not require composite rule-source recovery.");
+            return false;
+        }
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
     public void Native_technomancer_initial_round_retains_grants_and_conditional_attack_gate(string method)
     {
         using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method);
@@ -1460,6 +1684,93 @@ public sealed class CharacterCreationFinalizationServiceTests
         CollectionAssert.AreEqual(root.Element("improvements")!.Elements().Select(row => row.ToString()).ToArray(),
             loaded.Element("improvements")!.Elements().Select(row => row.ToString()).ToArray());
         Assert.IsNotNull(CharacterPhysicalRoutineEffectBoundary3828.UnsupportedShape5701(loaded));
+
+        Assert.IsTrue(CharacterCreationOriginalInventory3475.TryCapture(loaded, context.Resolver, out var transferProof, grants));
+        Assert.IsNotNull(transferProof);
+        AssertTransferredStockReplay(context, loaded, grants, transferProof);
+        var career = new XElement(loaded);
+        career.SetElementValue("created", "True");
+        Assert.IsFalse(CharacterCreationOriginalInventory3475.TryCaptureFinalizedPhysical3847(
+            career, context.Resolver, out _, grants), "A Creation grant must not authorize a lifecycle flip.");
+        var handoff = grants.ForTransferredStock(transferProof, career, context.Resolver);
+        Assert.IsTrue(CharacterCreationOriginalInventory3475.TryCaptureFinalizedPhysical3847(
+            career, context.Resolver, out var finalStock, handoff));
+        Assert.IsNotNull(finalStock);
+        Assert.IsNotNull(CharacterPhysicalRoutineEffectBoundary3828.UnsupportedShape5701(career));
+        var changed = new XElement(career);
+        changed.Descendants("clip").Single().SetElementValue("count", 2);
+        Assert.IsFalse(handoff.CoversCareerCustody(changed));
+        Assert.IsFalse(grants.ForTransferredStock(transferProof, changed, context.Resolver).CoversCareerCustody(changed));
+        Assert.IsFalse(CharacterCreationOriginalInventory3475.TryCaptureFinalizedPhysical3847(
+            changed, context.Resolver, out _, handoff));
+        Assert.AreEqual(loadedBefore, loaded.ToString(SaveOptions.DisableFormatting));
+    }
+
+    private static void AssertTransferredStockReplay(ReadyContext context, XElement loaded,
+        CharacterCreationPriorityGrantAuthority3563 grants, CharacterCreationOriginalInventory3475 original)
+    {
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var reader = new OwnerBoundCharacterCreationCompletionReader(context.Store, owners, context.Resolver, context.Queries);
+        var result = reader.LoadCompletionInputsWithInitiativeSourceExecution(owners.Capture(),
+            new(context.WorkspaceId), includeLoadout: true);
+        Assert.IsNotNull(result.Value, string.Join(",", result.Blockers));
+        var inputs = result.Value.Inputs;
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+            result.Value.Execution.ExportPrivateInputs(), inputs.RuleSourceCaptureDigest!, out var capture));
+        var resolution = capture!.CreateExecutionResolution(inputs.RuleSourceExecutionSchema);
+        Assert.IsNotNull(resolution);
+        Assert.IsTrue(resolution.EnablePurchaseSourceExecution());
+        Assert.IsTrue(resolution.EnableCompleteSkillCapSourceExecution());
+        var xml = loaded.ToString(SaveOptions.DisableFormatting);
+        var seed = CharacterCreationFinalizationDigest.ComputeUtf8("test-stock-handoff");
+        var source = resolution.CreateCompiledGraphRead(new(resolution, inputs.RuleSourceCaptureDigest!,
+            inputs.OriginalCharacter!.RawCharacterXml, xml, seed));
+        Assert.IsInstanceOfType<ICharacterCreationCompiledGraphResolver>(source);
+        var basket = CharacterCreationCompleteRuleSourceExecution.EmptyPhysicalStockBasket3861();
+
+        Assert.IsTrue(CharacterCreationOriginalInventory3475.TryCaptureTransferredStock(loaded,
+            source!, grants, seed, () => true, out var saved));
+        Assert.IsNotNull(saved);
+        Assert.AreEqual(original.AuthorityDigest, saved.AuthorityDigest);
+        Assert.IsTrue(saved.MatchesCombinedLoadout3497(loaded, basket, seed),
+            "The returned proof must still work after closing the transfer scope.");
+        Assert.IsTrue(CharacterCreationOriginalLoadout3478.TryEvaluate(loaded, basket, original, out var cold, seed));
+        Assert.IsNotNull(cold);
+        Assert.IsTrue(CharacterCreationOriginalLoadout3478.TryEvaluate(loaded, basket, saved, out var compiled, seed));
+        Assert.IsNotNull(compiled);
+        Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(cold), CharacterCreationFinalizationDigest.Compute(compiled));
+
+        var stockGraph = new XElement(loaded);
+        int calculations = 0;
+        Assert.IsTrue(saved.WithVerifiedStockLoadout(stockGraph, basket, seed, () => ++calculations == 1));
+        Assert.AreEqual(1, calculations);
+        Assert.IsFalse(saved.WithVerifiedStockLoadout(stockGraph, basket, seed, () =>
+        {
+            calculations++;
+            stockGraph.Descendants("clip").Single().SetElementValue("count", 2);
+            return true;
+        }), "A clip change during calculation must fail the second comparison.");
+        Assert.AreEqual(2, calculations);
+        Assert.IsFalse(saved.WithVerifiedStockLoadout(stockGraph, basket, seed, () => { calculations++; return true; }));
+        Assert.AreEqual(2, calculations, "A stale graph must fail before calculation.");
+        Assert.IsFalse(CharacterCreationOriginalLoadout3478.TryEvaluate(stockGraph, basket, saved, out var rejected, seed));
+        Assert.IsNull(rejected);
+        Assert.IsFalse(saved.WithVerifiedStockLoadout(loaded, basket, seed, () => false));
+        Assert.IsTrue(saved.MatchesCombinedLoadout3497(loaded, basket, seed));
+        Assert.IsFalse(CharacterCreationOriginalInventory3475.TryCaptureTransferredStock(loaded,
+            source!, grants, seed, () => false, out var stale));
+        Assert.IsNull(stale);
+
+        var changed = new XElement(loaded);
+        Assert.IsFalse(CharacterCreationOriginalInventory3475.TryCaptureTransferredStock(changed,
+            source!, grants, seed, () =>
+            {
+                changed.Descendants("clip").Single().SetElementValue("count", 2);
+                return true;
+            }, out var changedProof));
+        Assert.IsNull(changedProof);
+        Assert.AreEqual("2", changed.Descendants("clip").Single().Element("count")!.Value);
+        Assert.AreEqual(xml, loaded.ToString(SaveOptions.DisableFormatting));
     }
 
     [TestMethod]
@@ -1598,6 +1909,40 @@ public sealed class CharacterCreationFinalizationServiceTests
         AssertNativeTechnomancerMatrixPerception(method, paidComputer: true);
     }
 
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_mechanics_requires_exact_compiled_persona_for_capacity(string method)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method,
+            talentSkillNames: TechnomancerGrants(includeComputer: true));
+        var fixture = TechnomancerMechanicsFixture(context, currentInventory: true);
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4,
+            fixture.Prepared.Inputs.RuleSourceExecutionSchema);
+        Assert.AreEqual(CharacterCreationCompletionReviewSchemas.EssenceResultV1, fixture.Review.Request.EssenceResultSchema);
+        Assert.IsTrue(fixture.Execution.HasCompiledLivingPersona(fixture.Graph),
+            "The exact grant in the freshly compiled inventory must have capacity evidence.");
+        Assert.IsTrue(fixture.Execution.TryReadCompiledZeroCapacityGear(fixture.Graph, out var targets));
+        var originalPersona = fixture.Graph.Element("gears")!.Elements("gear").Single(row =>
+            (string?)row.Element("sourceid") == CharacterSheetOwnerGraph.LivingPersona5082.ToString("D"));
+        Assert.IsTrue(targets.Contains(originalPersona));
+        var forged = new XElement(fixture.Graph);
+        forged.Element("gears")!.Elements("gear").Single(row =>
+            (string?)row.Element("guid") == originalPersona.Element("guid")!.Value).SetElementValue("capacity", "1");
+        Assert.IsFalse(fixture.Execution.HasCompiledLivingPersona(forged));
+        var extra = new XElement(fixture.Graph);
+        extra.Element("gears")!.Add(new XElement(originalPersona));
+        Assert.IsFalse(fixture.Execution.HasCompiledLivingPersona(extra));
+        var orphan = new XElement(fixture.Graph);
+        orphan.Element("qualities")!.RemoveNodes();
+        Assert.IsFalse(fixture.Execution.HasCompiledLivingPersona(orphan));
+        var parent = new XElement(fixture.Graph);
+        parent.Element("gears")!.Elements("gear").Single(row =>
+            (string?)row.Element("guid") == originalPersona.Element("guid")!.Value).SetElementValue("parentid", Guid.Empty.ToString("D"));
+        Assert.IsFalse(fixture.Execution.HasCompiledLivingPersona(parent));
+        Assert.IsTrue(fixture.Execution.HasCompiledLivingPersona(fixture.Graph));
+    }
+
     private static string[] TechnomancerGrants(bool includeComputer) =>
         ["Compiling", "Cybercombat", includeComputer ? "Computer" : "Decompiling"];
 
@@ -1607,6 +1952,8 @@ public sealed class CharacterCreationFinalizationServiceTests
             talentSkillNames: TechnomancerGrants(includeComputer: !paidComputer));
         var fixture = TechnomancerMechanicsFixture(context);
         AssertTechnomancerMechanicsCoverage(fixture.Review, true);
+        Assert.IsFalse(fixture.Execution.HasCompiledLivingPersona(fixture.Graph),
+            "The historical V2 mechanics request must not acquire a V4 gear proof.");
         string graphBefore = fixture.Graph.ToString(SaveOptions.DisableFormatting);
         Assert.IsTrue(EvaluateTechnomancerMechanics(fixture, fixture.Graph, out var calculation));
         Assert.AreEqual(graphBefore, fixture.Graph.ToString(SaveOptions.DisableFormatting));
@@ -1783,12 +2130,15 @@ public sealed class CharacterCreationFinalizationServiceTests
         CharacterCreationCompletionReview Review, XElement Graph, Mechanics695Execution.DomainExecutions Consumers,
         string Seed, CharacterCreationCompleteRuleSourceExecution Execution, string ObservationDigest);
 
-    private static NativeTechnomancerMechanicsFixture TechnomancerMechanicsFixture(ReadyContext context, bool trainedComputer = true)
+    private static NativeTechnomancerMechanicsFixture TechnomancerMechanicsFixture(ReadyContext context, bool trainedComputer = true,
+        bool currentInventory = false)
     {
         string before = CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!);
         var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
         var reader = new OwnerBoundCharacterCreationCompletionReader(context.Store, owners, context.Resolver, context.Queries);
-        var loaded = reader.LoadCompletionInputsWithPurchaseSourceExecution(owners.Capture(), new(context.WorkspaceId), includeLoadout: true);
+        var loaded = currentInventory
+            ? reader.LoadCompletionInputsWithInitiativeSourceExecution(owners.Capture(), new(context.WorkspaceId), includeLoadout: true)
+            : reader.LoadCompletionInputsWithPurchaseSourceExecution(owners.Capture(), new(context.WorkspaceId), includeLoadout: true);
         Assert.IsNotNull(loaded.Value, string.Join(",", loaded.Blockers));
         var prepared = loaded.Value!;
         var inputs = prepared.Inputs;
@@ -1815,6 +2165,7 @@ public sealed class CharacterCreationFinalizationServiceTests
             CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
             OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
             RuleSourceExecutionSchema = inputs.RuleSourceExecutionSchema, RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
+            EssenceResultSchema = currentInventory ? CharacterCreationCompletionReviewSchemas.EssenceResultV1 : null,
             AdditionalConsumerExecutionSchema = CharacterCreationCompletionReviewSchemas.AdditionalConsumerExecutionV1,
             MaximumAttributesDefaultExecutionSchema = CharacterCreationCompletionReviewSchemas.MaximumAttributesDefaultExecutionV1
         };
@@ -1827,6 +2178,14 @@ public sealed class CharacterCreationFinalizationServiceTests
             inputs.RuleSourceCaptureDigest!, out var capture));
         var resolution = capture!.CreateExecutionResolution(inputs.RuleSourceExecutionSchema);
         Assert.IsNotNull(resolution);
+        if (currentInventory)
+        {
+            // Mirror ResolveOriginal before the first source read. V4 Essence
+            // requires both capabilities on this separate retained resolution.
+            Assert.IsTrue(resolution.EnablePurchaseSourceExecution());
+            Assert.IsTrue(resolution.EnableCompleteSkillCapSourceExecution());
+            resolution.EnableNativeLifestyleComplete4018(request);
+        }
         Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromFull(inputs, out var original));
         var execution = new CharacterCreationCompleteRuleSourceExecution(inputs, request, resolution, original!, capture.EffectivePolicyDigest);
         var authority = CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request, execution);

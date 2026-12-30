@@ -1735,7 +1735,7 @@ public sealed partial class FileWorkspaceStore :
             if (validateHistory
                 && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
                     || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, validationRecovery,
-                        completedObservation, out provenObservation)
+                        completedObservation, out provenObservation, cancellation)
                     || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                     || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
                     || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
@@ -1825,7 +1825,7 @@ public sealed partial class FileWorkspaceStore :
                 LocalHistory = localHistory,
                 DelegatedGmHistorySegmentStarts = segmentStarts,
                 HasDelegatedGmHistory = delegatedEditLedger.Count > 0
-            }.WithValidatedCreationReceiptHistory(authorityRecovery));
+            }.WithValidatedCreationReceiptHistory(authorityRecovery, cancellation));
         completionRead?.Complete(completionRecovery);
         return result;
     }
@@ -2068,14 +2068,15 @@ public sealed partial class FileWorkspaceStore :
 
     private static bool IsValidAuxiliaryStateAndCompletion(CharacterWorkspaceId id, long revision,
         WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery,
-        WorkspaceStoredDocument? completedObservation, out WorkspaceStoredDocument? provenObservation)
+        WorkspaceStoredDocument? completedObservation, out WorkspaceStoredDocument? provenObservation,
+        CancellationToken cancellationToken)
     {
         using var auxiliaryTiming = StartupActivities8910.StartActivity("auxiliary-validation");
         using var predecode8991 = CharacterCreationValidationTiming8991.Begin(auxiliaryTiming);
         provenObservation = null;
         if (completedObservation is null)
-            return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery);
-        provenObservation = CharacterCreationReceiptHistory3659.ValidateCompletedRead(completedObservation, recovery);
+            return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery, cancellationToken);
+        provenObservation = CharacterCreationReceiptHistory3659.ValidateCompletedRead(completedObservation, recovery, cancellationToken);
         return provenObservation is not null;
     }
 

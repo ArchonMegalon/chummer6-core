@@ -18,6 +18,32 @@ internal sealed partial class CharacterCreationPriorityGrantAuthority3563
     private readonly long revision;
     private readonly string rawDigest;
     private readonly string sourceDigest;
+    // In-memory only. A Creation grant alone cannot authorize Career custody.
+    private string? CareerCustodyGraph { get; init; }
+
+    internal bool CoversCareerCustody(XElement root)
+        => CareerCustodyGraph is { } digest
+            && digest == CharacterCreationOwnedGearGraph1233.GraphDigest(root);
+
+    internal bool SameNativeGrant(CharacterCreationPriorityGrantAuthority3563? other)
+        => !IsImported5693 && other is { IsImported5693: false }
+            && CharacterCreationFinalizationDigest.IsCanonical(sourceDigest)
+            && sourceDigest == other.sourceDigest;
+
+    // During finalization no receipt exists yet. The already validated loaded
+    // stock must come from this same workspace, revision, draft and sources
+    // (all included in sourceDigest), and match the actual Career inventory.
+    internal CharacterCreationPriorityGrantAuthority3563 ForTransferredStock(
+        CharacterCreationOriginalInventory3475 loaded, XElement career, ICharacterSourceDataResolver resolver)
+    {
+        if (IsImported5693 || prerequisite?.TalentSelection?.Value != "Technomancer"
+            || CareerCustodyGraph is not null || !loaded.IsLoadedCreationStockFor(this)
+            || !loaded.MatchesExactPhysicalInventory3861(career, resolver)) return this;
+        return new(prerequisite, workspaceId, revision, rawDigest, sourceDigest)
+        {
+            CareerCustodyGraph = CharacterCreationOwnedGearGraph1233.GraphDigest(career)
+        };
+    }
 
     private CharacterCreationPriorityGrantAuthority3563(CharacterCreationPrerequisiteDraft prerequisite,
         CharacterWorkspaceId workspaceId, long revision, string rawDigest, string sourceDigest)
@@ -43,15 +69,16 @@ internal sealed partial class CharacterCreationPriorityGrantAuthority3563
     {
         try
         {
-            if (!CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(observation,
-                    out var history, out _, recovery)) return Unavailable();
+            if (!TryReadCaptureHistory(ref observation,
+                    out var history, out long historyRevision, recovery)) return Unavailable();
             if (history.CharacterCreationPrerequisiteDraft is null)
                 return CaptureLegacySumToTen10801(observation, context);
             // An invalid/missing proof for recorded grants must not become the
             // no-grants path, even if an attacker removes every saved grant row.
             // Reexecute even a missing/zero plan before concluding that this
             // selection grants nothing. Resealing a removed plan is insufficient.
-            if (context is null || !TryCapture(observation, context, out var proof, recovery)) return Unavailable();
+            if (context is null || !TryCaptureValidated(observation, context, history, historyRevision, out var proof))
+                return Unavailable();
             // A confirmed talent still determines special-attribute ranges and
             // selection-only unlocks when it grants no positive skill ratings.
             // Null is reserved for the genuinely absent-prerequisite legacy path.
@@ -63,28 +90,84 @@ internal sealed partial class CharacterCreationPriorityGrantAuthority3563
     private static CharacterCreationPriorityGrantAuthority3563 Unavailable()
         => new(null!, default, 0, "", "");
 
+    private static bool TryReadCaptureHistory(ref WorkspaceStoredDocument observation,
+        out WorkspaceDocumentAuxiliaryState history, out long historyRevision,
+        ICharacterCreationRuleSourceRecovery? recovery)
+    {
+        var auxiliary = observation.Document.AuxiliaryState;
+        var archive = auxiliary.CharacterCreationFinalizationArchive;
+        if (archive?.State?.CharacterCreationPrerequisiteDraft?.TalentSelection?.Value != "Technomancer")
+            return CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(observation,
+                out history, out historyRevision, recovery);
+
+        history = null!;
+        historyRevision = 0;
+        // Historical replay alone cannot authorize arbitrary current XML. Even
+        // legacy archives must still match the receipt exactly at its revision.
+        if (auxiliary.CharacterCreationFinalizationReceipts is not { Count: 1 } receipts
+            || receipts[0]?.Receipt is not { } receipt || receipt.WorkspaceId != observation.Id
+            || observation.ContentRevision < receipt.ContentRevision
+            || observation.ContentRevision == receipt.ContentRevision
+                && CharacterCreationFinalizationDigest.ComputeUtf8(observation.Document.Content) != receipt.RawCharacterXmlDigest)
+            return false;
+        var proof = observation.CreationReceiptHistory3659;
+        // A newly supplied recovery context must still authorize any captured
+        // rule sources and campaign in the completion. Ordinary finalization
+        // has neither, but must still pass the live retained-source check.
+        if (proof?.IsCurrentDocumentBoundTo(observation) == true
+            && (recovery is null || archive.CompletionAuthority is null))
+            return (recovery is null || recovery.ValidateRetainedRuleSources())
+                && proof.TryRead(observation, out history, out historyRevision);
+
+        if (proof is not null && !proof.IsBoundTo(observation)) return false;
+        // This detached read validates both current and historical state in one
+        // pass. An archive-only check here would repeat the expensive replay.
+        var completed = CharacterCreationReceiptHistory3659.ValidateCompletedRead(observation, recovery);
+        if (completed?.CreationReceiptHistory3659 is not { } completedProof) return false;
+        observation = completed;
+        return completedProof.TryRead(observation, out history, out historyRevision);
+    }
+
     internal static bool TryCapture(WorkspaceStoredDocument observation, ICharacterSourceDataContext context,
         out CharacterCreationPriorityGrantAuthority3563? evidence, ICharacterCreationRuleSourceRecovery? recovery = null)
     {
         evidence = null;
         try
         {
-            if (!CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(observation,
-                    out var history, out long historyRevision, recovery)
-                || history.CharacterCreationPrerequisiteDraft is not { } draft)
-                return false;
-            // Snapshot nested mutable collections before validation. Never retain caller DTOs.
-            var copy = JsonSerializer.Deserialize<CharacterCreationPrerequisiteDraft>(JsonSerializer.Serialize(draft))!;
-            string raw = observation.Document.AuxiliaryState.CharacterCreationFinalizationArchive is null
-                ? CharacterCreationFoundationDraftLedgerIntegrity.ComputeRawCharacterXmlDigest(observation.Document.Content)
-                : observation.Document.AuxiliaryState.CharacterCreationFinalizationReceipts![0].Receipt.PreviousRawCharacterXmlDigest;
-            var candidate = new CharacterCreationPriorityGrantAuthority3563(copy, observation.Id,
-                historyRevision, raw, "");
-            if (!candidate.Read(context, out _, out _, out _, out string digest)) return false;
-            evidence = new(copy, observation.Id, historyRevision, raw, digest);
-            return true;
+            return TryReadCaptureHistory(ref observation, out var history, out long historyRevision, recovery)
+                && TryCaptureValidated(observation, context, history, historyRevision, out evidence);
         }
         catch (Exception error) when (Malformed(error)) { return false; }
+    }
+
+    private static bool TryCaptureValidated(WorkspaceStoredDocument observation, ICharacterSourceDataContext context,
+        WorkspaceDocumentAuxiliaryState history, long historyRevision,
+        out CharacterCreationPriorityGrantAuthority3563? evidence)
+    {
+        evidence = null;
+        if (history.CharacterCreationPrerequisiteDraft is not { } draft) return false;
+        // Snapshot nested mutable collections before validation. Never retain caller DTOs.
+        var copy = JsonSerializer.Deserialize<CharacterCreationPrerequisiteDraft>(JsonSerializer.Serialize(draft))!;
+        string raw = observation.Document.AuxiliaryState.CharacterCreationFinalizationArchive is null
+            ? CharacterCreationFoundationDraftLedgerIntegrity.ComputeRawCharacterXmlDigest(observation.Document.Content)
+            : observation.Document.AuxiliaryState.CharacterCreationFinalizationReceipts![0].Receipt.PreviousRawCharacterXmlDigest;
+        var candidate = new CharacterCreationPriorityGrantAuthority3563(copy, observation.Id,
+            historyRevision, raw, "");
+        if (!candidate.Read(context, out _, out _, out _, out string digest)) return false;
+        string? careerCustodyGraph = null;
+        if (copy.TalentSelection?.Value == "Technomancer"
+            && observation.Document.AuxiliaryState.CharacterCreationFinalizationArchive is not null)
+        {
+            careerCustodyGraph = CharacterCreationOwnedGearGraph1233.GraphDigest(
+                CharacterSheetOwnerGraph.Parse(observation.Document.Content));
+            // Fence mutable auxiliary data again after the live source reads.
+            if (observation.CreationReceiptHistory3659?.IsCurrentDocumentBoundTo(observation) != true) return false;
+        }
+        evidence = new(copy, observation.Id, historyRevision, raw, digest)
+        {
+            CareerCustodyGraph = careerCustodyGraph
+        };
+        return true;
     }
 
     internal bool TryResolve(XElement root, ICharacterSourceDataContext context,
@@ -221,5 +304,5 @@ internal sealed partial class CharacterCreationPriorityGrantAuthority3563
     }
 
     private static bool Malformed(Exception error) => error is IOException or XmlException or JsonException
-        or ArgumentException or InvalidOperationException or FormatException or OverflowException or NullReferenceException;
+        or InvalidDataException or ArgumentException or InvalidOperationException or FormatException or OverflowException or NullReferenceException;
 }

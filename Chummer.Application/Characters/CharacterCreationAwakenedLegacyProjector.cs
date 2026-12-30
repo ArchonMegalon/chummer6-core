@@ -193,6 +193,13 @@ internal static partial class CharacterCreationAwakenedLegacyProjector
         return projected;
     }
 
+    private sealed record CompiledPersonaGrant(XElement Root, string GearDigest);
+
+    internal static bool IsCompiledPersonaGrant(XElement graph, XElement item)
+        => item.Annotation<CompiledPersonaGrant>() is { } grant && grant.Root == graph
+            && item.Parent == graph.Element("gears")
+            && grant.GearDigest == CharacterCreationOwnedGearGraph1233.GraphDigest(item);
+
     private static bool TryApplyEvaluatedGraph(XElement root, CharacterCreationPrerequisiteDraft prerequisite,
         IReadOnlyList<CharacterCreationAttributeProjection> attributes,
         CharacterCreationMagicResonanceTalentFinalizationSource talent,
@@ -254,6 +261,15 @@ internal static partial class CharacterCreationAwakenedLegacyProjector
             if (!hasActiveCommlink && Scalar(saved, "canformpersona").Contains("Self", StringComparison.Ordinal))
                 saved.Element("active")!.Value = "True";
             gears.Add(saved);
+            // The grant is built from authenticated talent sources above. Only the
+            // compiler can mark this exact occurrence before the inventory read.
+            if (gearSource.SourceId == CharacterSheetOwnerGraph.LivingPersona5082.ToString("D"))
+            {
+                var definition = XElement.Parse(gearSource.CanonicalSourceXml);
+                if (!definition.Elements("capacity").Any() && !definition.Elements("armorcapacity").Any()
+                    && definition.Element("canformpersona")?.Value == "Self")
+                    saved.AddAnnotation(new CompiledPersonaGrant(root, CharacterCreationOwnedGearGraph1233.GraphDigest(saved)));
+            }
             CharacterCreationFinalizationProjector.AddDelta(deltas, ref order,
                 "talent-gear:" + saved.Element("guid")!.Value,
                 CharacterCreationFinalizationDeltaKinds.Gear, gearSource.SourceId, null, gearSource.Name,

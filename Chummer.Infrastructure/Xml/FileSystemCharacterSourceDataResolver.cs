@@ -3204,7 +3204,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
     }
 
     private sealed partial class SourceDataContext : ICharacterLifestyleSourceMode2719, ICharacterSourceDataContext, ICharacterCreationPolicyConsumptionSource, ICharacterCurrentNativeMethodSource1958, ICharacterCareerLifeModuleSource,
-        IRetainedCurrentLoadoutSource7956
+        IRetainedCurrentLoadoutSource7956, IRangedLoadoutSource
     {
         private readonly object _prerequisiteProjectionSync = new();
         private PrerequisiteProjectionEntry? _prerequisiteProjection;
@@ -3217,7 +3217,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         private CharacterCreationSkillsAuthority? _creationSkillsAuthoritySnapshot;
         private JsonElement? _lifeModuleQualitiesPolicySnapshot;
         private CharacterCreationGearAuthority? _creationGearAuthoritySnapshot;
-        private CharacterCreationLoadoutAuthority? _creationLoadoutAuthoritySnapshot;
+        private CharacterCreationLoadoutSourceProjector.ValidatedCatalog? _creationLoadoutAuthoritySnapshot;
         private JsonElement? _creationLifestylesAuthoritySnapshot;
         private CharacterCreationLifeModuleMagicCatalog? _lifeModuleMagicCatalogSnapshot;
         private CharacterCreationLifeModuleTalentCatalog? _lifeModuleTalentCatalogSnapshot;
@@ -5455,19 +5455,26 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         }
 
         public bool TryResolveCreationLoadoutAuthority(out CharacterCreationLoadoutAuthority authority)
-            => TryResolveCreationLoadoutAuthority7956(out authority, detach: true);
+            => TryResolveCreationLoadoutAuthority7956(out authority, LoadoutRead.Detached, out _);
+
+        CharacterCreationLoadoutSourceProjector.ValidatedCatalog? IRangedLoadoutSource.ResolveRangedCatalog()
+            => TryResolveCreationLoadoutAuthority7956(out _, LoadoutRead.Ranged, out var catalog) ? catalog : null;
 
         bool IRetainedCurrentLoadoutSource7956.TryResolveRetainedLoadoutAuthority7956(
             out CharacterCreationLoadoutAuthority authority)
         {
             authority = CharacterCreationLoadoutAuthority.Unavailable;
             return _sourceInputs.HasImmutableRetainedInputs7956
-                && TryResolveCreationLoadoutAuthority7956(out authority, detach: false);
+                && TryResolveCreationLoadoutAuthority7956(out authority, LoadoutRead.Retained, out _);
         }
 
-        private bool TryResolveCreationLoadoutAuthority7956(out CharacterCreationLoadoutAuthority authority, bool detach)
+        private enum LoadoutRead { Detached, Retained, Ranged }
+
+        private bool TryResolveCreationLoadoutAuthority7956(out CharacterCreationLoadoutAuthority authority, LoadoutRead read,
+            out CharacterCreationLoadoutSourceProjector.ValidatedCatalog? catalog)
         {
             using IDisposable sourceInputScope = _sourceInputs.Enter();
+            catalog = null;
             authority = CharacterCreationLoadoutAuthority.Unavailable;
             // Keep a fresh query and its source-scope/drift fences on every call.
             // Successful projection already admitted ALL settings, ordered custom
@@ -5479,10 +5486,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             // The internal caller still verifies its mutable current binding
             // before and after this query;
             // this shortcut issues no evaluation, owner or publication authority.
-            if (!detach && _sourceInputs.HasImmutableRetainedInputs7956)
+            if (read == LoadoutRead.Retained && _sourceInputs.HasImmutableRetainedInputs7956)
             {
                 CharacterCreationLoadoutAuthority? retained;
-                lock (_completionProjectionSync) { retained = _creationLoadoutAuthoritySnapshot; }
+                lock (_completionProjectionSync) { retained = _creationLoadoutAuthoritySnapshot?.Authority; }
                 if (_sourceInputs.HasSourceDrift) return false;
                 if (retained is not null)
                 {
@@ -5512,14 +5519,15 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             // keyed by exact XML; its source snapshot validates bytes and
             // membership on context entry and synchronous operation exit.
             // Reuse only pure catalog projection, never a retained-read result.
-            CharacterCreationLoadoutAuthority? cached;
+            CharacterCreationLoadoutSourceProjector.ValidatedCatalog? cached;
             lock (_completionProjectionSync) { cached = _creationLoadoutAuthoritySnapshot; }
             if (_sourceInputs.HasSourceDrift) return false;
             if (cached is { } snapshot)
             {
-                var detached = CopyLoadoutAuthority(snapshot);
+                var selected = read == LoadoutRead.Detached ? CopyLoadoutAuthority(snapshot.Authority) : snapshot.Authority;
                 if (_sourceInputs.HasSourceDrift) return false;
-                authority = detached;
+                authority = selected;
+                catalog = snapshot;
                 return true;
             }
 
@@ -5576,29 +5584,13 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     NoAmmoOrLoadedClipClaims = true, AtomicCompletionOnly = true
                 }), string.Empty);
             if (!CharacterCreationLoadoutSourceProjector.TryCreateValidatedAuthority(template, sources,
-                    out CharacterCreationLoadoutAuthority candidate)
-                || _sourceInputs.HasSourceDrift) return false;
-            var frozen = FreezeLoadoutAuthority7956(candidate);
-            if (_sourceInputs.HasSourceDrift) return false;
-            lock (_completionProjectionSync) { _creationLoadoutAuthoritySnapshot = frozen; }
-            authority = detach ? candidate : frozen;
+                    out CharacterCreationLoadoutAuthority candidate, out var validated)
+                || validated is null || _sourceInputs.HasSourceDrift) return false;
+            lock (_completionProjectionSync) { _creationLoadoutAuthoritySnapshot = validated; }
+            catalog = validated;
+            authority = read == LoadoutRead.Detached ? candidate : validated.Authority;
             return true;
         }
-
-        private static CharacterCreationLoadoutAuthority FreezeLoadoutAuthority7956(
-            CharacterCreationLoadoutAuthority source) => source with
-        {
-            // Strings and sealed DTO scalars are immutable; own and freeze every
-            // collection before permitting the private retained query to share it.
-            // Keep this and CopyLoadoutAuthority in sync with the DTO graph.
-            Options = Array.AsReadOnly(source.Options.Select(option => option with
-            {
-                Blockers = Array.AsReadOnly(option.Blockers.ToArray()),
-                SourceAnchorIds = Array.AsReadOnly(option.SourceAnchorIds.ToArray())
-            }).ToArray()),
-            SourceAnchorIds = Array.AsReadOnly(source.SourceAnchorIds.ToArray()),
-            Blockers = Array.AsReadOnly(source.Blockers.ToArray())
-        };
 
         private static CharacterCreationLoadoutAuthority CopyLoadoutAuthority(
             CharacterCreationLoadoutAuthority source) => source with
@@ -6019,13 +6011,14 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             var blockers = new List<string>();
             var active = ProjectSkills(activeRows, CharacterCreationSkillKinds.Active, blockers);
             var knowledge = ProjectSkills(knowledgeRows, CharacterCreationSkillKinds.Knowledge, blockers);
+            var activeSourceIds = active.Select(skill => skill.SourceSkillId).ToHashSet(StringComparer.Ordinal);
             var result = new CharacterCreationSkillsCatalog(CharacterCreationSkillsCatalog.SchemaV1,
                 _settingsProfileId, _rawProfileInputsDigest, skillsDigest, weaponsDigest,
                 active, knowledge, ProjectSkillGroups(active),
                 [SettingsAnchor, "skills.xml", "weapons.xml"], string.Empty)
             {
                 ActiveSkillSourceOrder = activeRows.Select(row => ReadValue(row, "id").ToLowerInvariant())
-                    .Where(id => active.Any(skill => skill.SourceSkillId == id)).ToArray()
+                    .Where(activeSourceIds.Contains).ToArray()
             };
             result = result with { CatalogDigest = CharacterCreationSkillsCatalogAuthority.ComputeDigest(result) };
             if (blockers.Count != 0 || _sourceInputs.HasSourceDrift
@@ -8128,6 +8121,9 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             // this projection, never cached across public calls/source checks.
             XElement[]? weapons = null;
             bool weaponsResolved = false;
+            SkillSpecializationWeaponIndex? weaponIndex = null;
+            SkillSpecializationWeaponIndex IndexWeapons(XElement[] resolved)
+                => weaponIndex ??= new SkillSpecializationWeaponIndex(resolved);
             XElement[]? ResolveWeapons()
             {
                 if (!weaponsResolved)
@@ -8236,7 +8232,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                         out CharacterCareerSkillSpecializationSource specializationSource,
                         serializeSpecialization,
                         computeSpecializationHash,
-                        creationIgnoresSourceDisabled: ignoresSourceDisabled))
+                        creationIgnoresSourceDisabled: ignoresSourceDisabled,
+                        indexWeapons: IndexWeapons))
                 {
                     blockers.Add(CharacterCreationSkillsBlockers.AuthorityUnavailable);
                     continue;
@@ -9115,7 +9112,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             out CharacterCareerSkillSpecializationSource source,
             Func<XElement, string>? serializeSpecialization,
             Func<string, string> computeLowerSha256,
-            bool creationIgnoresSourceDisabled = false)
+            bool creationIgnoresSourceDisabled = false,
+            Func<XElement[], SkillSpecializationWeaponIndex>? indexWeapons = null)
         {
             source = CharacterCareerSkillSpecializationSource.Unavailable;
             string name = ReadValue(skill, "name");
@@ -9177,7 +9175,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                     .Where(option => option.Kind == CharacterCareerSkillSpecializationOptionKind.SourceCatalog)
                     .Select(option => option.Name)
                     .ToHashSet(StringComparer.Ordinal);
-                foreach (XElement weapon in weapons)
+                IEnumerable<XElement> candidates = indexWeapons is null
+                    ? weapons
+                    : indexWeapons(weapons).Select(name, isExotic, canonicalSpecializations);
+                foreach (XElement weapon in candidates)
                 {
                     string weaponName = ReadValue(weapon, "name");
                     string weaponSourceBook = ReadValue(weapon, "source");
@@ -9243,6 +9244,40 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                 orderedOptions,
                 rawSourceState);
             return true;
+        }
+
+        // Owned only by ProjectSkills, over its resolved immutable-for-this-call
+        // rows. Direct lookup keeps scanning its independently resolved weapons.
+        private sealed class SkillSpecializationWeaponIndex
+        {
+            private readonly XElement[] _weapons;
+            private readonly ILookup<string, int> _categories;
+            private readonly ILookup<string, int> _useSkills;
+            private readonly ILookup<string, int> _specs;
+            private readonly ILookup<string, int> _specs2;
+
+            public SkillSpecializationWeaponIndex(XElement[] weapons)
+            {
+                _weapons = weapons;
+                _categories = Index("category");
+                _useSkills = Index("useskill");
+                _specs = Index("spec");
+                _specs2 = Index("spec2");
+
+                ILookup<string, int> Index(string field) => Enumerable.Range(0, weapons.Length)
+                    .ToLookup(position => ReadValue(weapons[position], field), StringComparer.Ordinal);
+            }
+
+            public IEnumerable<XElement> Select(string name, bool isExotic, IReadOnlySet<string> specializations)
+            {
+                IEnumerable<int> positions = _categories[isExotic ? name + "s" : name];
+                positions = isExotic
+                    ? positions.Concat(_useSkills[name])
+                    : positions.Concat(specializations.SelectMany(spec => _specs[spec].Concat(_specs2[spec])));
+                // Deduplicate overlapping axes by position, never by row identity
+                // or bytes: distinct source occurrences must remain in source order.
+                return positions.Distinct().OrderBy(position => position).Select(position => _weapons[position]);
+            }
         }
 
         private sealed class ElementXmlWriter : IDisposable

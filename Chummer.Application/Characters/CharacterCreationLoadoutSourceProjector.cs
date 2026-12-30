@@ -6,6 +6,13 @@ using Chummer.Contracts.Characters;
 
 namespace Chummer.Application.Characters;
 
+// This query must perform the same current source admission as the public
+// loadout query. Only the private filesystem context can return its own proof.
+internal interface IRangedLoadoutSource
+{
+    CharacterCreationLoadoutSourceProjector.ValidatedCatalog? ResolveRangedCatalog();
+}
+
 /// <summary>Source-faithful, prompt-free firearm/ordinary Blades/Armor Create+Save subset.
 /// This does not add ammunition, attachments, improvements or implied loaded clips.</summary>
 public static partial class CharacterCreationLoadoutSourceProjector
@@ -23,11 +30,21 @@ public static partial class CharacterCreationLoadoutSourceProjector
         return true;
     }
 
+    // Keep ownership of the immutable data and the validation that admitted
+    // it together. Infrastructure can store this object without exposing a
+    // constructor that accepts a digest or a caller-owned catalog.
+    internal sealed class ValidatedCatalog(CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218 evaluation)
+    {
+        internal CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218 Evaluation { get; } = evaluation;
+        internal CharacterCreationLoadoutAuthority Authority => Evaluation.Authority;
+    }
+
     internal static bool TryCreateValidatedAuthority(CharacterCreationLoadoutAuthority template,
         IReadOnlyList<(string Kind, XElement Source, XElement? Category, bool SourceEnabled)> sources,
-        out CharacterCreationLoadoutAuthority authority)
+        out CharacterCreationLoadoutAuthority authority, out ValidatedCatalog? catalog)
     {
         authority = CharacterCreationLoadoutAuthority.Unavailable;
+        catalog = null;
         if (template is null || template.Options is not { Count: 0 }
             || sources is not { Count: > 0 and <= 65_536 }) return false;
 
@@ -44,9 +61,11 @@ public static partial class CharacterCreationLoadoutSourceProjector
 
         var candidate = template with { Options = options.OrderBy(option => option.OptionId, StringComparer.Ordinal).ToArray() };
         candidate = candidate with { AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(candidate) };
-        // Projected rows never escape this method before the original full authority
-        // validator (including ValidOptions) admits every row. No unchecked row API.
-        if (!CharacterCreationLoadoutRules.IsValidAuthority(candidate)) return false;
+        // The factory deep-copies all collections and validates every row of
+        // that exact copy. The detached candidate never enters the snapshot.
+        var evaluation = CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218.Create(candidate);
+        if (evaluation is null) return false;
+        catalog = new(evaluation);
         authority = candidate;
         return true;
     }
@@ -193,7 +212,15 @@ public static partial class CharacterCreationLoadoutSourceProjector
     }
 
     private static string Value(XElement source, string name)
-        => source.Elements(name).ToArray() is [var value] && !value.HasElements ? value.Value : string.Empty;
+    {
+        XName field = name;
+        XElement? value = source.Element(field);
+        if (value is null || value.HasElements) return string.Empty;
+        // Require exactly one direct child, without an iterator or a matching-element array.
+        for (XNode? sibling = value.NextNode; sibling is not null; sibling = sibling.NextNode)
+            if (sibling is XElement element && element.Name == field) return string.Empty;
+        return value.Value;
+    }
     private static string Boolean(XElement source, string name, bool fallback)
         => (source.Element(name) is { } value ? bool.Parse(value.Value) : fallback) ? "True" : "False";
     private static string StableGuid(string input)

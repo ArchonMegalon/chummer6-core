@@ -16,10 +16,10 @@ internal static class CharacterCreationOriginalLoadout3478
         string? instanceSeed3497 = null, CharacterCreationCompleteRuleSourceExecution? vehicles10802 = null)
     {
         result = null;
-        if (!proof.MatchesCombinedLoadout3497(graph, proposal, instanceSeed3497)) return false;
-
-        if (!TryCalculateStock5696(graph, proof.AuthorityDigest, proof.IsCapacityFreeOrdinaryAmmunition3847, out var calculated, vehicles10802: vehicles10802)
-            || !proof.MatchesCombinedLoadout3497(graph, proposal, instanceSeed3497)) return false;
+        CharacterCreationStockLoadoutProjection3478? calculated = null;
+        if (!proof.WithVerifiedStockLoadout(graph, proposal, instanceSeed3497,
+                () => TryCalculateStock5696(graph, proof.AuthorityDigest, proof.IsCapacityFreeOrdinaryAmmunition3847,
+                    out calculated, vehicles10802: vehicles10802))) return false;
         result = calculated;
         return true;
     }
@@ -92,7 +92,10 @@ internal static class CharacterCreationOriginalLoadout3478
         bool stockVehicles = vehicles10802?.TryReadStockVehiclePolicy(graph, out vehicleCapacities) == true;
         if (stockVehicles)
             authorityDigest = CharacterCreationFinalizationDigest.Compute(new { Stock = authorityDigest, Vehicles = vehicleCapacities });
-        if (armor.Length + weapons.Length == 0 && sourceOwners5925 is null && !stockVehicles) return false;
+        // Creation can have a granted persona without weapons or armor. The
+        // verified inventory and exhaustive target traversal still apply.
+        if (armor.Length + weapons.Length == 0 && sourceOwners5925 is null && !stockVehicles
+            && vehicles10802?.HasCompiledLivingPersona(graph) != true) return false;
         var capacities = new List<ArmorCapacity>();
         int highest = -1;
         int? selectedStackingEncumbrance = null;

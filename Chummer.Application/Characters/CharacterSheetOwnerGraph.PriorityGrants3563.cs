@@ -12,6 +12,7 @@ internal sealed partial class CharacterSheetOwnerGraph
     private PrioritySourceObservation8110? creationPriorityObservation8565;
     private bool creationPriorityInvalid8565;
     private bool nativeSumToTenGrants3563;
+    private bool nativeCareerCustody;
 
 
     private readonly HashSet<XElement> priorityGrantRows3563 = [];
@@ -82,6 +83,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         if (!proof.IsImported5693)
         {
             nativePriorityQualityOwners9569.UnionWith(matched);
+            nativeCareerCustody = proof.CoversCareerCustody(root);
             // TryResolve matched the saved method and every grant to the native draft.
             nativeSumToTenGrants3563 = Text(root, "buildmethod", "") == CharacterCreationBuildMethods.SumToTen;
         }

@@ -59,7 +59,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
     // wrappers preserve that boundary and the existing disposal/source-read guards.
     private sealed class CompiledGraphResolver(FileSystemCharacterSourceDataResolver resolver,
         RetainedCharacterRuleSourceInputs inputs)
-        : ICharacterSourceDataResolver, ICharacterSourceDataResolverOperationScopeFactory
+        : ICharacterCreationCompiledGraphResolver
     {
         public ICharacterSourceDataContext? TryCreateContext(string xml)
             => Admit(resolver.TryCreateContext(xml));

@@ -8,7 +8,7 @@ using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Application.Characters;
 
-/// <summary>Validated historical data only; no source, owner, activation or write authority.</summary>
+/// <summary>Validated history and optional current-document binding; no source, owner, activation or write authority.</summary>
 internal sealed class CharacterCreationReceiptHistory3659
 {
     // Object identity only, never a digest-keyed cache. Ordinary record copies
@@ -20,11 +20,14 @@ internal sealed class CharacterCreationReceiptHistory3659
     private readonly bool composite;
     private readonly string? observationOwner;
     private readonly string? completionXml;
+    private readonly bool currentDocumentValidated;
 
     private CharacterCreationReceiptHistory3659(string binding, string historyJson, long revision,
-        bool composite = false, string? observationOwner = null, string? completionXml = null)
-        => (this.binding, this.historyJson, this.revision, this.composite, this.observationOwner, this.completionXml)
-            = (binding, historyJson, revision, composite, observationOwner, completionXml);
+        bool composite = false, string? observationOwner = null, string? completionXml = null,
+        bool currentDocumentValidated = false)
+        => (this.binding, this.historyJson, this.revision, this.composite, this.observationOwner, this.completionXml,
+            this.currentDocumentValidated)
+            = (binding, historyJson, revision, composite, observationOwner, completionXml, currentDocumentValidated);
 
     internal static CharacterCreationReceiptHistory3659? Find(WorkspaceStoredDocument observation)
         => Proofs.TryGetValue(observation, out var proof) ? proof : null;
@@ -41,8 +44,9 @@ internal sealed class CharacterCreationReceiptHistory3659
     // that an archive was validated elsewhere. Only the detached graph supplies
     // the historical data, and the proof stays bound to this exact observation.
     internal static WorkspaceStoredDocument? ValidateCompletedRead(WorkspaceStoredDocument observation,
-        ICharacterCreationRuleSourceRecovery? recovery)
+        ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         string binding = Binding(observation);
         var auxiliary = JsonSerializer.Deserialize<WorkspaceDocumentAuxiliaryState>(
             JsonSerializer.Serialize(observation.Document.AuxiliaryState))!;
@@ -58,22 +62,30 @@ internal sealed class CharacterCreationReceiptHistory3659
             || receipts[0]?.Receipt is not { } receipt
             || auxiliary.CharacterCreationCompletionDrafts is { Count: > 0 }
             || !WorkspaceAuxiliaryStateIntegrity.TryReadCurrentCompletion(
-                unproven.Id, unproven.ContentRevision, unproven.Document, recovery, out var completionXml))
+                unproven.Id, unproven.ContentRevision, unproven.Document, recovery, out var completionXml, cancellationToken))
             return null;
         string historyJson = JsonSerializer.Serialize(archive.State);
         if (Binding(unproven) != binding || Binding(observation) != binding)
             throw new InvalidDataException("Creation observation changed.");
+        cancellationToken.ThrowIfCancellationRequested();
         var proven = observation with { };
-        Proofs.Add(proven, new(binding, historyJson, receipt.PreviousContentRevision, completionXml: completionXml));
+        Proofs.Add(proven, new(binding, historyJson, receipt.PreviousContentRevision, completionXml: completionXml,
+            currentDocumentValidated: true));
         return proven;
     }
 
     internal bool IsBoundTo(WorkspaceStoredDocument observation)
         => ReferenceEquals(Find(observation), this) && binding == Binding(observation);
 
+    // Attach validates history only. Only ValidateCompletedRead can issue this
+    // additional capability, and neither a record copy nor a changed graph retains it.
+    internal bool IsCurrentDocumentBoundTo(WorkspaceStoredDocument observation)
+        => currentDocumentValidated && IsBoundTo(observation);
+
     internal static WorkspaceStoredDocument Attach(WorkspaceStoredDocument observation,
-        ICharacterCreationRuleSourceRecovery? recovery)
+        ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         bool composite = observation.Document.AuxiliaryState.CharacterCreationCompletionDrafts is { Count: > 0 } drafts
             && drafts[^1] is { Baseline.Review.Review.Request.RuleSourceCaptureDigest: not null };
         if (observation.Document.AuxiliaryState.CharacterCreationFinalizationArchive is null && !composite)
@@ -98,7 +110,7 @@ internal sealed class CharacterCreationReceiptHistory3659
         {
             using var validation = CharacterCreationCompletionDraftTransaction.EnterValidationOperation();
             if (recovery is null || !WorkspaceAuxiliaryStateIntegrity.IsValidShape(
-                    unproven.Id, unproven.ContentRevision, auxiliary, recovery)
+                    unproven.Id, unproven.ContentRevision, auxiliary, recovery, cancellationToken)
                 || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(
                     unproven.Document, unproven.ContentRevision)
                 || auxiliary.CharacterCreationCompletionDrafts![^1].Baseline.Review.Review.Request.RuleSourceCaptureDigest is not { } digest
@@ -111,11 +123,12 @@ internal sealed class CharacterCreationReceiptHistory3659
             revision = unproven.ContentRevision;
         }
         else if (!CharacterCreationFinalizationReceiptLedgerIntegrity.TryReadReceiptHistory(
-                unproven, out history, out revision, out completionXml, recovery))
+                unproven, out history, out revision, out completionXml, recovery, cancellationToken))
             throw new InvalidDataException("Creation receipt history is unavailable.");
         string historyJson = JsonSerializer.Serialize(history);
         if (Binding(unproven) != binding || Binding(observation) != binding)
             throw new InvalidDataException("Creation observation changed.");
+        cancellationToken.ThrowIfCancellationRequested();
         var proven = observation with { };
         Proofs.Add(proven, new(binding, historyJson, revision, composite, observationOwner, completionXml));
         return proven;
