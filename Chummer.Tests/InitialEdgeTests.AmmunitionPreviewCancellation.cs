@@ -90,10 +90,40 @@ public sealed partial class InitialEdgeTests
             { OperationId = "cancel-preview-fire" };
             var before = Directory.EnumerateFiles(fixture.Directory, "*", SearchOption.AllDirectories)
                 .ToDictionary(path => path, File.ReadAllBytes);
+            // The journal now contains a real reload and, in the continued case, a
+            // completed condition transfer. Ignoring a supplied read here would
+            // return a valid fire preview against the freshly loaded six rounds.
+            var foreign = new ForeignEquipmentRead();
+            var rejected = play.PreviewCharacterAmmunition5701(stamp.Owner, saved.Id.Value,
+                fire, CancellationToken.None, foreign);
+            Assert.IsNotNull(rejected.Failure);
+            Assert.IsNull(rejected.Payload);
+            Assert.IsTrue(foreign.Disposed);
+            AssertUnchanged();
+
+            var canceled = new ForeignEquipmentRead();
+            var canceledToken = new CancellationToken(canceled: true);
+            var canceledError = Assert.ThrowsExactly<OperationCanceledException>(() =>
+                play.PreviewCharacterAmmunition5701(stamp.Owner, saved.Id.Value, fire, canceledToken, canceled));
+            Assert.AreEqual(canceledToken, canceledError.CancellationToken);
+            Assert.IsTrue(canceled.Disposed);
+            AssertUnchanged();
+
             var probe = new AmmunitionReadProbe(source);
             resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
                 new ReadbackProfiles1601(), fixture.Resolver, probe);
             play = new DurableSessionPlayService(journal, resolver).WithOwnerLease(owners, stamp, lease!);
+
+            // This probe supports the ordinary authority reads but cannot accept
+            // an equipment calculation. The service must not silently retry cold.
+            var unsupported = new ForeignEquipmentRead();
+            var refused = play.PreviewCharacterAmmunition5701(stamp.Owner, saved.Id.Value,
+                fire, CancellationToken.None, unsupported);
+            Assert.AreEqual(continued ? "session-continuation-custody-unavailable" :
+                "session-current-source-store-unavailable", refused.Failure?.Code);
+            Assert.IsTrue(unsupported.Disposed);
+            Assert.AreEqual(0, probe.DirectReads + probe.ContinuationReads + probe.Projections);
+            AssertUnchanged();
 
             foreach (string point in new[] { "before-read", "archive", "projection" })
             {
@@ -164,6 +194,12 @@ public sealed partial class InitialEdgeTests
                 foreach (var file in before) CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key), file.Key);
             }
         }
+    }
+
+    private sealed class ForeignEquipmentRead : WorkspaceAmmunitionPreviewRead
+    {
+        internal bool Disposed { get; private set; }
+        public override void Dispose() => Disposed = true;
     }
 
     private sealed class AmmunitionReadProbe(WorkspaceSessionPlaySource inner) : ISessionPlayWorkspaceAuthoritySource
