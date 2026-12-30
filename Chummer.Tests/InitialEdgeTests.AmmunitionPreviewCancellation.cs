@@ -1,12 +1,15 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Owners;
 using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Content;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Session;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -125,11 +128,12 @@ public sealed partial class InitialEdgeTests
             Assert.AreEqual(0, probe.DirectReads + probe.ContinuationReads + probe.Projections);
             AssertUnchanged();
 
-            foreach (string point in new[] { "before-read", "archive", "projection" })
+            foreach (string point in new[] { "before-read", "archive", "source", "projection" })
             {
                 using var cancellation = new CancellationTokenSource();
                 probe.Reset();
                 probe.AfterProjection = point == "projection" ? cancellation.Cancel : null;
+                probe.AfterSourceRead = point == "source" ? cancellation.Cancel : null;
                 int thread = Environment.CurrentManagedThreadId;
                 int imports = 0;
                 using var listener = new ActivityListener
@@ -148,7 +152,7 @@ public sealed partial class InitialEdgeTests
                 var error = Assert.ThrowsExactly<OperationCanceledException>(() =>
                     play.PreviewCharacterAmmunition5701(stamp.Owner, saved.Id.Value, fire, cancellation.Token));
                 Assert.AreEqual(cancellation.Token, error.CancellationToken);
-                Assert.AreEqual(point == "projection" ? 1 : 0, probe.Projections);
+                Assert.AreEqual(point is "source" or "projection" ? 1 : 0, probe.Projections);
                 if (point == "before-read") Assert.AreEqual(0, probe.DirectReads + probe.ContinuationReads);
                 else
                 {
@@ -158,6 +162,8 @@ public sealed partial class InitialEdgeTests
                 }
                 if (point == "archive") Assert.AreEqual(1, imports, "Cancellation must stop before another archive replay.");
                 if (point == "before-read") Assert.AreEqual(0, imports);
+                if (point == "source")
+                    Assert.AreEqual(1, probe.SourceReads, "Cancellation during grant capture must stop before sheet source evaluation.");
                 AssertUnchanged();
             }
 
@@ -196,18 +202,129 @@ public sealed partial class InitialEdgeTests
         }
     }
 
+    [TestMethod]
+    public void Imported_ammunition_preview_stops_at_the_first_cancelled_retained_read()
+    {
+        using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
+            includeGearReview: true, includeNonEmptyPurchases: false,
+            buildMethod: CharacterCreationBuildMethods.Priority);
+        var (_, saved, _) = CreateManualPistol(fixture, buyAmmunition: true, CharacterCreationBuildMethods.Priority);
+        // Import a mundane Priority character under the shipped full settings row.
+        // The imported observation has no native completion or purchase history.
+        var character = XElement.Parse(saved.Document.Content);
+        character.Elements(CharacterCreationLifestyleMechanicsRules.CapabilityElement).Remove();
+        var profiles = XDocument.Load(Path.Combine(
+            CharacterCreationFinalizationServiceTests.ReadyContext.FindCoreRoot(),
+            "Chummer", "data", "settings-all-sources.xml"));
+        var priority = profiles.Descendants("setting")
+            .Single(row => row.Element("buildmethod")?.Value == CharacterCreationBuildMethods.Priority);
+        character.SetElementValue("settings", priority.Element("id")!.Value);
+        var xml = character.ToString(SaveOptions.DisableFormatting);
+        var imported = new WorkspaceStoredDocument(new(Guid.NewGuid().ToString("N")),
+            new WorkspaceDocument(xml, "sr5"), 1, 1, DateTimeOffset.UnixEpoch);
+        var provider = fixture.Resolver as ICharacterCreationRuleSourceCapture;
+        Assert.IsNotNull(provider);
+        Assert.IsTrue(provider.TryCaptureChummer5aRuleSources(xml,
+            Chummer5aLegacyImportCompatibility.ProfileV2, out var capture, out _));
+        Assert.IsNotNull(capture);
+        var admitted = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(
+            imported, capture, fixture.Queries);
+        Assert.IsNotNull(admitted);
+        Assert.AreEqual(CharacterCurrentRuleStage.Career, admitted.Stage);
+        Assert.AreEqual(CurrentCharacterRuleSourceSemantics.ProfileV9, admitted.SemanticsProfile);
+        Assert.AreEqual(CurrentCharacterRuleSourceSemantics.FingerprintV9, admitted.SemanticsFingerprint);
+        var initial = CharacterSheetDerivedQuery.ParsePlayAmmunition5701(imported, fixture.Resolver, [],
+            out var initialWeapons, out var initialAmmunition, admitted, CancellationToken.None);
+        Assert.IsNull(initial.UnavailableReason, initial.UnavailableReason);
+        Assert.HasCount(1, initialWeapons);
+        Assert.IsNotNull(initialAmmunition);
+
+        // Wrap the retained resolver after admission. The ambient resolver is never
+        // the authority for an imported sheet. All source data come from the capture.
+        using var cancelled = new CancellationTokenSource();
+        int reads = 0;
+        var observed = new ObservedImportCapture(capture, () =>
+        {
+            if (++reads == 1) cancelled.Cancel();
+        });
+        var current = new CharacterCurrentRuleEnvironmentContext(imported, observed, fixture.Queries,
+            admitted.Stage, admitted.SemanticsProfile, admitted.SemanticsFingerprint);
+        Assert.AreEqual(admitted.BindingDigest, current.BindingDigest);
+        var files = Directory.GetFiles(fixture.Directory, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => path, File.ReadAllBytes);
+        var error = Assert.ThrowsExactly<OperationCanceledException>(() =>
+            CharacterSheetDerivedQuery.ParsePlayAmmunition5701(imported, fixture.Resolver, [],
+                out _, out _, current, cancelled.Token));
+        Assert.AreEqual(cancelled.Token, error.CancellationToken);
+        Assert.AreEqual(1, reads, "The cancelled imported sheet continued into another retained read.");
+
+        reads = 0;
+        using var fresh = new CancellationTokenSource();
+        var sheet = CharacterSheetDerivedQuery.ParsePlayAmmunition5701(imported, fixture.Resolver, [],
+            out var weapons, out var ammunition, current, fresh.Token);
+        Assert.IsNull(sheet.UnavailableReason, sheet.UnavailableReason);
+        Assert.IsTrue(reads > 1, "The control must reach a later retained read.");
+        Assert.HasCount(1, weapons);
+        Assert.IsNotNull(ammunition);
+        Assert.AreEqual(xml, imported.Document.Content);
+        CollectionAssert.AreEquivalent(files.Keys.ToArray(), Directory.GetFiles(fixture.Directory, "*", SearchOption.AllDirectories));
+        foreach (var file in files) CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key), file.Key);
+    }
+
+    private sealed class ObservedImportCapture(CharacterCreationRuleSourceCapture inner, Action afterRead)
+        : CharacterCreationRuleSourceCapture
+    {
+        public override string IntegrityDigest => inner.IntegrityDigest;
+        public override string EffectivePolicyDigest => inner.EffectivePolicyDigest;
+        public override string? CompatibilityProfile => inner.CompatibilityProfile;
+        public override string CompatibilityStatus => inner.CompatibilityStatus;
+        public override string? RequiredPackageSetDigest => inner.RequiredPackageSetDigest;
+        public override IReadOnlyList<ArtifactVersionReference> RequiredRulePacks => inner.RequiredRulePacks;
+        public override IReadOnlyList<RulePackAssetDescriptor> RequiredAssets => inner.RequiredAssets;
+        public override IReadOnlyList<RulePackAssetDescriptor> OrderedCustomSources => inner.OrderedCustomSources;
+        public override IReadOnlyList<RulePackResolutionDiagnostic> CompatibilityDiagnostics => inner.CompatibilityDiagnostics;
+        public override CharacterCreationSourcebookSelectionAuthority? SourcebookSelection => inner.SourcebookSelection;
+        public override byte[] ExportPrivateInputs() => inner.ExportPrivateInputs();
+        public override ICharacterSourceDataResolver CreateReplayResolver() => inner.CreateReplayResolver();
+        public override bool MatchesOriginalCharacter(string xml) => inner.MatchesOriginalCharacter(xml);
+        public override CharacterCreationRuleSourceResolution? CreateCurrentEnvironmentResolution(
+            string semanticsProfile, string semanticsFingerprint)
+            => inner.CreateCurrentEnvironmentResolution(semanticsProfile, semanticsFingerprint) is { } retained
+                ? new ObservedImportResolution(retained, afterRead) : null;
+    }
+
+    private sealed class ObservedImportResolution(CharacterCreationRuleSourceResolution inner, Action afterRead)
+        : CharacterCreationRuleSourceResolution
+    {
+        public override ICharacterSourceDataResolver Resolver { get; } =
+            new CancellationSourceResolver(inner.Resolver, afterRead);
+        public override IReadOnlyDictionary<string, string> ConsumeSkillLimits(IReadOnlyDictionary<string, int> completedLimits)
+            => inner.ConsumeSkillLimits(completedLimits);
+    }
+
     private sealed class ForeignEquipmentRead : WorkspaceAmmunitionPreviewRead
     {
         internal bool Disposed { get; private set; }
         public override void Dispose() => Disposed = true;
     }
 
+    private sealed class CancellationSourceResolver(ICharacterSourceDataResolver inner, Action afterRead)
+        : ICharacterSourceDataResolver
+    {
+        public ICharacterSourceDataContext? TryCreateContext(string xml)
+        {
+            var context = inner.TryCreateContext(xml);
+            afterRead();
+            return context;
+        }
+    }
+
     private sealed class AmmunitionReadProbe(WorkspaceSessionPlaySource inner) : ISessionPlayWorkspaceAuthoritySource
     {
-        internal int DirectReads, ContinuationReads, Projections;
+        internal int DirectReads, ContinuationReads, Projections, SourceReads;
         internal CancellationToken Token;
-        internal Action? AfterProjection;
-        internal void Reset() { DirectReads = ContinuationReads = Projections = 0; Token = default; AfterProjection = null; }
+        internal Action? AfterProjection, AfterSourceRead;
+        internal void Reset() { DirectReads = ContinuationReads = Projections = SourceReads = 0; Token = default; AfterProjection = AfterSourceRead = null; }
         public SessionPlayAuthority Read(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease,
             string characterId, Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, SessionPlayAuthority> project)
             => throw new AssertFailedException("The cancellable current-source path must be used.");
@@ -220,7 +337,8 @@ public sealed partial class InitialEdgeTests
             return inner.ReadCurrent5699(owners, expected, lease, characterId, Project, cancellationToken);
             SessionPlayAuthority Project(WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
                 string? environment, CharacterCurrentRuleEnvironmentContext? context)
-            { Projections++; var value = project(saved, sources, environment, context); AfterProjection?.Invoke(); return value; }
+            { Projections++; var value = project(saved, AfterSourceRead is null ? sources
+                    : new CancellationSourceResolver(sources, () => { SourceReads++; AfterSourceRead!(); }), environment, context); AfterProjection?.Invoke(); return value; }
         }
         public SessionConditionTransferBinding ReadContinuationCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
             IOwnerContextLease lease, string characterId,
@@ -231,7 +349,8 @@ public sealed partial class InitialEdgeTests
             return inner.ReadContinuationCurrent5699(owners, expected, lease, characterId, Project, cancellationToken);
             SessionPlayAuthority Project(WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
                 string? environment, CharacterCurrentRuleEnvironmentContext? context)
-            { Projections++; var value = project(saved, sources, environment, context); AfterProjection?.Invoke(); return value; }
+            { Projections++; var value = project(saved, AfterSourceRead is null ? sources
+                    : new CancellationSourceResolver(sources, () => { SourceReads++; AfterSourceRead!(); }), environment, context); AfterProjection?.Invoke(); return value; }
         }
     }
 }
