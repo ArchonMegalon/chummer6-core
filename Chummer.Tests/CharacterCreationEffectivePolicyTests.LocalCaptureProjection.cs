@@ -16,6 +16,114 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    [DataRow("preview")]
+    [DataRow("continued-preview")]
+    [DataRow("source-drift")]
+    [DataRow("other-store")]
+    [DataRow("disposed")]
+    public void Play_equipment_lends_only_one_calculation_to_a_fresh_preview_read(string scenario)
+    {
+        using var context = DisplayReceiptHistoryContext4975(false);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, false);
+        var owners = prepared.Owners;
+        RetainLeasedProjection(context, owners, context.Queries);
+        var committed = PersistedBytes925(context);
+        var source = new WorkspaceSessionPlaySource(store, context.Resolver);
+        var marker = new SessionPlayAuthority(
+            new(owners.Current.NormalizedValue,
+                new(context.WorkspaceId.Value, "completed", "sr5", "test-runtime"), "source", "authority"),
+            [], null!, false, [], []);
+        int replays = 0, validations = 0, projections = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++, _ => { });
+        WorkspaceAmmunitionPreviewRead? next = null;
+        using (var observation = BeginDisplayReceiptHistory4975(context, store, owners))
+        {
+            var display = observation as IWorkspacePlayEquipmentObservation;
+            Assert.IsNotNull(display);
+            Assert.IsTrue(DisplayLease4975(owners, lease =>
+                display.ObservePlayOpening(owners, owners.Capture(), lease, context.WorkspaceId, () =>
+                    ReferenceEquals(marker, source.ReadInitial(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                        (_, _, _, _) => marker)), CancellationToken.None)));
+            var result = DisplayLease4975(owners, lease => display.GetWeaponsForPreview(lease, out next));
+            Assert.IsTrue(result.Success, result.Error);
+            Assert.AreEqual(context.WorkspaceId, result.Value!.Snapshot.Id);
+            Assert.IsFalse(DisplayLease4975(owners, lease => display.GetWeaponsSnapshot(lease)).Success);
+        }
+        Assert.IsNotNull(next);
+        using var preview = next;
+        Assert.AreEqual(0, owners.ActiveLeases);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(2, validations);
+        SessionPlayAuthority Read(IAmmunitionPreviewSource reader, bool continued = false) => DisplayLease4975(owners, lease =>
+        {
+            SessionPlayAuthority Project(WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
+                string? environment, CharacterCurrentRuleEnvironmentContext? current)
+            {
+                projections++;
+                Assert.AreEqual(context.WorkspaceId, saved.Id);
+                Assert.IsFalse(string.IsNullOrEmpty(environment));
+                return marker;
+            }
+
+            if (!continued)
+                return reader.ReadAmmunitionPreview(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                    preview, Project, CancellationToken.None);
+
+            var binding = reader.ReadContinuedAmmunitionPreview(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                preview, Project, CancellationToken.None);
+            Assert.AreEqual(binding.ContentRevision, binding.SavedRevision);
+            Assert.IsFalse(string.IsNullOrEmpty(binding.IncarnationId));
+            Assert.IsFalse(string.IsNullOrEmpty(binding.SlotGeneration));
+            Assert.IsFalse(string.IsNullOrEmpty(binding.OwnerAuthorityDigest));
+            Assert.IsNull(binding.PlayCheckpoint5712);
+            return binding.Authority;
+        });
+
+        var valid = scenario is "preview" or "continued-preview";
+        if (valid)
+        {
+            Assert.AreSame(marker, Read(source, continued: scenario == "continued-preview"));
+            Assert.AreEqual(3, validations, "The preview must independently validate current state.");
+        }
+        else if (scenario == "source-drift")
+        {
+            var path = LeasedProjectionSource(context, prepared, current: false);
+            var original = File.ReadAllBytes(path);
+            var stamp = File.GetLastWriteTimeUtc(path);
+            try
+            {
+                var altered = original.ToArray();
+                altered[^1] ^= 1;
+                File.WriteAllBytes(path, altered);
+                File.SetLastWriteTimeUtc(path, stamp);
+                var rejected = Assert.ThrowsExactly<SessionPlayException>(() => Read(source));
+                Assert.AreEqual("session-current-source-admission-unavailable", rejected.Failure.Code);
+            }
+            finally
+            {
+                File.WriteAllBytes(path, original);
+                File.SetLastWriteTimeUtc(path, stamp);
+            }
+        }
+        else if (scenario == "other-store")
+        {
+            var other = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+            Assert.ThrowsExactly<InvalidOperationException>(() => Read(new WorkspaceSessionPlaySource(other, context.Resolver)));
+        }
+        else preview.Dispose();
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => Read(source));
+        Assert.ThrowsExactly<InvalidOperationException>(() => Read(source, continued: true));
+        Assert.AreEqual(valid ? 1 : 0, projections);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(0, owners.ActiveLeases);
+        AssertPersistedBytes925(context, committed);
+        writes.AssertSingleSaveAttempt(prepared);
+    }
+
+    [TestMethod]
     [DataRow("equipment")]
     [DataRow("source")]
     [DataRow("refused")]

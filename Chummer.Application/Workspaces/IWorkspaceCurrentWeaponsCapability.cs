@@ -52,4 +52,20 @@ public interface IWorkspacePlayEquipmentObservation : IWorkspaceCurrentWeaponsSn
 {
     bool ObservePlayOpening(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease,
         CharacterWorkspaceId id, Func<bool> project, CancellationToken cancellationToken);
+
+    // Only a successful Play equipment read can offer this optional calculation.
+    // The caller must dispose it when the screen changes or the preview is abandoned.
+    CommandResult<WorkspaceWeaponsSnapshot> GetWeaponsForPreview(IOwnerContextLease lease,
+        out WorkspaceAmmunitionPreviewRead? next, CancellationToken cancellationToken = default)
+    {
+        next = null;
+        return GetWeaponsSnapshot(lease, cancellationToken);
+    }
+}
+
+/// <summary>One detached calculation for a read-only ammunition preview. No lease or action authority.</summary>
+public abstract class WorkspaceAmmunitionPreviewRead : IDisposable
+{
+    internal WorkspaceAmmunitionPreviewRead() { }
+    public abstract void Dispose();
 }

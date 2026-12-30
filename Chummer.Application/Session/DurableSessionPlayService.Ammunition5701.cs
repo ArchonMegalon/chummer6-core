@@ -1,3 +1,4 @@
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Session;
 using static Chummer.Application.Session.SessionPlayEncoding;
@@ -16,8 +17,13 @@ public sealed partial class DurableSessionPlayService
     // Cancellation belongs only to this synchronous read. Confirmation retains
     // its original durable operation identity and reconciliation semantics.
     public SessionApiResult<SessionPlayAmmunitionReview5701> PreviewCharacterAmmunition5701(OwnerScope owner,
-        string characterId, SessionPatchRequest request, CancellationToken cancellationToken) => Guard(() =>
+        string characterId, SessionPatchRequest request, CancellationToken cancellationToken)
+        => PreviewCharacterAmmunition5701(owner, characterId, request, cancellationToken, null);
+
+    public SessionApiResult<SessionPlayAmmunitionReview5701> PreviewCharacterAmmunition5701(OwnerScope owner,
+        string characterId, SessionPatchRequest request, CancellationToken cancellationToken, WorkspaceAmmunitionPreviewRead? preview) => Guard(() =>
     {
+        using var equipment = preview;
         cancellationToken.ThrowIfCancellationRequested();
         var intent = AmmunitionIntent5701(request);
         var review = store.Inspect(owner, characterId, reader =>
@@ -26,7 +32,8 @@ public sealed partial class DurableSessionPlayService
             var origin = reader?.ReadOrigin() ?? throw new SessionPlayException(SessionPlayFailures.Conflict("journal-origin-missing"));
             var operations = reader!.ReadOperations();
             Conflict(operations.All(o => o.Result is not null && o.Intent.OperationId != intent.OperationId), "original-operation-needs-inspection");
-            var current = ResolveCurrentWithContinuation(reader, owner, characterId, cancellationToken: cancellationToken);
+            var current = ResolveCurrentWithContinuation(reader, owner, characterId, cancellationToken: cancellationToken,
+                equipmentPreview: equipment);
             cancellationToken.ThrowIfCancellationRequested();
             ValidateAuthority(current, owner, characterId);
             Conflict(MatchesOrigin5082(origin.Authority, current) && intent.OverlayId == origin.OverlayId

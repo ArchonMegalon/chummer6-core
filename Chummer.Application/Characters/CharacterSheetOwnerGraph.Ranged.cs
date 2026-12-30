@@ -17,14 +17,17 @@ internal sealed partial class CharacterSheetOwnerGraph
     {
         var weapons = owners.Where(o => o.Kind == "Weapon" && Text(o.Source, "type") == "Ranged").ToArray();
         if (weapons.Length == 0) return null;
+        // These skill rows are already materialized for this calculation. Keep
+        // every exact-name match so duplicate rows still refuse ranged authority.
+        var skillsByName = skills.ToLookup(s => s.Name, StringComparer.Ordinal);
         var result = new List<CharacterRangedWeaponTest>();
         foreach (var weapon in weapons)
         {
             string name = Text(weapon.Source, "name"), category = Text(weapon.Source, "category");
             string skillName = Text(weapon.Source, "useskill", "");
             if (skillName.Length == 0) skillName = CharacterWeaponSkillRules3828.DictionaryKeyForCategory(category, "");
-            var rows = skills.Where(s => s.Name == skillName).ToArray();
-            var skill = rows.Length == 1 ? rows[0] : null;
+            var rows = skillsByName[skillName];
+            var skill = rows.Count() == 1 ? rows.First() : null;
             string? blocked = null;
             void Require(bool ok, string reason) { if (!ok) blocked ??= reason; }
             CharacterRangedWeaponRange? range = null;

@@ -79,6 +79,21 @@ public interface ISessionPlayWorkspaceAuthoritySource
         string characterId, Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, SessionPlayAuthority> project);
 }
 
+// This path still projects under the same current-source fences as ReadCurrent5699.
+// Only the file store can issue and consume the optional equipment calculation.
+internal interface IAmmunitionPreviewSource
+{
+    SessionPlayAuthority ReadAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken);
+
+    SessionConditionTransferBinding ReadContinuedAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken);
+}
+
 public sealed partial class DurableSessionPlayService
 {
     public DurableSessionPlayService WithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease)
@@ -175,11 +190,19 @@ public sealed partial class DurableSessionPlayService
             => ResolveContinuation(owner, characterId, CancellationToken.None);
 
         public SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId, CancellationToken cancellationToken)
+            => ResolveContinuation(owner, characterId, cancellationToken, null);
+
+        internal SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId,
+            CancellationToken cancellationToken, WorkspaceAmmunitionPreviewRead? preview)
         {
             cancellationToken.ThrowIfCancellationRequested();
             Conflict(expected.IsValid && owner == expected.Owner && owners.Capture() == expected && lease.Stamp == expected,
                 "session-owner-lease-changed");
-            var result = inner.ResolveContinuationWithOwnerLease(owners, expected, lease, characterId, cancellationToken);
+            var result = preview is null
+                ? inner.ResolveContinuationWithOwnerLease(owners, expected, lease, characterId, cancellationToken)
+                : inner is WorkspaceSessionPlayAuthorityResolver workspace
+                    ? workspace.ResolveContinuedAmmunitionPreview(owners, expected, lease, characterId, preview, cancellationToken)
+                    : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
             Conflict(owners.Capture() == expected && lease.Stamp == expected, "session-owner-lease-changed");
             cancellationToken.ThrowIfCancellationRequested();
             return result;
@@ -188,11 +211,21 @@ public sealed partial class DurableSessionPlayService
             => Resolve(owner, characterId, CancellationToken.None);
 
         public SessionPlayAuthority Resolve(OwnerScope owner, string characterId, CancellationToken cancellationToken)
+            => Resolve(owner, characterId, cancellationToken, null);
+
+        internal SessionPlayAuthority Resolve(OwnerScope owner, string characterId, CancellationToken cancellationToken,
+            WorkspaceAmmunitionPreviewRead? preview)
         {
             cancellationToken.ThrowIfCancellationRequested();
             void Check() => Conflict(expected.IsValid && owner == expected.Owner && owners.Capture() == expected && lease.Stamp == expected,
                 "session-owner-lease-changed");
-            Check(); var result = inner.ResolveWithOwnerLease(owners, expected, lease, characterId, cancellationToken); Check();
+            Check();
+            var result = preview is null
+                ? inner.ResolveWithOwnerLease(owners, expected, lease, characterId, cancellationToken)
+                : inner is WorkspaceSessionPlayAuthorityResolver workspace
+                    ? workspace.ResolveAmmunitionPreview(owners, expected, lease, characterId, preview, cancellationToken)
+                    : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+            Check();
             cancellationToken.ThrowIfCancellationRequested();
             return result;
         }

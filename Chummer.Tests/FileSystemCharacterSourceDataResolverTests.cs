@@ -4557,6 +4557,115 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     }
 
     [TestMethod]
+    [DataRow("duplicate-active-container")]
+    [DataRow("duplicate-knowledge-container")]
+    [DataRow("missing-active-container")]
+    [DataRow("missing-knowledge-container")]
+    [DataRow("container-attribute")]
+    [DataRow("container-text")]
+    [DataRow("unexpected-row")]
+    [DataRow("namespaced-row")]
+    [DataRow("duplicate-row")]
+    [DataRow("duplicate-cross-kind-id")]
+    [DataRow("duplicate-id-field")]
+    [DataRow("missing-id")]
+    [DataRow("non-d-id")]
+    [DataRow("empty-id")]
+    [DataRow("nested-id")]
+    [DataRow("id-attribute")]
+    [DataRow("row-text")]
+    [DataRow("row-attribute")]
+    [DataRow("namespaced-field")]
+    [DataRow("specs-text")]
+    [DataRow("unexpected-spec")]
+    [DataRow("namespaced-spec")]
+    [DataRow("duplicate-spec")]
+    [DataRow("duplicate-nested-spec-value")]
+    public void Creation_skill_catalogue_validation_rejects_duplicate_and_malformed_inputs(string mutation)
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+        var context = typeof(FileSystemCharacterSourceDataResolver).GetNestedType("SourceDataContext", hidden)!;
+        var check = context.GetMethod("ValidSkillCatalogue", hidden | System.Reflection.BindingFlags.Static)!;
+        var row = new XElement("skill",
+            new XElement("id", "a0000000-0000-0000-0000-000000000001"),
+            new XElement("specs", new XElement("spec", "Urban"), new XElement("spec", "Wilderness")));
+        var knowledgeRow = new XElement("skill", new XElement("id", "b0000000-0000-0000-0000-000000000001"));
+        var active = new XElement("skills", row);
+        var knowledge = new XElement("knowledgeskills", knowledgeRow);
+        var root = new XElement("chummer", active, knowledge);
+        // Share row references so refusal must come from validation, not a projected XML mismatch.
+        bool Matches() => (bool)check.Invoke(null,
+            new object[] { root, active.Elements().ToArray(), knowledge.Elements().ToArray() })!;
+        Assert.IsTrue(Matches());
+
+        var id = row.Element("id")!;
+        var specs = row.Element("specs")!;
+        switch (mutation)
+        {
+            case "duplicate-active-container": root.Add(new XElement(active)); break;
+            case "duplicate-knowledge-container": root.Add(new XElement(knowledge)); break;
+            case "missing-active-container": active.Remove(); break;
+            case "missing-knowledge-container": knowledge.Remove(); break;
+            case "container-attribute": active.SetAttributeValue("extra", "value"); break;
+            case "container-text": active.Add(new XText("unexpected")); break;
+            case "unexpected-row": row.Name = "other"; break;
+            case "namespaced-row": row.Name = XName.Get("skill", "urn:unexpected"); break;
+            case "duplicate-row": active.Add(new XElement(row)); break;
+            case "duplicate-cross-kind-id": knowledgeRow.Element("id")!.Value = id.Value.ToUpperInvariant(); break;
+            case "duplicate-id-field": row.Add(new XElement(id)); break;
+            case "missing-id": id.Remove(); break;
+            case "non-d-id": id.Value = Guid.Parse(id.Value).ToString("N"); break;
+            case "empty-id": id.Value = Guid.Empty.ToString("D"); break;
+            case "nested-id": id.ReplaceNodes(new XElement("value", id.Value)); break;
+            case "id-attribute": id.SetAttributeValue("extra", "value"); break;
+            case "row-text": row.Add(new XText("unexpected")); break;
+            case "row-attribute": row.SetAttributeValue("extra", "value"); break;
+            case "namespaced-field": row.Add(new XElement(XName.Get("name", "urn:unexpected"), "Name")); break;
+            case "specs-text": specs.Add(new XText("unexpected")); break;
+            case "unexpected-spec": specs.Add(new XElement("other", "Other")); break;
+            case "namespaced-spec": specs.Add(new XElement(XName.Get("spec", "urn:unexpected"), "Other")); break;
+            case "duplicate-spec": specs.Add(new XElement("spec", "Urban")); break;
+            case "duplicate-nested-spec-value": specs.Add(new XElement("spec", new XElement("name", "Urban"))); break;
+            default: Assert.Fail($"Unknown mutation: {mutation}"); break;
+        }
+
+        Assert.IsFalse(Matches(), mutation);
+    }
+
+    [TestMethod]
+    public void Creation_skill_catalogue_validation_preserves_specialization_scope_and_xml_shapes()
+    {
+        const System.Reflection.BindingFlags hidden = System.Reflection.BindingFlags.NonPublic;
+        var context = typeof(FileSystemCharacterSourceDataResolver).GetNestedType("SourceDataContext", hidden)!;
+        var check = context.GetMethod("ValidSkillCatalogue", hidden | System.Reflection.BindingFlags.Static)!;
+        XElement Skill(int suffix) => new("skill", new XText(" \n"),
+            new XElement("specs", new XAttribute("metadata", "kept"), new XText(" \n"),
+                new XElement("spec", new XAttribute("metadata", "kept"), "Urban"),
+                new XElement("spec", "urban"), new XElement("spec", " Urban"),
+                new XElement("spec", new XElement(XName.Get("detail", "urn:detail"), "Wilderness"))),
+            new XElement("specs"), new XElement("specs", new XElement("spec", "Urban")),
+            new XElement("id", $"a0000000-0000-0000-0000-{suffix:D12}"));
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        var root = new XElement("chummer", new XAttribute(XNamespace.Xmlns + "xsi", xsi.NamespaceName),
+            new XAttribute(xsi + "schemaLocation", "http://www.w3.org/2001/XMLSchema skills.xsd"),
+            new XText(" \n"), new XElement("skills", Skill(1), Skill(2)),
+            new XElement("knowledgeskills", Skill(3)));
+        var active = root.Element("skills")!.Elements().ToArray();
+        var knowledge = root.Element("knowledgeskills")!.Elements().ToArray();
+        bool Matches() => (bool)check.Invoke(null, new object[] { root, active, knowledge })!;
+
+        Assert.IsTrue(Matches(), "Spec values are ordinal and unique only within each specs element.");
+        // Keep one shared row while changing only XML markup in the other projected row.
+        active[1] = new XElement(active[1]);
+        active[1].Element("specs")!.SetAttributeValue("metadata", "drift");
+        Assert.IsFalse(Matches(), "Canonical comparison must include attributes even when values agree.");
+        active[1].Element("specs")!.SetAttributeValue("metadata", "kept");
+        Assert.IsTrue(Matches(), "Each call must validate and compare the current XML again.");
+        active[1] = active[0];
+        Assert.IsFalse(Matches(), "Repeated projected references cannot replace a distinct raw row.");
+    }
+
+    [TestMethod]
     public void Creation_skill_projection_preserves_specialization_xml_bytes_and_writer_boundaries()
     {
         string root = CreateTempDirectory();

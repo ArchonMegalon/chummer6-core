@@ -130,6 +130,22 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
                 environment, current, cancellationToken), cancellationToken)
             ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
 
+    internal SessionPlayAuthority ResolveAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview, CancellationToken cancellationToken)
+        => _observations is IAmmunitionPreviewSource source
+            ? source.ReadAmmunitionPreview(owners, expected, lease, characterId, preview,
+                (workspace, sources, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, sources, true,
+                    environment, current, cancellationToken), cancellationToken)
+            : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+
+    internal SessionConditionTransferBinding ResolveContinuedAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview, CancellationToken cancellationToken)
+        => _observations is IAmmunitionPreviewSource source
+            ? source.ReadContinuedAmmunitionPreview(owners, expected, lease, characterId, preview,
+                (workspace, sources, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, sources, true,
+                    environment, current, cancellationToken), cancellationToken)
+            : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
+
     public SessionPlayAuthority Resolve(OwnerScope owner, string characterId)
     {
         Identity(owner.NormalizedValue, "owner-required");

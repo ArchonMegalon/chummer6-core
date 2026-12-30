@@ -17,6 +17,95 @@ public sealed class CharacterSr5RangedTableTests
     private static CharacterSr5RangedAttackChoice Ordinary => new("SA", "short", "", true, true, true);
 
     [TestMethod]
+    public void Ranged_skill_lookup_reads_materialized_rows_once_for_multiple_weapons()
+    {
+        using var fixture = new Fixture();
+        fixture.UseCanonicalLoadout();
+        fixture.Weapon(Second).SetElementValue("equipped", true);
+        var (owners, sheet) = fixture.ReadRangedOwners();
+        var skills = new CountedRangedSkills(sheet.Skills);
+
+        var actual = owners.RangedWeaponTests(skills, 0);
+
+        Assert.AreEqual(sheet.Skills.Count, skills.Reads,
+            "Two weapons sharing a skill must not each traverse the materialized skill rows.");
+        Assert.HasCount(2, actual!);
+        Assert.IsTrue(actual!.All(weapon => weapon.UnavailableReason is null));
+        Assert.AreEqual(JsonSerializer.Serialize(sheet.RangedWeaponTests), JsonSerializer.Serialize(actual));
+    }
+
+    [TestMethod]
+    public void Ranged_skill_lookup_keeps_exact_unique_usable_rows_and_rebuilds_each_call()
+    {
+        using var fixture = new Fixture();
+        fixture.UseCanonicalLoadout();
+        fixture.Weapon(Second).SetElementValue("equipped", true);
+        var (owners, sheet) = fixture.ReadRangedOwners();
+        var pistol = sheet.Skills.Single(skill => skill.Name == "Pistols");
+        var skills = sheet.Skills.ToList();
+        string expected = JsonSerializer.Serialize(sheet.RangedWeaponTests);
+
+        // Case variants and an unrelated unnamed row cannot shadow an exact match.
+        skills.Add(pistol with { Name = "pistols" });
+        skills.Add(pistol with { Name = null! });
+        Assert.AreEqual(expected, JsonSerializer.Serialize(owners.RangedWeaponTests(skills, 0)));
+
+        // Even an unusable second row makes the exact name ambiguous. The same
+        // list and owner graph are reused so a previous call cannot hide changes.
+        skills.Add(pistol with { Guid = Second.ToString("D"), EffectiveRating = 0 });
+        Refuses(skills);
+        skills.RemoveAt(skills.Count - 1);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(owners.RangedWeaponTests(skills, 0)));
+        skills.Add(pistol);
+        Refuses(skills);
+        skills.RemoveAll(skill => skill.Name == "Pistols");
+        Refuses(skills);
+
+        foreach (var unusable in new[]
+        {
+            pistol with { EffectiveRating = 0 },
+            pistol with { DicePool = null },
+            pistol with { UnavailableReason = "unavailable source" },
+            pistol with { Guid = Second.ToString("D") }
+        })
+        {
+            skills.Add(unusable);
+            Refuses(skills);
+            skills.RemoveAt(skills.Count - 1);
+        }
+        skills.Add(pistol);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(owners.RangedWeaponTests(skills, 0)));
+
+        void Refuses(IReadOnlyList<CharacterSheetSkillValue> rows)
+        {
+            var actual = owners.RangedWeaponTests(rows, 0);
+            Assert.HasCount(2, actual!);
+            foreach (var weapon in actual!)
+            {
+                Assert.AreEqual("A unique current trained source-governed skill is required; defaulting is unsupported.",
+                    weapon.UnavailableReason);
+                Assert.IsNull(weapon.UnpenalizedDicePool);
+            }
+        }
+    }
+
+    private sealed class CountedRangedSkills(IReadOnlyList<CharacterSheetSkillValue> rows)
+        : IReadOnlyList<CharacterSheetSkillValue>
+    {
+        internal int Reads { get; private set; }
+        public int Count => rows.Count;
+        public CharacterSheetSkillValue this[int index]
+        {
+            get { Reads++; return rows[index]; }
+        }
+        public IEnumerator<CharacterSheetSkillValue> GetEnumerator()
+        {
+            for (int i = 0; i < Count; i++) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    [TestMethod]
     public void Real_colt_source_and_two_owned_instances_require_explicit_selection()
     {
         using var fixture = new Fixture();
@@ -317,6 +406,24 @@ public sealed class CharacterSr5RangedTableTests
             Character.Add(new XElement("weapons", Owned(First, true), Owned(Second, false)));
         }
         internal CharacterSheetDerivedSection Read() => CharacterSheetDerivedQuery.Parse(Xml, Resolver);
+        internal (CharacterSheetOwnerGraph Owners, CharacterSheetDerivedSection Sheet) ReadRangedOwners()
+        {
+            var sheet = Read();
+            Assert.IsNull(sheet.UnavailableReason, sheet.UnavailableReason);
+            var context = Resolver.TryCreateContext(Xml);
+            Assert.IsNotNull(context);
+            Assert.IsTrue(context.TryResolveCareerSettingsProfile(out var settings, out _));
+            Assert.IsTrue(CharacterSheetDerivedQuery.TryMetatype(Character, context, out var metatype, out _, out var metatypeId));
+            var owners = CharacterSheetOwnerGraph.Resolve(Character, context, [], XElement.Parse(metatype),
+                XElement.Parse(settings), metatypeId, out _);
+            var pistol = sheet.Skills.Single(skill => skill.Name == "Pistols");
+            var basis = sheet.RangedWeaponTests!.Single(weapon => weapon.WeaponId == First);
+            Assert.IsNull(basis.UnavailableReason, basis.UnavailableReason);
+            Assert.IsTrue(context.TryResolveActiveSkillSource(Pistols.Element("suid")!.Value, out var source));
+            owners.RecordRangedSkill(pistol.Guid, basis.UnpenalizedDicePool!.Value, true,
+                source.SourceSkillId, source.RawSourceXml);
+            return (owners, sheet);
+        }
         public void Dispose() => Directory.Delete(Root, true);
     }
 }

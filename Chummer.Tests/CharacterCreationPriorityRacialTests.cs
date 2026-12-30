@@ -314,6 +314,60 @@ public sealed class CharacterCreationPriorityRacialTests
         }
     }
 
+    [TestMethod]
+    [DataRow("explicit-first", 450000)]
+    [DataRow("explicit-last", 450000)]
+    [DataRow("only-default", 400000)]
+    [DataRow("ambiguous-table", 0)]
+    [DataRow("ambiguous-default", 0)]
+    [DataRow("empty-table", 0)]
+    public void Priority_resource_rows_require_a_unique_matching_table_or_default(string scenario, int expected)
+    {
+        var priorities = LoadRacialData("priorities.xml");
+        var selected = priorities.Root!.Element("priorities")!.Elements("priority").Single(row =>
+            row.Element("category")?.Value == "Resources" && row.Element("value")?.Value == "A"
+            && row.Element("prioritytable")?.Value == "Standard");
+        var fallback = new XElement(selected);
+        fallback.Element("prioritytable")!.Remove();
+        fallback.Element("resources")!.Value = "400000";
+        fallback.Element("id")!.Value = "91aaeb1f-c0fb-45e2-b71f-040c85942937";
+        selected.AddAfterSelf(fallback);
+        switch (scenario)
+        {
+            case "explicit-first": break;
+            case "explicit-last":
+                fallback.Remove();
+                selected.AddBeforeSelf(fallback);
+                break;
+            case "only-default": selected.Remove(); break;
+            case "ambiguous-table": selected.AddAfterSelf(new XElement(selected)); break;
+            case "ambiguous-default":
+                selected.Remove();
+                fallback.AddAfterSelf(new XElement(fallback));
+                break;
+            case "empty-table":
+                selected.Remove();
+                fallback.Add(new XElement("prioritytable", ""));
+                break;
+            default: throw new ArgumentOutOfRangeException(nameof(scenario));
+        }
+
+        var authority = ProjectRacialData(CharacterCreationBuildMethods.Priority, priorities,
+            LoadRacialData("metatypes.xml"), LoadRacialData("qualities.xml"));
+        if (expected == 0)
+        {
+            Assert.IsFalse(authority.IsAuthoritative);
+            Assert.IsTrue(authority.Blockers.Contains(CharacterCreationPrerequisiteBlockers.PriorityRowsInvalid));
+            return;
+        }
+
+        Assert.IsTrue(authority.IsAuthoritative, string.Join(",", authority.Blockers));
+        var option = authority.Options.Single(row =>
+            row.CategoryId == CharacterCreationPriorityCategoryIds.Resources && row.Rank == "A");
+        Assert.AreEqual((decimal?)expected, option.BaseResourceNuyen);
+        Assert.AreEqual(CharacterCreationPrerequisiteAuthorityDigest.Compute(authority), authority.AuthorityDigest);
+    }
+
     private static CharacterCreationPrerequisiteAuthority ProjectRacialData(string method, XDocument priorities,
         XDocument metatypes, XDocument qualities)
     {

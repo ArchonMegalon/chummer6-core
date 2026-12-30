@@ -145,6 +145,10 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
             return Complete(context, rankWeights, [], blockers);
         }
 
+        // A rank can have both table-specific rows and a default. Keep all
+        // candidates in source order so an ambiguous match still blocks play.
+        var byCategoryAndRank = sourceRows.ToLookup(
+            row => (ReadScalar(row, "category"), ReadScalar(row, "value")));
         var options = new List<CharacterCreationPriorityOptionProjection>();
         var sourceIds = new HashSet<string>(StringComparer.Ordinal);
         // Multiple priority ranks refer to the same read-only metatype subtree.
@@ -160,22 +164,15 @@ internal static class CharacterCreationPrerequisiteAuthorityProjector
                 .Key;
             foreach (string rank in context.PriorityArray.Distinct(StringComparer.Ordinal))
             {
-                XElement[] tableMatches = sourceRows.Where(row =>
-                        string.Equals(ReadScalar(row, "category"), categoryName, StringComparison.Ordinal)
-                        && string.Equals(ReadScalar(row, "value"), rank, StringComparison.Ordinal)
-                        && string.Equals(
-                            ReadScalar(row, "prioritytable"),
-                            context.PriorityTable,
-                            StringComparison.Ordinal))
+                var candidates = byCategoryAndRank[(categoryName, rank)];
+                XElement[] tableMatches = candidates.Where(row => string.Equals(
+                        ReadScalar(row, "prioritytable"),
+                        context.PriorityTable,
+                        StringComparison.Ordinal))
                     .Take(2)
                     .ToArray();
                 XElement[] matches = tableMatches.Length == 0
-                    ? sourceRows.Where(row =>
-                            string.Equals(ReadScalar(row, "category"), categoryName, StringComparison.Ordinal)
-                            && string.Equals(ReadScalar(row, "value"), rank, StringComparison.Ordinal)
-                            && row.Elements("prioritytable").Count() == 0)
-                        .Take(2)
-                        .ToArray()
+                    ? candidates.Where(row => row.Element("prioritytable") is null).Take(2).ToArray()
                     : tableMatches;
                 if (matches.Length != 1
                     || !TryProjectOption(
