@@ -67,5 +67,20 @@ public interface IWorkspacePlayEquipmentObservation : IWorkspaceCurrentWeaponsSn
 public abstract class WorkspaceAmmunitionPreviewRead : IDisposable
 {
     internal WorkspaceAmmunitionPreviewRead() { }
+
+    /// <summary>Consume the original equipment offer for this display instead of a single read.</summary>
+    public virtual WorkspaceAmmunitionPreviewDisplay OpenDisplay() =>
+        throw new InvalidOperationException("A fresh Play equipment observation is required.");
+
+    public abstract void Dispose();
+}
+
+/// <summary>Owned by one unchanged Play equipment frame. Dispose on refresh or departure.</summary>
+public abstract class WorkspaceAmmunitionPreviewDisplay : IDisposable
+{
+    internal WorkspaceAmmunitionPreviewDisplay() { }
+
+    /// <summary>One read per explicit request. No lease, write permission or saved result is reused.</summary>
+    public abstract WorkspaceAmmunitionPreviewRead BeginRead();
     public abstract void Dispose();
 }

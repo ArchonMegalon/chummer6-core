@@ -11,11 +11,25 @@ public sealed partial class FileWorkspaceStore
 {
     private sealed class EquipmentCalculation(FileWorkspaceStore store, IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, CharacterWorkspaceId id, string path, string digest, string? slot, DateTimeOffset timestamp,
-        CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation calculation) : WorkspaceAmmunitionPreviewRead
+        CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation calculation,
+        EquipmentDisplay? display = null) : WorkspaceAmmunitionPreviewRead
     {
         private CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation? pending = calculation;
 
-        public override void Dispose() => Interlocked.Exchange(ref pending, null)?.Dispose();
+        public override void Dispose()
+        {
+            Interlocked.Exchange(ref pending, null)?.Dispose();
+            display?.Release(this);
+        }
+
+        public override WorkspaceAmmunitionPreviewDisplay OpenDisplay()
+        {
+            // A read issued by a display can never seed another display.
+            if (display is not null) throw WorkspacePrivateRuleSourceClosure.Rejected();
+            var seed = Interlocked.Exchange(ref pending, null) ?? throw WorkspacePrivateRuleSourceClosure.Rejected();
+            return new EquipmentDisplay(seed, (copy, source) => new EquipmentCalculation(
+                store, owners, expected, id, path, digest, slot, timestamp, copy, source));
+        }
 
         internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation Take(
             FileWorkspaceStore currentStore, IOwnerContextLeaseAccessor currentOwners, OwnerContextStamp currentOwner,
@@ -29,6 +43,45 @@ public sealed partial class FileWorkspaceStore
                 throw WorkspacePrivateRuleSourceClosure.Rejected();
             }
             return Interlocked.Exchange(ref pending, null) ?? throw WorkspacePrivateRuleSourceClosure.Rejected();
+        }
+    }
+
+    private sealed class EquipmentDisplay(
+        CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation seed,
+        Func<CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation,
+            EquipmentDisplay, EquipmentCalculation> issue) : WorkspaceAmmunitionPreviewDisplay
+    {
+        private readonly object gate = new();
+        private EquipmentCalculation? active;
+        private bool retired;
+
+        public override WorkspaceAmmunitionPreviewRead BeginRead()
+        {
+            lock (gate)
+            {
+                if (retired || active is not null) throw WorkspacePrivateRuleSourceClosure.Rejected();
+                // Each new read will still pass through Take, AcceptEquipment and
+                // Bind under new leases. Never recycle a failed or cancelled read.
+                return active = issue(seed.CopyForPreview(), this);
+            }
+        }
+
+        internal void Release(EquipmentCalculation read)
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(active, read)) active = null;
+            }
+        }
+
+        public override void Dispose()
+        {
+            lock (gate)
+            {
+                retired = true;
+                seed.Dispose();
+                active?.Dispose();
+            }
         }
     }
 
