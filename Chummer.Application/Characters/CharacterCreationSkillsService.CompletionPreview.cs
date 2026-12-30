@@ -57,8 +57,19 @@ public sealed partial class CharacterCreationSkillsService
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentNullException.ThrowIfNull(attributeAllocations);
         cancellationToken.ThrowIfCancellationRequested();
-        inputs = JsonSerializer.Deserialize<CharacterCreationSkillsCompletionInputs>(
-            JsonSerializer.SerializeToUtf8Bytes(inputs))!;
+        return PrepareDetachedCompletionPreview(DetachCompletionInputs(inputs), attributeAllocations, cancellationToken);
+    }
+
+    private static CharacterCreationSkillsCompletionInputs DetachCompletionInputs(CharacterCreationSkillsCompletionInputs inputs)
+        => JsonSerializer.Deserialize<CharacterCreationSkillsCompletionInputs>(JsonSerializer.SerializeToUtf8Bytes(inputs))!;
+
+    // Both entry points take a private snapshot before enumerating caller-owned selections.
+    // Validate and price against that one snapshot, including its original authority binding.
+    private static CharacterCreationFoundationResult<CompletionPreviewSession> PrepareDetachedCompletionPreview(
+        CharacterCreationSkillsCompletionInputs inputs,
+        IReadOnlyList<CharacterCreationAttributeAllocation> attributeAllocations,
+        CancellationToken cancellationToken)
+    {
         attributeAllocations = attributeAllocations.ToArray();
         if (!IsValidCompletionInputs(inputs))
             return Blocked<CompletionPreviewSession>(CharacterCreationFoundationOutcomes.Blocked,

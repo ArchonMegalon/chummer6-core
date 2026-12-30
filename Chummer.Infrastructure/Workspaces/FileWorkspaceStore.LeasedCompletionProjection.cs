@@ -110,6 +110,23 @@ public sealed partial class FileWorkspaceStore
             return calculation.Bind(recovery, authority, receipt, cancellationToken);
         }
 
+        // The opening is still under the same owner and workspace leases. Only
+        // detached calculation bytes can move, never a record, recovery or lease.
+        internal void OfferToPlay(CurrentDisplayObservation6178 display, WorkspaceStoredDocument saved,
+            PersistedWorkspaceRecord outerRecord)
+        {
+            if (disposed || disabled || mutationOwnerIsCurrent is not null || thread != Environment.CurrentManagedThreadId
+                || calculation is not { HasProjection: true } ready || readRecord is null || readRecovery is null
+                || saved.Id != id || incarnation is null || saved.LocalHistory?.IncarnationId != incarnation
+                || saved.ContentRevision != saved.SavedRevision || saved.ContentRevision != readRecord.ContentRevision
+                || readRecord.SavedRevision != saved.SavedRevision || slot != ReadContinuationSlotUnderLease(path)
+                || saved.LastUpdatedUtc.UtcDateTime != File.GetLastWriteTimeUtc(path)) return;
+            var metadata = WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord;
+            string digest = CharacterCreationFinalizationDigest.Compute(readRecord, metadata);
+            if (digest != CharacterCreationFinalizationDigest.Compute(outerRecord, metadata)) return;
+            if (display.AcceptPlayCalculation(digest, slot, saved.LastUpdatedUtc, ready)) calculation = null;
+        }
+
         private IOException Refuse()
         {
             Dispose();

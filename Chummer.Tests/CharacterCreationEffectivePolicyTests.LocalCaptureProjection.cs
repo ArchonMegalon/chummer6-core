@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Chummer.Application.Characters;
 using Chummer.Application.Session;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Session;
 using Chummer.Contracts.Workspaces;
@@ -14,6 +15,95 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    [DataRow("equipment")]
+    [DataRow("source")]
+    [DataRow("refused")]
+    [DataRow("cancel")]
+    public void Play_equipment_opening_revalidates_current_sources_and_ends_after_one_request(string scenario)
+    {
+        using var context = DisplayReceiptHistoryContext4975(false);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, false);
+        var owners = prepared.Owners;
+        RetainLeasedProjection(context, owners, context.Queries);
+        var committed = PersistedBytes925(context);
+        var source = new WorkspaceSessionPlaySource(store, context.Resolver);
+        var marker = new SessionPlayAuthority(
+            new(owners.Current.NormalizedValue,
+                new(context.WorkspaceId.Value, "completed", "sr5", "test-runtime"), "source", "authority"),
+            [], null!, false, [], []);
+        int replays = 0, validations = 0, calls = 0;
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++, _ => { });
+        using var observation = BeginDisplayReceiptHistory4975(context, store, owners);
+        var display = observation as IWorkspacePlayEquipmentObservation;
+        Assert.IsNotNull(display);
+        using var cancellation = new CancellationTokenSource();
+        bool Open() => DisplayLease4975(owners, lease =>
+            display.ObservePlayOpening(owners, owners.Capture(), lease, context.WorkspaceId, () =>
+            {
+                calls++;
+                Assert.AreSame(marker, source.ReadInitial(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                    (saved, _, environment, _) =>
+                    {
+                        Assert.AreEqual(context.WorkspaceId, saved.Id);
+                        Assert.IsFalse(string.IsNullOrEmpty(environment));
+                        return marker;
+                    }));
+                if (scenario == "cancel") cancellation.Cancel();
+                return scenario != "refused";
+            }, cancellation.Token));
+
+        if (scenario == "cancel") Assert.ThrowsExactly<OperationCanceledException>(() => Open());
+        else Assert.AreEqual(scenario != "refused", Open());
+        Assert.AreEqual(1, calls);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(1, validations);
+        Assert.AreEqual(0, owners.ActiveLeases);
+        var path = LeasedProjectionSource(context, prepared, current: false);
+        byte[] sourceBytes = File.ReadAllBytes(path);
+        var writeTime = File.GetLastWriteTimeUtc(path);
+        try
+        {
+            if (scenario == "source")
+            {
+                var altered = sourceBytes.ToArray();
+                altered[^1] ^= 1;
+                File.WriteAllBytes(path, altered);
+                File.SetLastWriteTimeUtc(path, writeTime);
+            }
+            var result = DisplayLease4975(owners, lease => display.GetWeaponsSnapshot(lease));
+            if (scenario == "equipment")
+            {
+                Assert.IsTrue(result.Success, result.Error);
+                Assert.AreEqual(context.WorkspaceId, result.Value!.Snapshot.Id);
+                Assert.AreEqual(prepared.Original.ContentRevision + 1, result.Value.Snapshot.ContentRevision);
+                Assert.AreEqual(0, result.Value.Weapons.Count);
+                Assert.AreEqual(2, validations, "The equipment read must independently validate the runner.");
+            }
+            else
+            {
+                Assert.IsFalse(result.Success);
+                Assert.IsNull(result.Value);
+            }
+        }
+        finally
+        {
+            if (scenario == "source")
+            {
+                File.WriteAllBytes(path, sourceBytes);
+                File.SetLastWriteTimeUtc(path, writeTime);
+            }
+        }
+        // Even restored bytes cannot revive a retired observation.
+        Assert.IsFalse(DisplayLease4975(owners, lease => display.GetWeaponsSnapshot(lease)).Success);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(0, owners.ActiveLeases);
+        AssertPersistedBytes925(context, committed);
+        writes.AssertSingleSaveAttempt(prepared);
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]

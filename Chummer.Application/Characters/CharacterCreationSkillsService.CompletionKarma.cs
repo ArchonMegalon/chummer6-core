@@ -1,7 +1,6 @@
 using Chummer.Contracts.Characters;
 using System.Xml;
 using System.Xml.Linq;
-using System.Text.Json;
 
 namespace Chummer.Application.Characters;
 
@@ -57,9 +56,11 @@ public sealed partial class CharacterCreationSkillsService
                 ? session.Preview(allocations, groups, cancellationToken, completeTrace: completeTrace)
                 : new(point.Outcome, null, point.Blockers);
         }
-        inputs = JsonSerializer.Deserialize<CharacterCreationSkillsCompletionInputs>(JsonSerializer.SerializeToUtf8Bytes(inputs))!;
+        inputs = DetachCompletionInputs(inputs);
         purchases = purchases.ToArray();
-        var prepared = PrepareCompletionPreview(inputs, attributes, cancellationToken);
+        ArgumentNullException.ThrowIfNull(attributes, "attributeAllocations");
+        cancellationToken.ThrowIfCancellationRequested();
+        var prepared = PrepareDetachedCompletionPreview(inputs, attributes, cancellationToken);
         if (prepared.Value is null) return new(prepared.Outcome, null, prepared.Blockers);
         if (!IsCompletionPurchaseShapeValid(purchases))
             return Blocked<CharacterCreationAttributeSkillsPreview>(CharacterCreationFoundationOutcomes.Invalid,

@@ -11,11 +11,12 @@ internal static class CharacterPhysicalRoutineEffectBoundary3828
     internal static string? UnsupportedReason(XElement root, CharacterSheetOwnerGraph? provenOwners5701 = null)
         => Inspect(root, type => provenOwners5701?.ConsumesPhysicalNonAttack5701(root, type) == true);
 
-    // Custody retains the source-proven hand flag without evaluating an attack.
+    // Custody retains source-proven hand and native Matrix grants without evaluating an attack.
     // Keep the shared attack checks on their existing effect policy.
     internal static string? UnsupportedCustodyReason5701(XElement root, CharacterSheetOwnerGraph provenOwners5701)
         => Inspect(root, type => provenOwners5701.ConsumesPhysicalNonAttack5701(root, type)
-            || provenOwners5701.AllowsAmmunitionCustodyEffect5701(root, type));
+            || provenOwners5701.AllowsAmmunitionCustodyEffect5701(root, type),
+            row => provenOwners5701.ConsumesTechnomancerCustody12589(root, row));
 
     // Diagnostic preflight only. Classified source channels still require the private
     // graph in ProjectAmmunition5701 before any attack or round state is returned.
@@ -26,7 +27,8 @@ internal static class CharacterPhysicalRoutineEffectBoundary3828
         => Inspect(root, type => type == "FriendsInHighPlaces"
             || CharacterSheetOwnerGraph.HasPhysicalNonAttackConsumer5701(type));
 
-    private static string? Inspect(XElement root, Func<string, bool> consumedNonAttack)
+    private static string? Inspect(XElement root, Func<string, bool> consumedNonAttack,
+        Func<XElement, bool>? consumedCustody = null)
     {
         if (root.Descendants("limitmodifier").Any()
             || root.Elements().Any(e => (e.Name.LocalName is "sustained" or "sustainedspells" or "drugs") && e.HasElements))
@@ -34,6 +36,9 @@ internal static class CharacterPhysicalRoutineEffectBoundary3828
         foreach (var row in root.Descendants("improvement"))
         {
             string type = row.Element("improvementttype")?.Value ?? "";
+            // Only custody can use this exact native owner/consumer proof. The
+            // generic attack path still refuses contextual Matrix skill rows.
+            if (consumedCustody?.Invoke(row) == true) continue;
             // Attribute and SkillModifier channels are already in the actual sheet
             // pool. Initiative channels are source-proven by that same sheet and
             // do not change this first ordinary shot. DisableQuality is resolved

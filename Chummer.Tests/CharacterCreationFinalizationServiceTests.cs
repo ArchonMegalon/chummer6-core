@@ -1,10 +1,12 @@
 using Chummer.Application.Characters;
 using Chummer.Application.LifeModules;
+using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.LifeModules;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
+using Chummer.Contracts.Session;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
@@ -1400,6 +1402,471 @@ public sealed class CharacterCreationFinalizationServiceTests
         Assert.AreEqual(confirmed.Value!.ReceiptDigest, cold.Finalizer.Confirm(command).Value!.ReceiptDigest);
         Assert.AreEqual(after.ContentRevision, cold.Store.Get(context.WorkspaceId).Value!.ContentRevision);
         Assert.AreEqual(after.Document.Content, cold.Store.Get(context.WorkspaceId).Value!.Document.Content);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_initial_round_retains_grants_and_conditional_attack_gate(string method)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method);
+        var (root, grants) = NativeTechnomancerAmmunition12589(context);
+        string before = root.ToString(SaveOptions.DisableFormatting);
+        var diagnostics = new List<SessionPlayDiagnostic>();
+        var sheet = CharacterSheetDerivedQuery.ParsePhysicalAmmunition5701(before, context.Resolver,
+            diagnostics, out _, out var states, out var custody, grants);
+        Assert.IsNull(sheet.UnavailableReason, sheet.UnavailableReason);
+        Assert.IsNotNull(custody, string.Join(",", diagnostics.Select(row => row.Code)));
+        Assert.HasCount(1, states);
+        var weapon = custody.Weapons.Single();
+        var ammo = custody.Inventory.Single();
+        Assert.AreEqual(0, weapon.LoadedRounds);
+        Assert.AreEqual(ammo.TotalRounds, ammo.AvailableRounds);
+        Assert.IsTrue(sheet.MatrixDevices!.Single().Active);
+        var conditional = sheet.RuleModifiers!.Single(row => row.Kind == CharacterSheetRuleModifierKind.ConditionalSkill);
+        Assert.AreEqual("Computer", conditional.Target);
+        Assert.AreEqual("Matrix Perception", conditional.Condition);
+        Assert.AreEqual(2m, conditional.Value);
+        Assert.AreEqual(Guid.Parse(root.Element("qualities")!.Elements("quality")
+            .Single(row => row.Element("sourceid")!.Value == "c4b35412-bd91-45b4-b428-29da7edd5ff4")
+            .Element("guid")!.Value), conditional.OwnerId);
+        Assert.IsTrue(sheet.Skills.Where(row => row.Name == "Computer").All(row => row.DicePool is null));
+        Assert.IsNotNull(CharacterPhysicalRoutineEffectBoundary3828.UnsupportedReason(root));
+        Assert.IsNotNull(CharacterPhysicalRoutineEffectBoundary3828.UnsupportedShape5701(root));
+        Assert.AreEqual(before, root.ToString(SaveOptions.DisableFormatting));
+
+        // Execute the same reducer and native clip representation as the initial
+        // ammunition loader, then require a fresh complete owner/source read.
+        var transfer = new SessionPlayAmmoTransfer(SessionPlayAmmoTransferKind.Reload, weapon.WeaponId,
+            ammo.GearId, weapon.Feeds.Single().Id, 1, states.Single().Revision, custody.Revision);
+        var transferred = SessionPlayAmmunitionReducer.Transfer(custody,
+            states.ToDictionary(row => row.Identity.WeaponId.ToString("D")), transfer,
+            CharacterCreationFinalizationDigest.ComputeUtf8("native-technomancer-first-round"));
+        var loaded = new XElement(root);
+        var savedWeapon = loaded.Element("weapons")!.Element("weapon")!;
+        savedWeapon.Element("clips")?.Remove();
+        savedWeapon.Add(new XElement("clips", new XElement("clip",
+            new XElement("id", ammo.GearId.ToString("D")), new XElement("count", 1))));
+        string loadedBefore = loaded.ToString(SaveOptions.DisableFormatting);
+        var loadedStates = SessionPlayWeaponAuthority.ResolveForPhysicalRoutine3828(loaded, loadedBefore,
+            context.Resolver, diagnostics, out var verified, grants);
+        Assert.IsNotNull(verified, string.Join(",", diagnostics.Select(row => row.Code)));
+        Assert.HasCount(1, loadedStates);
+        Assert.AreEqual(1, verified.Weapons.Single().LoadedRounds);
+        Assert.AreEqual(ammo.GearId, loadedStates.Single().Identity.AmmoGearId);
+        Assert.AreEqual(transferred.Inventory.Single().AvailableRounds, verified.Inventory.Single().AvailableRounds);
+        Assert.AreEqual(ammo.TotalRounds - 1, verified.Inventory.Single().AvailableRounds);
+        Assert.AreEqual(loadedBefore, loaded.ToString(SaveOptions.DisableFormatting));
+        CollectionAssert.AreEqual(root.Element("improvements")!.Elements().Select(row => row.ToString()).ToArray(),
+            loaded.Element("improvements")!.Elements().Select(row => row.ToString()).ToArray());
+        Assert.IsNotNull(CharacterPhysicalRoutineEffectBoundary3828.UnsupportedShape5701(loaded));
+    }
+
+    [TestMethod]
+    public void Native_technomancer_custody_refuses_changed_dormant_foreign_and_unproven_effects()
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer");
+        var (original, grants) = NativeTechnomancerAmmunition12589(context);
+        foreach (var (name, change) in new (string, Action<XElement>)[]
+        {
+            ("dormant-persona", root => Persona(root).SetElementValue("active", "False")),
+            ("unequipped-persona", root => Persona(root).SetElementValue("equipped", "False")),
+            ("foreign-parent", root => Persona(root).SetElementValue("parentid", Guid.NewGuid().ToString("D"))),
+            ("forged-device", root => Persona(root).SetElementValue("firewall", "99")),
+            ("foreign-owner", root => Effect(root, "Skill").SetElementValue("sourcename", Guid.NewGuid().ToString("D"))),
+            ("conditional-tab", root => Effect(root, "SpecialTab").SetElementValue("condition", "Matrix Perception")),
+            ("other-condition", root => Effect(root, "Skill").SetElementValue("condition", "Physical Attack")),
+            ("other-skill", root => Effect(root, "Skill").SetElementValue("improvedname", "Pistols")),
+            ("dormant-effect", root => Effect(root, "Skill").SetElementValue("enabled", "0")),
+            ("unsupported-effect", root => Effect(root, "Gear").SetElementValue("improvementttype", "UnconsumedEffect")),
+            ("duplicate-effect", root => root.Element("improvements")!.Add(new XElement(Effect(root, "Gear")))),
+            ("duplicate-persona", root => root.Element("gears")!.Add(new XElement(Persona(root)))),
+            ("career", root => root.SetElementValue("created", "True")),
+            ("sr6", root => root.SetElementValue("gameedition", "SR6"))
+        })
+        {
+            var changed = new XElement(original);
+            change(changed);
+            Refuse(changed, grants, name);
+        }
+        Refuse(original, null, "missing-native-priority-proof");
+
+        void Refuse(XElement root, CharacterCreationPriorityGrantAuthority3563? proof, string name)
+        {
+            string before = root.ToString(SaveOptions.DisableFormatting);
+            var states = SessionPlayWeaponAuthority.ResolveForPhysicalRoutine3828(root, before,
+                context.Resolver, new List<SessionPlayDiagnostic>(), out var custody, proof);
+            Assert.IsNull(custody, name);
+            Assert.HasCount(0, states, name);
+            Assert.AreEqual(before, root.ToString(SaveOptions.DisableFormatting), name);
+        }
+        static XElement Persona(XElement root) => root.Element("gears")!.Elements("gear")
+            .Single(row => row.Element("sourceid")!.Value == "73b55822-dfb8-48f5-8ff8-37ef498ab9ef");
+        static XElement Effect(XElement root, string type) => root.Element("improvements")!.Elements("improvement")
+            .Single(row => row.Element("improvementttype")!.Value == type);
+    }
+
+    [TestMethod]
+    [DataRow("condition", "Physical Attack")]
+    [DataRow("condition", "career")]
+    [DataRow("name", "Pistols")]
+    [DataRow("bonus", "3")]
+    public void Native_technomancer_custody_refuses_other_source_proven_conditional_grants(string field, string value)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", prepareSource: directory =>
+        {
+            string path = Path.Combine(directory, "data", "qualities.xml");
+            var source = XDocument.Load(path);
+            source.Descendants("quality").Single(row => row.Element("id")?.Value == "c4b35412-bd91-45b4-b428-29da7edd5ff4")
+                .Element("bonus")!.Element("specificskill")!.SetElementValue(field, value);
+            source.Save(path);
+        });
+        var (root, grants) = NativeTechnomancerAmmunition12589(context);
+        string before = root.ToString(SaveOptions.DisableFormatting);
+        var sheet = CharacterSheetDerivedQuery.ParsePhysicalAmmunition5701(before, context.Resolver,
+            new List<SessionPlayDiagnostic>(), out _, out var states, out var custody, grants);
+        Assert.IsNull(sheet.UnavailableReason, sheet.UnavailableReason);
+        Assert.IsNotNull(sheet.RuleModifiers!.Single(row => row.Kind == CharacterSheetRuleModifierKind.ConditionalSkill));
+        Assert.IsNull(custody, "A reconciled native source still needs the exact supported custody semantics.");
+        Assert.HasCount(0, states);
+        Assert.AreEqual(before, root.ToString(SaveOptions.DisableFormatting));
+    }
+
+    [TestMethod]
+    public void Native_technomancer_custody_refuses_stale_native_grant_source()
+    {
+        string sourcePath = "";
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer",
+            prepareSource: directory => sourcePath = Path.Combine(directory, "data", "qualities.xml"));
+        var (root, grants) = NativeTechnomancerAmmunition12589(context);
+        string xml = root.ToString(SaveOptions.DisableFormatting);
+        Assert.HasCount(1, SessionPlayWeaponAuthority.ResolveForPhysicalRoutine3828(root, xml,
+            context.Resolver, new List<SessionPlayDiagnostic>(), out var before, grants));
+        Assert.IsNotNull(before);
+        var source = XDocument.Load(sourcePath);
+        source.Descendants("quality").Single(row => row.Element("id")?.Value == "c4b35412-bd91-45b4-b428-29da7edd5ff4")
+            .Element("bonus")!.Element("specificskill")!.Element("bonus")!.Value = "3";
+        source.Save(sourcePath);
+        Assert.HasCount(0, SessionPlayWeaponAuthority.ResolveForPhysicalRoutine3828(root, xml,
+            context.Resolver, new List<SessionPlayDiagnostic>(), out var after, grants));
+        Assert.IsNull(after);
+        Assert.AreEqual(xml, root.ToString(SaveOptions.DisableFormatting));
+    }
+
+    private static (XElement Root, CharacterCreationPriorityGrantAuthority3563 Grants)
+        NativeTechnomancerAmmunition12589(ReadyContext context)
+    {
+        var observation = context.Store.Get(context.WorkspaceId).Value!;
+        Assert.IsTrue(CharacterCreationFinalizationProjector.TryProjectContactInputs(observation,
+            ResolveCarryoverPolicy(context), out string xml, out var blockers), string.Join(",", blockers));
+        var root = XElement.Parse(xml);
+        Assert.AreEqual("False", root.Element("created")!.Value);
+        var source = context.Resolver.TryCreateContext(xml)!;
+        var grants = CharacterCreationPriorityGrantAuthority3563.Capture(observation, source);
+        Assert.IsNotNull(grants);
+        Assert.IsTrue(source.TryResolveCreationLoadoutAuthority(out var loadout));
+        var pistol = loadout.Options.Single(row => row.SourceId == Guid.Parse("676660a2-3320-4b4a-acaf-f645f2ba6cd7"));
+        Assert.IsTrue(CharacterCreationLoadoutRules.TryProjectBasket(new([new(pistol.OptionId)], []), loadout,
+            out var weapons, out _, out var weaponBlockers), string.Join(",", weaponBlockers));
+        string seed = CharacterCreationFinalizationDigest.ComputeUtf8("native-technomancer-custody-fixture");
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryBuildGraph(weapons, seed, out var savedWeapons, out _));
+        root.Element("weapons")?.Remove();
+        root.Add(new XElement("weapons", savedWeapons));
+        Assert.IsTrue(source.TryResolveCreationGearAuthority(out var gear));
+        var ammunition = gear.Options.Single(row => row.SourceId == Guid.Parse("b2a0b340-c793-4322-8422-8b03d18a6fae"));
+        Assert.IsTrue(CharacterCreationGearRules.TryProjectBasket([new(ammunition.OptionId, 7)], gear,
+            ammunition.PackageCost * 7, out var lines, out _, out var ammoBlockers), string.Join(",", ammoBlockers));
+        Assert.IsTrue(CharacterCreationLegacySourceProjector.TryBuildGear(lines.Single(), seed, out var savedAmmo));
+        savedAmmo.SetElementValue("extra", pistol.Category);
+        root.Element("gears")!.Add(savedAmmo);
+        return (root, grants);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_mechanics_executes_matrix_perception_without_ordinary_computer_bonus(string method)
+    {
+        AssertNativeTechnomancerMatrixPerception(method, paidComputer: false);
+    }
+
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen)]
+    public void Native_technomancer_mechanics_executes_matrix_perception_with_paid_computer(string method)
+    {
+        AssertNativeTechnomancerMatrixPerception(method, paidComputer: true);
+    }
+
+    private static string[] TechnomancerGrants(bool includeComputer) =>
+        ["Compiling", "Cybercombat", includeComputer ? "Computer" : "Decompiling"];
+
+    private static void AssertNativeTechnomancerMatrixPerception(string method, bool paidComputer)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", buildMethod: method,
+            talentSkillNames: TechnomancerGrants(includeComputer: !paidComputer));
+        var fixture = TechnomancerMechanicsFixture(context);
+        AssertTechnomancerMechanicsCoverage(fixture.Review, true);
+        string graphBefore = fixture.Graph.ToString(SaveOptions.DisableFormatting);
+        Assert.IsTrue(EvaluateTechnomancerMechanics(fixture, fixture.Graph, out var calculation));
+        Assert.AreEqual(graphBefore, fixture.Graph.ToString(SaveOptions.DisableFormatting));
+        var computer = calculation!.Skills.Single(row => row.Kind == CharacterCreationSkillKinds.Active && row.Name == "Computer");
+        var projectedComputer = fixture.Review.Skills!.Skills.Single(row =>
+            row.Kind == CharacterCreationSkillKinds.Active && row.Name == "Computer");
+        Assert.AreEqual(paidComputer ? 2 : 4, computer.LearnedRating);
+        Assert.AreEqual(paidComputer ? 0 : 4, projectedComputer.GrantedRating);
+        Assert.AreEqual(paidComputer ? 2 : 0, projectedComputer.PointCost);
+        var grants = fixture.Review.Skills.Skills.Where(row => row.GrantedRating > 0).ToArray();
+        Assert.HasCount(3, grants);
+        Assert.IsTrue(grants.All(row => row.Rating == 4 && row.GrantedRating == 4 && row.PointCost == 0));
+        var attributes = fixture.Review.Skills!.Attributes.Attributes.ToDictionary(row => row.AttributeId, row => row.Current);
+        Assert.AreNotEqual(attributes["LOG"], attributes["INT"], "The contextual action must use Intuition, not Computer's default Logic.");
+        Assert.AreEqual("LOG", computer.Attribute);
+        Assert.AreEqual(0, computer.Action.DiceModifier);
+        Assert.AreEqual(attributes["LOG"] + computer.LearnedRating, computer.Action.DicePool);
+        var effect = calculation.Effects.Single(row => row.Consumer == "matrix-perception");
+        Assert.AreEqual("Skill", effect.Type);
+        var findings = (IReadOnlyList<CharacterCreationRoleFinding>)effect.Result;
+        Assert.IsTrue(findings.All(row => row.State == CharacterCreationRoleFindingState.AssessedPass));
+        Assert.AreEqual((decimal?)(attributes["INT"] + computer.LearnedRating + 2),
+            findings.Single(row => row.Code == "routine-action-pool").Actual);
+        Assert.AreEqual((decimal?)attributes["LOG"], findings.Single(row => row.Code == "routine-action-limit").Actual);
+        Assert.AreEqual((decimal?)attributes["RES"], findings.Single(row => row.Code == "living-persona:devicerating").Actual);
+        Assert.HasCount(fixture.Graph.Element("improvements")!.Elements().Count(), calculation.Effects);
+        Assert.AreEqual(calculation.Effects.Count, calculation.Effects.Select(row => row.Index).Distinct().Count());
+
+        // Only mechanics coverage is asserted. The independent policy verdict
+        // remains required; no sheet, custody or graph probe authorizes Finish.
+        Assert.IsFalse(fixture.Review.CompleteAssessment!.SatisfiesComplete);
+        CollectionAssert.AreEqual(new[] { CharacterCreationEffectivePolicyContext.CoverageUnavailable }, fixture.Review.Blockers.ToArray());
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+            fixture.Prepared.Execution.ExportPrivateInputs(), fixture.Prepared.Inputs.RuleSourceCaptureDigest!, out var restored));
+        var cold = CharacterCreationCompletionReviewService.Review(fixture.Prepared.Inputs, fixture.Review.Request,
+            ruleSources: new(restored!, context.Queries)).Value!;
+        AssertTechnomancerMechanicsCoverage(cold, true);
+        CollectionAssert.AreEqual(TechnomancerMechanicsRows(fixture.Review).Select(row => row.EvaluationDigest).ToArray(),
+            TechnomancerMechanicsRows(cold).Select(row => row.EvaluationDigest).ToArray());
+        Assert.AreEqual(fixture.ObservationDigest, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
+    }
+
+    [TestMethod]
+    public void Native_technomancer_mechanics_refuses_changed_reordered_unmatched_and_unbound_graphs()
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer",
+            talentSkillNames: TechnomancerGrants(includeComputer: true));
+        var fixture = TechnomancerMechanicsFixture(context);
+        Assert.IsTrue(EvaluateTechnomancerMechanics(fixture, fixture.Graph, out _), "First require actual baseline execution.");
+        string before = fixture.Graph.ToString(SaveOptions.DisableFormatting);
+        foreach (var (name, change) in new (string, Action<XElement>)[]
+        {
+            ("ordinary-computer-bonus", root => Conditional(root).SetElementValue("condition", "")),
+            ("other-condition", root => Conditional(root).SetElementValue("condition", "Physical Attack")),
+            ("changed-value", root => Conditional(root).SetElementValue("val", "3")),
+            ("rating-bonus", root => Conditional(root).SetElementValue("addtorating", "1")),
+            ("other-skill", root => Conditional(root).SetElementValue("improvedname", "Pistols")),
+            ("missing-effect-owner", root => Conditional(root).Element("sourcename")!.Remove()),
+            ("duplicate-effect-owner", root =>
+            {
+                var conditional = Conditional(root);
+                conditional.Add(new XElement(conditional.Element("sourcename")!));
+            }),
+            ("foreign-owner", root => Conditional(root).SetElementValue("sourcename", Guid.Empty.ToString("D"))),
+            ("unrelated-owner", root =>
+            {
+                var unrelated = new XElement(root.Element("qualities")!.Elements("quality").Single());
+                string id = CharacterCreationFinalizationProjector.StableGuid("unrelated-technomancer-owner").ToString("D");
+                unrelated.SetElementValue("guid", id);
+                root.Element("qualities")!.Add(unrelated);
+                Conditional(root).SetElementValue("sourcename", id);
+            }),
+            ("foreign-source", root => Conditional(root).SetElementValue("improvementsource", "Custom")),
+            ("disabled", root => Conditional(root).SetElementValue("enabled", "0")),
+            ("missing-conditional", root => Conditional(root).Remove()),
+            ("duplicate-conditional", root => root.Element("improvements")!.Add(new XElement(Conditional(root)))),
+            ("reordered-chain", root => { var row = Conditional(root); row.Remove(); root.Element("improvements")!.AddFirst(row); }),
+            ("unsupported", root => Conditional(root).SetElementValue("improvementttype", "UnconsumedEffect")),
+            ("missing-tab", root => root.Element("improvements")!.Elements().Single(row => row.Element("improvementttype")?.Value == "SpecialTab").Remove()),
+            ("missing-chain", root => root.Element("improvements")!.RemoveNodes()),
+            ("missing-owner", root => root.Element("qualities")!.RemoveNodes()),
+            ("foreign-parent", root => Persona(root).SetElementValue("parentid", Guid.Empty.ToString("D"))),
+            ("changed-persona", root => Persona(root).SetElementValue("dataprocessing", "99")),
+            ("inactive-persona", root => Persona(root).SetElementValue("active", "False")),
+            ("unequipped-persona", root => Persona(root).SetElementValue("equipped", "False")),
+            ("missing-persona", root => Persona(root).Remove()),
+            ("duplicate-persona", root => root.Element("gears")!.Add(new XElement(Persona(root)))),
+            ("sr6", root => root.SetElementValue("gameedition", "SR6")),
+            ("career", root => root.SetElementValue("created", "True"))
+        })
+        {
+            var changed = new XElement(fixture.Graph);
+            change(changed);
+            string unchanged = changed.ToString(SaveOptions.DisableFormatting);
+            Assert.IsFalse(EvaluateTechnomancerMechanics(fixture, changed, out var rejected), name);
+            Assert.IsNull(rejected, name);
+            Assert.AreEqual(unchanged, changed.ToString(SaveOptions.DisableFormatting), name);
+        }
+        Assert.IsFalse(Mechanics695Execution.TryEvaluateGraph(fixture.Graph, fixture.Review.Skills!, fixture.Prepared.Inputs.Skills.Authority,
+            fixture.Review.UpstreamBudget!.Qualities.Qualities, fixture.Consumers, fixture.Seed, out var missingBinding));
+        Assert.IsNull(missingBinding);
+        Assert.IsFalse(Mechanics695Execution.TryEvaluateGraph(fixture.Graph, fixture.Review.Skills!, fixture.Prepared.Inputs.Skills.Authority,
+            fixture.Review.UpstreamBudget!.Qualities.Qualities, fixture.Consumers,
+            CharacterCreationFinalizationDigest.ComputeUtf8("wrong-technomancer-seed"), out var wrongBinding, fixture.Execution));
+        Assert.IsNull(wrongBinding);
+        var wrongMagic = fixture.Consumers with { MagicResult = fixture.Consumers.MagicResult with
+            { ProposalDigest = CharacterCreationFinalizationDigest.ComputeUtf8("wrong-magic-result") } };
+        Assert.IsFalse(Mechanics695Execution.TryEvaluateGraph(fixture.Graph, fixture.Review.Skills!, fixture.Prepared.Inputs.Skills.Authority,
+            fixture.Review.UpstreamBudget!.Qualities.Qualities, wrongMagic, fixture.Seed, out var wrongResult, fixture.Execution));
+        Assert.IsNull(wrongResult);
+        var wrongAuthority = fixture.Prepared.Inputs.Skills.Authority with
+            { AuthorityDigest = CharacterCreationFinalizationDigest.ComputeUtf8("wrong-skills-authority") };
+        Assert.IsFalse(Mechanics695Execution.TryEvaluateGraph(fixture.Graph, fixture.Review.Skills!, wrongAuthority,
+            fixture.Review.UpstreamBudget!.Qualities.Qualities, fixture.Consumers, fixture.Seed, out var wrongSkills, fixture.Execution));
+        Assert.IsNull(wrongSkills);
+        Assert.AreEqual(before, fixture.Graph.ToString(SaveOptions.DisableFormatting));
+        Assert.AreEqual(fixture.ObservationDigest, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
+
+        static XElement Conditional(XElement root) => root.Element("improvements")!.Elements("improvement")
+            .Single(row => row.Element("improvementttype")?.Value == "Skill");
+        static XElement Persona(XElement root) => root.Element("gears")!.Elements("gear")
+            .Single(row => row.Element("name")?.Value == "Living Persona");
+    }
+
+    [TestMethod]
+    [DataRow("condition", "Physical Attack")]
+    [DataRow("condition", "")]
+    [DataRow("name", "Pistols")]
+    [DataRow("bonus", "3")]
+    [DataRow("order", "")]
+    public void Native_technomancer_mechanics_refuses_changed_source_proven_grants(string field, string value)
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer",
+            talentSkillNames: TechnomancerGrants(includeComputer: true), prepareSource: directory =>
+        {
+            string path = Path.Combine(directory, "data", "qualities.xml");
+            var source = XDocument.Load(path);
+            var bonus = source.Descendants("quality").Single(row => row.Element("id")?.Value == "c4b35412-bd91-45b4-b428-29da7edd5ff4")
+                .Element("bonus")!;
+            if (field == "order")
+            {
+                var conditional = bonus.Element("specificskill")!;
+                conditional.Remove();
+                bonus.AddFirst(conditional);
+            }
+            else bonus.Element("specificskill")!.SetElementValue(field, value);
+            source.Save(path);
+        });
+        var fixture = TechnomancerMechanicsFixture(context);
+        AssertTechnomancerMechanicsCoverage(fixture.Review, false);
+        Assert.IsFalse(EvaluateTechnomancerMechanics(fixture, fixture.Graph, out var result));
+        Assert.IsNull(result);
+        Assert.AreEqual(fixture.ObservationDigest, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
+    }
+
+    [TestMethod]
+    public void Native_technomancer_mechanics_requires_trained_computer_and_retained_source_binding()
+    {
+        using var context = ReadyContext.Create(true, talentValue: "Technomancer", talentSkillNames: TechnomancerGrants(includeComputer: false));
+        var fixture = TechnomancerMechanicsFixture(context, trainedComputer: false);
+        AssertTechnomancerMechanicsCoverage(fixture.Review, false);
+        Assert.IsFalse(EvaluateTechnomancerMechanics(fixture, fixture.Graph, out var result));
+        Assert.IsNull(result, "The current Matrix action consumer does not execute untrained Computer/defaulting.");
+        var request = fixture.Review.Request;
+        Assert.IsNull(CharacterCreationCompletionReviewService.Review(fixture.Prepared.Inputs, request).Value);
+        var mismatched = CharacterCreationCompletionReviewService.Review(fixture.Prepared.Inputs,
+            request with { RuleSourceCaptureDigest = CharacterCreationFinalizationDigest.ComputeUtf8("wrong-technomancer-capture") },
+            ruleSources: fixture.Prepared.Execution);
+        if (mismatched.Value is not null) AssertTechnomancerMechanicsCoverage(mismatched.Value, false);
+        Assert.AreEqual(fixture.ObservationDigest, CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!));
+    }
+
+    private sealed record NativeTechnomancerMechanicsFixture(CharacterCreationRuleSourcePreparation Prepared,
+        CharacterCreationCompletionReview Review, XElement Graph, Mechanics695Execution.DomainExecutions Consumers,
+        string Seed, CharacterCreationCompleteRuleSourceExecution Execution, string ObservationDigest);
+
+    private static NativeTechnomancerMechanicsFixture TechnomancerMechanicsFixture(ReadyContext context, bool trainedComputer = true)
+    {
+        string before = CharacterCreationFinalizationDigest.Compute(context.Store.Get(context.WorkspaceId).Value!);
+        var owners = new CharacterCreationAttributesServiceTests.AllocationOwners();
+        var reader = new OwnerBoundCharacterCreationCompletionReader(context.Store, owners, context.Resolver, context.Queries);
+        var loaded = reader.LoadCompletionInputsWithPurchaseSourceExecution(owners.Capture(), new(context.WorkspaceId), includeLoadout: true);
+        Assert.IsNotNull(loaded.Value, string.Join(",", loaded.Blockers));
+        var prepared = loaded.Value!;
+        var inputs = prepared.Inputs;
+        var selections = ReadyContext.BaselineSelections(inputs) with
+        {
+            Loadout = inputs.Loadout?.OriginalSelections,
+            SkillKarmaPurchases = inputs.Skills.KarmaPurchasePolicy is null ? null : [],
+            AttributeAllocations = [new("LOG", 3, 0), new("INT", 1, 0)], ChangeableAttributeIds = ["LOG", "INT"]
+        };
+        var computer = inputs.Skills.Authority.ActiveSkills.Single(row => row.Name == "Computer");
+        var existingComputer = selections.SkillAllocations.SingleOrDefault(row =>
+            row.Kind == CharacterCreationSkillKinds.Active && row.SourceSkillId == computer.SourceSkillId);
+        if (trainedComputer && existingComputer is null)
+        {
+            selections = selections with { SkillAllocations = selections.SkillAllocations.Append(
+                new CharacterCreationSkillAllocation(computer.SourceSkillId, CharacterCreationSkillKinds.Active, 2, null, false)).ToArray() };
+        }
+        if (!trainedComputer)
+            Assert.IsNull(existingComputer, "The untrained fixture must choose talent grants other than Computer.");
+        var request = new CharacterCreationCompletionReviewRequest(inputs.SnapshotDigest, selections)
+        {
+            PolicyRequirement = CharacterCreationPolicyRequirement.Complete, EffectivePolicyDigest = inputs.EffectivePolicy!.PolicyDigest,
+            PolicyConsumptionSchema = inputs.EffectivePolicy.SettingObservations is null ? null : CharacterCreationPolicyConsumption.SchemaV1,
+            CompleteAssessmentSchema = CharacterCreationCompleteAssessment.SchemaV4,
+            OriginalCharacterExecutionSchema = CharacterCreationCompletionReviewSchemas.OriginalCharacterExecutionV1,
+            RuleSourceExecutionSchema = inputs.RuleSourceExecutionSchema, RuleSourceCaptureDigest = inputs.RuleSourceCaptureDigest,
+            AdditionalConsumerExecutionSchema = CharacterCreationCompletionReviewSchemas.AdditionalConsumerExecutionV1,
+            MaximumAttributesDefaultExecutionSchema = CharacterCreationCompletionReviewSchemas.MaximumAttributesDefaultExecutionV1
+        };
+        var reviewed = CharacterCreationCompletionReviewService.Review(inputs, request, ruleSources: prepared.Execution);
+        Assert.IsNotNull(reviewed.Value, string.Join(",", reviewed.Blockers));
+        var review = reviewed.Value!;
+        Assert.AreEqual(true, review.CompleteAssessment?.MechanicalSucceeded, string.Join(",", review.Blockers));
+        CollectionAssert.AreEqual(new[] { CharacterCreationEffectivePolicyContext.CoverageUnavailable }, review.Blockers.ToArray());
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(prepared.Execution.ExportPrivateInputs(),
+            inputs.RuleSourceCaptureDigest!, out var capture));
+        var resolution = capture!.CreateExecutionResolution(inputs.RuleSourceExecutionSchema);
+        Assert.IsNotNull(resolution);
+        Assert.IsTrue(CharacterCreationOriginalCharacterSource.TryFromFull(inputs, out var original));
+        var execution = new CharacterCreationCompleteRuleSourceExecution(inputs, request, resolution, original!, capture.EffectivePolicyDigest);
+        var authority = CharacterCreationCompleteAssessmentService.FromFullAuthority(inputs, request, execution);
+        string seed = CharacterCreationSelectedEffectsConsumer.CompilationSeed(authority);
+        // Match ReviewCore's mechanical inputs before its independent policy
+        // verdict is appended. Keep and assert the unchanged real review above.
+        var mechanical = review with { Blockers = [], CompleteAssessment = null };
+        var effects = CharacterCreationSelectedEffectsConsumer.FromFull(inputs, mechanical, authority, essence1222: execution);
+        Assert.IsNotNull(effects);
+        var graph = effects.CopyCompiledGraph();
+        var source = resolution.Resolver.TryCreateContext(inputs.OriginalCharacter!.RawCharacterXml)!;
+        Assert.IsTrue(source.TryResolveCareerReputationSettings(out var settings, out _));
+        Assert.IsTrue(CharacterCareerReputationProjector.TryEvaluateGraph(graph, settings!,
+            CharacterCareerReputationProjector.CharacterReputationPhase.Creation, out var reputation, out _));
+        Assert.IsTrue(CharacterCreationSelectedPrerequisiteConsumer.TryCheckFinalGraph(graph, inputs.Skills.PrerequisiteDraft!,
+            inputs.Magic.SelectedTalent.GrantedQualitySources!, review.Skills!.Attributes.Attributes, out var prerequisites));
+        // This graph probe has no paid effects. Full review above must separately
+        // earn all domain execution receipts before it can expose mechanics coverage.
+        var consumers = new Mechanics695Execution.DomainExecutions(null, "", "", "", "", "", reputation!,
+            review.UpstreamBudget!.Magic, prerequisites, inputs.Skills.MovementCapability, review.Lifestyles, review.Contacts);
+        Assert.AreEqual(0, owners.ActiveLeases);
+        return new(prepared, review, graph, consumers, seed, execution, before);
+    }
+
+    private static bool EvaluateTechnomancerMechanics(NativeTechnomancerMechanicsFixture fixture, XElement graph,
+        out Mechanics695Execution.Calculation? result)
+        => Mechanics695Execution.TryEvaluateGraph(graph, fixture.Review.Skills!, fixture.Prepared.Inputs.Skills.Authority,
+            fixture.Review.UpstreamBudget!.Qualities.Qualities, fixture.Consumers, fixture.Seed, out result, fixture.Execution);
+
+    private static CharacterCreationCompleteObligation[] TechnomancerMechanicsRows(CharacterCreationCompletionReview review)
+        => review.CompleteAssessment!.Obligations.Where(row => row.Domain == CharacterCreationPolicyDomain.CharacterMechanics
+            || row.Operation == CharacterCreationConsumerPolicyOperation.CharacterMechanics).ToArray();
+
+    private static void AssertTechnomancerMechanicsCoverage(CharacterCreationCompletionReview review, bool evaluated)
+    {
+        var rows = TechnomancerMechanicsRows(review);
+        Assert.IsTrue(rows.Length > 0);
+        if (evaluated) Assert.IsTrue(rows.All(row => row.Coverage == CharacterCreationCompleteCoverage.Evaluated
+            && CharacterCreationFinalizationDigest.IsCanonical(row.EvaluationDigest)), string.Join(",", review.Blockers));
+        else Assert.IsFalse(rows.Any(row => row.Coverage == CharacterCreationCompleteCoverage.Evaluated));
     }
 
     private static void AssertTechnomancerForgeryRejected(ReadyContext context, WorkspaceStoredDocument original)
@@ -3133,6 +3600,16 @@ public sealed class CharacterCreationFinalizationServiceTests
         public IReadOnlyList<Action<IWorkspaceStore>> ReplayChecks { get; init; } = [];
         public OwnerScope? SourcebooksOwner800 { get; init; }
 
+        internal static CharacterCreationCompletionSelections BaselineSelections(CharacterCreationCompletionReviewInputs inputs)
+            => new(inputs.Skills.Attributes.PendingDraft?.Allocations.ToArray() ?? [],
+                inputs.Skills.Allocations.ToArray(), inputs.Skills.GroupAllocations.ToArray(), inputs.Magic.Selections,
+                inputs.Lifestyles.Qualities.SelectedOptionIds.ToArray(),
+                inputs.Lifestyles.Gear.Resources.PendingDraft?.KarmaInvestment ?? 0,
+                inputs.Lifestyles.Gear.State.PendingDraft?.Lines
+                    .Select(line => new CharacterCreationGearSelection(line.OptionId, line.Quantity)).ToArray() ?? [],
+                inputs.Contacts.Contacts.ToArray(), inputs.Lifestyles.Lifestyles.ToArray(),
+                inputs.Lifestyles.Lifestyles.FirstOrDefault()?.LifestyleId);
+
         public static ReadyContext Create(
             bool includeGearReview,
             bool includeNonEmptyPurchases = false,
@@ -3154,7 +3631,8 @@ public sealed class CharacterCreationFinalizationServiceTests
             Action<string>? prepareSource = null,
             IReadOnlyList<string>? spellSourceIds = null,
             OwnerScope? sourcebooksOwner800 = null,
-            string? metavariantName = null)
+            string? metavariantName = null,
+            IReadOnlyList<string>? talentSkillNames = null)
         {
             string directory = Path.Combine(
                 Path.GetTempPath(),
@@ -3204,7 +3682,7 @@ public sealed class CharacterCreationFinalizationServiceTests
                     includeNonEmptyPurchases,
                     replayChecks, talentValue, mysticPowerPoints, talentRank, talentGroupName, qualityName,
                     rankAssignments, includeSkillPurchase, traditionName, metatypeName, playerChosenAttributeIds, spellSourceIds,
-                    metavariantName);
+                    metavariantName, talentSkillNames);
                 if (sourcebooksOwner800 is null) FinishSourcebooks800(store);
                 else
                 {
@@ -3357,7 +3835,8 @@ public sealed class CharacterCreationFinalizationServiceTests
             string metatypeName = "Human",
             IReadOnlyList<string>? playerChosenAttributeIds = null,
             IReadOnlyList<string>? spellSourceIds = null,
-            string? metavariantName = null)
+            string? metavariantName = null,
+            IReadOnlyList<string>? talentSkillNames = null)
         {
             var prerequisites = new CharacterCreationPrerequisiteService(store, queries, resolver);
             CharacterCreationPrerequisiteState prerequisite = prerequisites.Load(new(workspaceId)).Value!;
@@ -3392,8 +3871,11 @@ public sealed class CharacterCreationFinalizationServiceTests
                                  && option.Depth is null
                                  && option.ActiveSkillGrant is null
                                  && option.SkillGroupGrant is null);
-            string[] talentSkills = talent.ActiveSkillGrant?.Options.Where(item => item.IsEnabled)
-                .Take(talent.ActiveSkillGrant.Quantity).Select(item => item.SelectionId).ToArray() ?? [];
+            string[] talentSkills = talentSkillNames is null
+                ? talent.ActiveSkillGrant?.Options.Where(item => item.IsEnabled)
+                    .Take(talent.ActiveSkillGrant.Quantity).Select(item => item.SelectionId).ToArray() ?? []
+                : talentSkillNames.Select(name => talent.ActiveSkillGrant!.Options
+                    .Single(item => item.IsEnabled && item.CanonicalName == name).SelectionId).ToArray();
             string[] talentGroups = talent.SkillGroupGrant?.Options
                 .Where(item => talentGroupName is null || item.CanonicalName == talentGroupName)
                 .Take(talent.SkillGroupGrant.Quantity).Select(item => item.SelectionId).ToArray() ?? [];

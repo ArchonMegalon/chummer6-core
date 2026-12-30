@@ -668,7 +668,7 @@ class SourceShardTests(unittest.TestCase):
             self.assertNotIn(token, workflow)
         for token in ('continue-on-error', 'dotnet build ', 'dotnet restore ', '--prepare-hosted'):
             self.assertNotIn(token, execute + aggregate)
-        for token in ('max-parallel: 16', 'fail-fast: false', '--run-shard', 'timeout-minutes: 340',
+        for token in (f'max-parallel: {shards.HOSTED_SHARDS}', 'fail-fast: false', '--run-shard', 'timeout-minutes: 340',
                       'needs: prepare-source-regressions', 'needs.prepare-source-regressions.outputs.plan-sha256',
                       'artifact-ids: ${{ needs.prepare-source-regressions.outputs.bundle-artifact-id }}',
                       'core-linux-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}',
@@ -685,7 +685,7 @@ class SourceShardTests(unittest.TestCase):
         self.assertIn('if [[ "${SOURCE_REGRESSION_RESULT}" != "success" || "${WINDOWS_REGRESSION_RESULT}" != "success" ]]', consumer)
         self.assertEqual(330 * 60, shards.BUDGET_SECONDS)
         self.assertEqual(45 * 60, shards.BATCH_SECONDS)
-        self.assertEqual(16, shards.HOSTED_SHARDS)
+        self.assertEqual(22, shards.HOSTED_SHARDS)
         self.assertIn('timeout-minutes: 355', execute)
         self.assertIn('timeout-minutes: 75', prepare)
         self.assertIn('timeout-minutes: 30', aggregate)

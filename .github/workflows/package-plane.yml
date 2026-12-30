@@ -408,7 +408,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 22
       matrix: ${{ fromJSON(needs.prepare-source-regressions.outputs.matrix) }}
     env:
       PYTHONDONTWRITEBYTECODE: "1"

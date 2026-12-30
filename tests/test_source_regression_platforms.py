@@ -368,7 +368,7 @@ class HostedBundleTests(unittest.TestCase):
         rows = [case('phase-' + str(i), *name.rsplit('.', 1))
                 for i, name in enumerate(shards.RETAINED_PHASES)]
         rows += [case(f'policy-{i}-{j}', 'Chummer.Tests.CharacterCreationEffectivePolicyTests',
-                      f'Method{i:03}', f'Method{i:03}({j})') for i in range(20) for j in range(2)]
+                      f'Method{i:03}', f'Method{i:03}({j})') for i in range(shards.HOSTED_SHARDS) for j in range(2)]
         rows += native_rows()
         self.old = sorted({row['fqn'].rsplit('.', 1)[0] for row in rows})
         self.discovery.update(cases=rows, fixtures={'Chummer.Tests/Fixture.cs': self.old})
@@ -421,7 +421,8 @@ class HostedBundleTests(unittest.TestCase):
         self.assertFalse((self.path / 'windows-selection.json').exists())
         outputs = dict(line.split('=', 1) for line in (self.path / 'outputs').read_text().splitlines())
         self.assertEqual(self.plan_hash, outputs['plan-sha256'])
-        self.assertEqual(16, len(json.loads(outputs['matrix'])['include']))
+        self.assertEqual(list(range(shards.HOSTED_SHARDS)),
+                         [row['shard'] for row in json.loads(outputs['matrix'])['include']])
         plan, seed, relative = self.load()
         self.assertEqual(self.plan, plan)
         self.assertEqual(self.inputs, platforms.bind_candidate_inputs(self.root, seed, relative, plan, shards.SDK))
@@ -627,7 +628,7 @@ class HostedBundleTests(unittest.TestCase):
         batches = shards.partition(rows)
         self.assertEqual(705, len(batches))
         assignments = shards.hosted_partition(batches)
-        self.assertEqual(16, len(assignments))
+        self.assertEqual(shards.HOSTED_SHARDS, len(assignments))
         self.assertEqual(assignments, shards.hosted_partition(shards.partition(list(reversed(rows)))))
         self.assertCountEqual(range(705), [i for group in assignments for i in group])
         self.assertLessEqual(max(map(len, assignments)) - min(map(len, assignments)), 1)
@@ -639,43 +640,61 @@ class HostedBundleTests(unittest.TestCase):
 
 
 class HostedPartitionTests(unittest.TestCase):
+    def test_equipment_opening_scenarios_get_exact_independent_filters(self):
+        fixture = "Chummer.Tests.CharacterCreationEffectivePolicyTests"
+        method = "Play_equipment_opening_revalidates_current_sources_and_ends_after_one_request"
+        rows = [case(scenario, fixture, method, display=f'{method} ("{scenario}")')
+                for scenario in ("cancel", "source", "equipment", "refused")]
+        batches = shards.partition(rows)
+        self.assertCountEqual([[row] for row in rows], batches)
+        for group in batches:
+            row, = group
+            expected = rf'(FullyQualifiedName={fixture}.{method}&Name={method} \("{row["id"]}"\))'
+            self.assertEqual(expected, shards.test_filter(group))
+
     def test_unknown_timings_preserve_exact_existing_placement(self):
-        batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(18)]
+        width = shards.HOSTED_SHARDS
+        batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(width + 2)]
         batches[0] = [case('phase2', *shards.RETAINED_PHASES[1].rsplit('.', 1))]
-        batches[17] = [case('phase1', *shards.RETAINED_PHASES[0].rsplit('.', 1))]
-        expected = [[17, 0], [1, 16], *[[i] for i in range(2, 16)]]
+        batches[width + 1] = [case('phase1', *shards.RETAINED_PHASES[0].rsplit('.', 1))]
+        expected = [[width + 1, 0], [1, width], *[[i] for i in range(2, width)]]
         for timings in ({}, {'Unselected.Fixture.Method': 1000.0}):
             with self.subTest(timings=timings), mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', timings):
                 self.assertEqual(expected, shards.hosted_partition(batches))
 
     def test_clustered_expensive_rows_balance_without_changing_originals(self):
+        width = shards.HOSTED_SHARDS
         fixture = 'Chummer.Tests.CharacterCreationEffectivePolicyTests'
         method = 'LeasedProjection_Reserve_late_fault_after_flush_cannot_publish_or_commit'
         expensive = fixture + '.' + method
         self.assertIn(expensive, shards.ROW_ISOLATED_METHODS)
-        batches = [[case(str(i), fixture, method if i % 16 < 4 else f'Synthetic{i}', f'row({i})')]
-                   for i in range(64)]
+        # Cluster expensive cases in the same early positions each round so
+        # naive round-robin assignment would put several on the same host.
+        cluster = (width + 3) // 4
+        heavy = [i for i in range(4 * width) if i % width < cluster][:width]
+        unknown = [i for i in range(4 * width) if i not in heavy]
+        batches = [[case(str(i), fixture, method if i in heavy else f'Synthetic{i}', f'row({i})')]
+                   for i in range(4 * width)]
         original = copy.deepcopy(batches)
-        heavy = [i for i in range(64) if i % 16 < 4]
-        unknown = [i for i in range(64) if i % 16 >= 4]
-        expected = [sorted([heavy[i], *unknown[i::16]]) for i in range(16)]
+        expected = [sorted([heavy[i], *unknown[i::width]]) for i in range(width)]
         with mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', {expensive: 100.0}):
             assignments = shards.hosted_partition(batches)
             self.assertEqual(expected, assignments)
             self.assertEqual(assignments, shards.hosted_partition(copy.deepcopy(batches)))
         self.assertEqual(original, batches)
-        self.assertEqual(16, len(assignments))
-        self.assertEqual([4] * 16, list(map(len, assignments)))
-        self.assertCountEqual(range(64), [i for group in assignments for i in group])
+        self.assertEqual(width, len(assignments))
+        self.assertEqual([4] * width, list(map(len, assignments)))
+        self.assertCountEqual(range(4 * width), [i for group in assignments for i in group])
         self.assertCountEqual([row for batch in original for row in batch],
                               [row for group in assignments for i in group for row in batches[i]])
         loads = [sum(100 if batches[i][0]['fqn'] == expensive else 1 for i in group)
                  for group in assignments]
-        self.assertEqual([103] * 16, loads)
-        self.assertEqual([3] * 16, [sum(i in unknown for i in group) for group in assignments])
+        self.assertEqual([103] * width, loads)
+        self.assertEqual([3] * width, [sum(i in unknown for i in group) for group in assignments])
 
     def test_costs_count_distinct_methods_and_each_isolated_row_batch(self):
-        batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(32)]
+        width = shards.HOSTED_SHARDS
+        batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(2 * width)]
         batches[0] = [case(f'a-{i}', 'Synthetic.Fixture', 'A') for i in range(10)]
         batches[1] = [case('b', 'Synthetic.Fixture', 'B'), case('c', 'Synthetic.Fixture', 'C')]
         batches[2] = [case('d', 'Synthetic.Fixture', 'D'),
@@ -688,13 +707,17 @@ class HostedPartitionTests(unittest.TestCase):
         timings = {'Synthetic.Fixture.A': 100.0, 'Synthetic.Fixture.B': 60.0,
                    'Synthetic.Fixture.C': 50.0, 'Synthetic.Fixture.D': 108.0,
                    'Synthetic.Fixture.Method3': 109.5, isolated: 100.5}
-        expected = [[1, 31], [3, 30], [2, 29], [4, 27], [5, 28], [0, 26], [6, 25],
-                    *[[i, i + 9] for i in range(7, 16)]]
+        last = 2 * width - 1
+        expected = [[1, last], [3, last - 1], [2, last - 2], [4, last - 4],
+                    [5, last - 3], [0, last - 5], [6, last - 6],
+                    *[[i, i + width - 7] for i in range(7, width)]]
         with mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', timings):
             self.assertEqual(expected, shards.hosted_partition(batches))
 
     def test_dependency_group_fits_even_when_cheapest_and_keeps_phase_order(self):
-        for count in (2, 3, 16, 17, 18, 31, 32, 33, 65):
+        width = shards.HOSTED_SHARDS
+        for count in sorted({2, 3, 16, 17, 18, 31, 32, 33, 65, width, width + 1, width + 2,
+                             2 * width - 1, 2 * width, 2 * width + 1, 4 * width + 1}):
             batches = [[case(str(i), 'Synthetic.Fixture', f'Method{i}')] for i in range(count)]
             batches[0] = [case('phase2', *shards.RETAINED_PHASES[1].rsplit('.', 1))]
             batches[-1] = [case('phase1', *shards.RETAINED_PHASES[0].rsplit('.', 1))]
@@ -705,7 +728,7 @@ class HostedPartitionTests(unittest.TestCase):
                         mock.patch.object(shards, 'HOSTED_METHOD_SECONDS', timings):
                     assignments = shards.hosted_partition(batches)
                     self.assertEqual(assignments, shards.hosted_partition(batches))
-                    self.assertEqual(min(16, count - 1), len(assignments))
+                    self.assertEqual(min(width, count - 1), len(assignments))
                     self.assertCountEqual(range(count), [i for group in assignments for i in group])
                     self.assertLessEqual(max(map(len, assignments)) - min(map(len, assignments)), 1)
                     host = next(group for group in assignments if count - 1 in group)

@@ -69,13 +69,17 @@ public sealed partial class FileWorkspaceStore
             readStarted = true;
             store.CheckInitialPlayOwner(owners, expected, lease);
             // Share only the selected replay for the freshly decoded record.
-            // Retire it before the outer observation and its live fences.
+            // The leased holder retires here. Only a scoped Play display can take
+            // the detached calculation, pending all outer fences and a successful dashboard.
             WorkspaceStoreReadResult read;
             using (var completionProjection = LeasedCompletionProjection.ForSingleRead(store, expected.Owner, captured.Id, path))
             {
                 read = store.ReadWorkspaceUnderLease(expected.Owner, captured.Id, path, out _, privateClosureRead: true,
                     reuseCurrentCaptureForRead: true, currentRead: evaluation, cancellation: cancellationToken, sessionPlayRead: this,
                     completionProjection: completionProjection);
+                if (ownsEvaluation && read.Success && read.Value is { } opened
+                    && store.OpeningForPlay(owners, expected, lease, captured.Id) is { } display)
+                    completionProjection.OfferToPlay(display, opened, record);
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (!read.Success || read.Value is not { } saved || recovery is null

@@ -798,14 +798,7 @@ public sealed class CharacterCreationCompletionReviewServiceTests
     }
 
     internal static CharacterCreationCompletionSelections BaselineSelections(CharacterCreationCompletionReviewInputs inputs)
-        => new(inputs.Skills.Attributes.PendingDraft?.Allocations.ToArray() ?? [],
-            inputs.Skills.Allocations.ToArray(), inputs.Skills.GroupAllocations.ToArray(), inputs.Magic.Selections,
-            inputs.Lifestyles.Qualities.SelectedOptionIds.ToArray(),
-            inputs.Lifestyles.Gear.Resources.PendingDraft?.KarmaInvestment ?? 0,
-            inputs.Lifestyles.Gear.State.PendingDraft?.Lines
-                .Select(line => new CharacterCreationGearSelection(line.OptionId, line.Quantity)).ToArray() ?? [],
-            inputs.Contacts.Contacts.ToArray(), inputs.Lifestyles.Lifestyles.ToArray(),
-            inputs.Lifestyles.Lifestyles.FirstOrDefault()?.LifestyleId);
+        => ReadyContext.BaselineSelections(inputs);
 
     internal static ReadyContext CreateSavedContext(IReadOnlyList<string>? playerChosenAttributeIds = null,
         Action<XElement>? amendSettings = null)

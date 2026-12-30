@@ -269,6 +269,7 @@ internal sealed partial class CharacterSheetOwnerGraph
                 Value("Attack"), Value("Sleaze"), Value("Data Processing"), Value("Firewall"), Value("Device Rating"),
                 Value("Program Limit"), AuthorityDigest));
         }
+        consumedMatrixDevices12589 = result.ToArray();
         return result;
     }
 
