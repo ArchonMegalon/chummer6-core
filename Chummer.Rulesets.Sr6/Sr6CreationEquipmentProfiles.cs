@@ -13,6 +13,11 @@ internal static class Sr6CreationEquipmentProfiles
     internal static IReadOnlyList<Sr6CreationEquipmentProfile> Project(Sr6CreationFoundationState state)
         => (state.Selection?.Gear?.Items ?? []).Select(ProjectItem).ToArray();
 
+    // Use the very same projection as a saved purchase, including unresolved items.
+    // The preview identity/quantity do not select or enable any runtime statistics.
+    internal static bool HasRuntimeStatistics(Sr6CreationGearOption option)
+        => ProjectItem(new(new(Guid.Empty, option.Id, 1), option, option.UnitPrice)).StatisticsAvailable;
+
     private static Sr6CreationEquipmentProfile ProjectItem(Sr6CreationGearValue item)
     {
         Sr6CreationArmorProfile? armor = item.Option.CategoryId == "armor" ? item.Choice.CatalogId switch

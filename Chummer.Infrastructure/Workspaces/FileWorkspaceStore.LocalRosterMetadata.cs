@@ -68,12 +68,13 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                 using var json = JsonDocument.Parse(before);
                 var record = json.RootElement;
                 RequireUniqueRosterObject(record);
-                // Read only the existing persisted identity envelope. In particular,
-                // do not deserialize auxiliary receipts, open retained sources, run
-                // catalogs or migrate a record merely to display its saved label.
+                bool protectedSr6History = RequireAdmittedWorkspaceRecordWire(record);
+                // Ordinary labels need only the identity envelope. Protected SR6
+                // history must also pass its format and historical integrity gates;
+                // this never opens sources, runs catalogs or migrates the record.
                 int version = record.TryGetProperty("RecordSchemaVersion", out var schema) && schema.ValueKind != JsonValueKind.Null
                     ? schema.GetInt32() : 0;
-                if (version < 0 || version > Sr6CareerAttributeRecordSchemaVersion) return Failure();
+                if (version < 0 || version > Sr6PlayRecordSchemaVersion) return Failure();
                 long content = record.TryGetProperty("ContentRevision", out var revision) && revision.ValueKind != JsonValueKind.Null
                     ? revision.GetInt64() : version < 2 ? 1 : 0;
                 long saved = record.TryGetProperty("SavedRevision", out var checkpoint) && checkpoint.ValueKind != JsonValueKind.Null
@@ -86,6 +87,16 @@ public sealed partial class FileWorkspaceStore : IWorkspaceLocalRosterMetadataCa
                     history = local.Deserialize<WorkspaceLocalHistory>();
                 }
                 if (version >= 3 ? history is null || !history.IsValid(content) : history is not null) return Failure();
+                if (protectedSr6History)
+                {
+                    var protectedRecord = ReadAdmittedWorkspaceRecord(record);
+                    if (protectedRecord is null || history is null
+                        || !TryMaterializeRecord(protectedRecord, out var document, out _, out _, out _)
+                        || !IsValidSr6PlayIdentity(owner, id, history, document.AuxiliaryState)
+                        || !IsValidSr6PlayDocument(id, content, document)
+                        || !Chummer.Application.Characters.Sr6CareerAttributeIntegrity.IsValidLedger(id, content, document.AuxiliaryState))
+                        return Failure();
+                }
                 if (history?.LocalAdoption is { } adoption
                     && (adoption.OwnerId != owner.NormalizedValue || adoption.WorkspaceId != id)) return Failure();
                 if (history?.CreationReservation is { } reservation

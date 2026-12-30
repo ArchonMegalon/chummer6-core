@@ -76,6 +76,12 @@ public sealed record Sr6CreationFoundationState(
     public Sr6CreationTalentOptions? TalentOptions { get; init; }
     public IReadOnlyList<Sr6CreationComplexFormOption>? ComplexFormOptions { get; init; }
     public IReadOnlyList<Sr6CreationSpellOption>? SpellOptions { get; init; }
+    // Recomputed on load; never part of saved drafts or their canonical bytes.
+    [JsonIgnore]
+    public IReadOnlyList<Sr6CreationSpellCompletionOption>? SpellCompletionOptions { get; init; }
+    /// <summary>Total Core purchase/selection limit, not remaining free slots. Null means prerequisites are missing or spells are irrelevant.</summary>
+    [JsonIgnore]
+    public int? SpellEntitlement { get; init; }
     public IReadOnlyList<Sr6CreationAdeptPowerOption>? AdeptPowerOptions { get; init; }
     public IReadOnlyList<Sr6CreationTraditionOption>? TraditionOptions { get; init; }
     public Sr6CreationKarmaOptions? KarmaOptions { get; init; }
@@ -84,6 +90,9 @@ public sealed record Sr6CreationFoundationState(
     public IReadOnlyList<Sr6CreationQualityOption>? QualityOptions { get; init; }
     public Sr6CreationContactOptions? ContactOptions { get; init; }
     public IReadOnlyList<Sr6CreationGearOption>? GearOptions { get; init; }
+    // Computed by the active ruleset. Rebuild on load without changing a saved selection or digest.
+    [JsonIgnore]
+    public IReadOnlyList<Sr6CreationGearCompletionOption>? GearCompletionOptions { get; init; }
     public IReadOnlyList<Sr6CreationLifestyleOption>? LifestyleOptions { get; init; }
     public Sr6CreationDraftSummary? DraftSummary { get; init; }
 }

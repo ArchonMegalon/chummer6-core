@@ -162,6 +162,9 @@ public sealed record WorkspaceDocumentAuxiliaryState(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<Sr6CareerAttributeReceipt>? Sr6CareerAttributeReceipts { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<Sr6PlayReceipt>? Sr6PlayReceipts { get; init; }
+
     public static WorkspaceDocumentAuxiliaryState Empty { get; } = new();
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -179,7 +182,7 @@ public sealed record WorkspaceDocumentAuxiliaryState(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Chummer.Contracts.Session.SessionPlaySettlementContinuation5712? SessionPlaySettlement5712 { get; init; }
 
-    public bool IsEmpty => CharacterCreationAugmentationDraft is null && CharacterCreationAugmentationReceipts is null && Sr6CareerAttributeReceipts is null && SessionPlaySettlement5712 is null && SessionConditionTransfers is null && SessionCondition is null && CharacterSustainedSpellReceipts is null && Sr5NaturalRecovery is null && CharacterCareerMartialAcquisitionReceipts is null
+    public bool IsEmpty => CharacterCreationAugmentationDraft is null && CharacterCreationAugmentationReceipts is null && Sr6CareerAttributeReceipts is null && Sr6PlayReceipts is null && SessionPlaySettlement5712 is null && SessionConditionTransfers is null && SessionCondition is null && CharacterSustainedSpellReceipts is null && Sr5NaturalRecovery is null && CharacterCareerMartialAcquisitionReceipts is null
                             && CharacterCareerSpecializationReceipts is null && CharacterCareerGearSaleReceipts is null && CharacterCareerGearEquipmentReceipts is null && CharacterCareerLoadoutPresets is null && RunContactPlan is null
                            && (ExtensionData is null || ExtensionData.Count == 0)
                            && CharacterCareerImplantCommerceReceipts is null

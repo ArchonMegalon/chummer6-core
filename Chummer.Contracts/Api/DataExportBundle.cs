@@ -23,4 +23,15 @@ public sealed record DataExportBundle(
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public WorkspacePayloadEnvelope? NativeWorkspace { get; init; }
+
+    // Optional read-only sections. Only the edition codec that owns the
+    // projection supplies these. Imports always use the native payload.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterWeaponsSection? Weapons { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterArmorsSection? Armors { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Sr6SheetDerivedSection? Sr6Derived { get; init; }
 }

@@ -146,8 +146,17 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         // Projected sections are display data only; all imported character truth
         // comes from the native payload and is checked again by the native codec.
         HashSet<string> seen = new(StringComparer.Ordinal);
+        bool hasSr6Sections = false;
         foreach (JsonProperty property in json.RootElement.EnumerateObject())
         {
+            if (property.Name is nameof(DataExportBundle.Weapons) or nameof(DataExportBundle.Armors)
+                or nameof(DataExportBundle.Sr6Derived))
+            {
+                if (!seen.Add(property.Name))
+                    throw new FormatException("Portable workspace contains duplicate section fields.");
+                hasSr6Sections = true;
+                continue;
+            }
             if (!seen.Add(property.Name) || property.Name is not (
                 nameof(DataExportBundle.Summary) or nameof(DataExportBundle.Profile)
                 or nameof(DataExportBundle.Progress) or nameof(DataExportBundle.Attributes)
@@ -174,8 +183,11 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         // an unusable export from an owner, capacity or storage failure without logging it.
         try
         {
-            return native.Deserialize<WorkspacePayloadEnvelope>()
+            var envelope = native.Deserialize<WorkspacePayloadEnvelope>()
                 ?? throw new FormatException("Native payload envelope is missing.");
+            if (hasSr6Sections && RulesetDefaults.NormalizeOptional(envelope.RulesetId) != RulesetDefaults.Sr6)
+                throw new FormatException("Portable sections conflict with the native edition.");
+            return envelope;
         }
         catch (JsonException error)
         {
@@ -1071,6 +1083,46 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         return DownloadCore(ScopedStoreAccess(owner), id);
     }
 
+    private static bool TryBuildOutput(IRulesetWorkspaceCodec codec, WorkspaceDocument document,
+        ref WorkspacePayloadEnvelope envelope,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DataExportBundle? bundle)
+    {
+        bundle = null;
+        // A stored document can originate outside ImportCore. Only return a
+        // portable native file when its codec, version and edition still agree.
+        if (codec.PayloadKind == "sr6/chum6-xml")
+        {
+            if (document.SchemaVersion != codec.SchemaVersion
+                || document.PayloadKind is not ("workspace" or "sr6/chum6-xml")
+                || RulesetDefaults.NormalizeOptional(envelope.RulesetId) != codec.RulesetId)
+                return false;
+            bool legacy = envelope.PayloadKind == "workspace";
+            if (legacy && document.Format != WorkspaceDocumentFormat.NativeXml)
+                return false;
+            try
+            {
+                string? edition = WorkspaceRulesetDetection.ReadCharacterXmlEdition(envelope.Payload);
+                if (legacy ? edition != codec.RulesetId : edition is not null && edition != codec.RulesetId)
+                    return false;
+            }
+            catch (System.Xml.XmlException)
+            {
+                return false;
+            }
+            // Saved SR6 runners can predate the edition-specific payload kind.
+            // Canonicalize output metadata only; retain every native payload byte
+            // and leave stored state and the strict portable import contract alone.
+            if (legacy)
+                envelope = envelope with { PayloadKind = codec.PayloadKind };
+        }
+        bundle = codec.BuildExportBundle(envelope);
+        return true;
+    }
+
+    private static CommandResult<T> InvalidOutput<T>() where T : class
+        => new(Success: false, Value: null, Error: "The saved character does not match its edition.",
+            OperationOutcome: WorkspaceOperationOutcome.Corrupt);
+
     private CommandResult<WorkspaceDownloadReceipt> DownloadCore(
         WorkspaceStoreAccess access,
         CharacterWorkspaceId id)
@@ -1084,7 +1136,8 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         WorkspaceDocument document = stored.Document;
         WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        DataExportBundle bundle = codec.BuildExportBundle(envelope);
+        if (!TryBuildOutput(codec, document, ref envelope, out var bundle))
+            return InvalidOutput<WorkspaceDownloadReceipt>();
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
         string receiptId = BuildReceiptId("download", id.Value, payloadSha256);
         WorkspaceDownloadReceipt receipt = codec.BuildDownload(id, envelope, document.Format) with
@@ -1128,7 +1181,8 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         WorkspaceDocument document = stored.Document;
         WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        DataExportBundle bundle = codec.BuildExportBundle(envelope);
+        if (!TryBuildOutput(codec, document, ref envelope, out var bundle))
+            return InvalidOutput<WorkspaceExportReceipt>();
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
         WorkspaceExportReceipt receipt = BuildExportReceipt(id, envelope.RulesetId,
             bundle with { NativeWorkspace = envelope }, payloadSha256, envelope.Payload);
@@ -1173,7 +1227,8 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         WorkspaceDocument document = stored.Document;
         WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        DataExportBundle bundle = codec.BuildExportBundle(envelope);
+        if (!TryBuildOutput(codec, document, ref envelope, out var bundle))
+            return InvalidOutput<WorkspacePrintReceipt>();
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
         CharacterSheetDerivedSection? doseReview = null;
         if (envelope.RulesetId == "sr5"

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Chummer.Application.Owners;
+using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Application.Workspaces;
@@ -43,7 +44,13 @@ public sealed class WorkspaceContinuationExportService(
                 || admitted.Snapshot.OwnerId != expectedOwner.Owner.NormalizedValue)
                 return UnavailableTarget();
             var workspace = admitted.Snapshot.Workspace;
-            var read = capability.ReadContinuationStorageTarget(expectedOwner.Owner, workspace.Id);
+            // Select from the admitted edition, never from private support on
+            // this installation. A refused SR6 recapture has no private fallback.
+            var read = workspace.Document.RulesetId == RulesetDefaults.Sr6
+                ? capability is IWorkspaceSr6ContinuationReadCapability { SupportsSr6ContinuationRead: true } sr6
+                    ? sr6.ReadSr6ContinuationStorageTarget(expectedOwner.Owner, workspace.Id)
+                    : UnavailableTarget()
+                : capability.ReadContinuationStorageTarget(expectedOwner.Owner, workspace.Id);
             if (!read.Success || read.Outcome != WorkspaceOperationOutcome.Success
                 || read.Value is not { Exists: true } target || target.OwnerId != admitted.Snapshot.OwnerId
                 || target.WorkspaceId != workspace.Id || string.IsNullOrWhiteSpace(target.IncarnationId)
@@ -62,6 +69,16 @@ public sealed class WorkspaceContinuationExportService(
 
     public CommandResult<WorkspaceContinuationExport> Export(
         OwnerContextStamp expectedOwner, CharacterWorkspaceId id)
+        => ExportCore(expectedOwner, id, sr6Only: false);
+
+    /// <summary>Export only a fully validated, current ordinary SR6 continuation.
+    /// Refusal does not authorize an ordinary fallback for a private SR5 export.</summary>
+    public CommandResult<WorkspaceContinuationExport> ExportSr6(
+        OwnerContextStamp expectedOwner, CharacterWorkspaceId id)
+        => ExportCore(expectedOwner, id, sr6Only: true);
+
+    private CommandResult<WorkspaceContinuationExport> ExportCore(
+        OwnerContextStamp expectedOwner, CharacterWorkspaceId id, bool sr6Only)
     {
         if (!OwnerContextAdmission.TryAcquire(ownerContext, expectedOwner, out var lease))
             return Unavailable();
@@ -71,9 +88,17 @@ public sealed class WorkspaceContinuationExportService(
                 { SupportsWorkspaceContinuationRead: true } capability)
                 return Unavailable();
 
-            CommandResult<WorkspaceContinuationSnapshot> read = expectedOwner.Owner.IsLocalSingleUser
-                ? capability.ReadContinuation(id)
-                : capability.ReadContinuation(expectedOwner.Owner, id);
+            CommandResult<WorkspaceContinuationSnapshot> read;
+            if (sr6Only)
+            {
+                if (capability is not IWorkspaceSr6ContinuationReadCapability { SupportsSr6ContinuationRead: true } sr6)
+                    return Unavailable();
+                read = sr6.ReadSr6Continuation(expectedOwner.Owner, id);
+            }
+            else
+                read = expectedOwner.Owner.IsLocalSingleUser
+                    ? capability.ReadContinuation(id)
+                    : capability.ReadContinuation(expectedOwner.Owner, id);
             if (!read.Success || read.Outcome != WorkspaceOperationOutcome.Success)
                 return new(false, null, "Complete workspace continuation read failed.",
                     read.Outcome == WorkspaceOperationOutcome.Success
@@ -86,7 +111,9 @@ public sealed class WorkspaceContinuationExportService(
                 || snapshot.Workspace.Id != id
                 || snapshot.Workspace.ContentRevision < 1
                 || snapshot.Workspace.SavedRevision < 0
-                || snapshot.Workspace.SavedRevision > snapshot.Workspace.ContentRevision)
+                || snapshot.Workspace.SavedRevision > snapshot.Workspace.ContentRevision
+                || sr6Only && (snapshot.Workspace.Document.RulesetId != RulesetDefaults.Sr6
+                    || snapshot.Workspace.SavedRevision != snapshot.Workspace.ContentRevision))
                 return new(false, null, "Complete workspace continuation identity is invalid.",
                     WorkspaceOperationOutcome.Corrupt);
 

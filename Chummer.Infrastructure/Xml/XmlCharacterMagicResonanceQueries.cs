@@ -18,7 +18,14 @@ public sealed class XmlCharacterMagicResonanceQueries : ICharacterMagicResonance
 
     public CharacterComplexFormsSection ParseComplexForms(CharacterDocument document) => _characterSectionService.ParseComplexForms(document.Content);
 
-    public CharacterSpiritsSection ParseSpirits(CharacterDocument document) => _characterSectionService.ParseSpirits(document.Content);
+    public CharacterSpiritsSection ParseSpirits(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionInventoryQueries queries)
+            return queries.ParseSpirits(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseSpirits(document.Content);
+    }
 
     public CharacterFociSection ParseFoci(CharacterDocument document) => _characterSectionService.ParseFoci(document.Content);
 

@@ -26,22 +26,34 @@ public sealed partial class Sr6CreationFoundationTests
         };
 
     [TestMethod]
-    [DataRow("Priority", "mystic-adept")]
-    [DataRow("SumtoTen", "mystic-adept")]
-    [DataRow("PointBuy", "mystic-adept")]
-    [DataRow("Priority", "magician")]
-    [DataRow("SumtoTen", "magician")]
-    [DataRow("PointBuy", "magician")]
-    public void Spell_runtime_finalization_preserves_draft_tradition_power_reserve_and_cold_reopen(string method, string talent)
+    [DataRow("Priority", "mystic-adept", false)]
+    [DataRow("SumtoTen", "mystic-adept", false)]
+    [DataRow("PointBuy", "mystic-adept", false)]
+    [DataRow("Priority", "magician", false)]
+    [DataRow("SumtoTen", "magician", false)]
+    [DataRow("PointBuy", "magician", false)]
+    [DataRow("Priority", "mystic-adept", true)]
+    [DataRow("SumtoTen", "mystic-adept", true)]
+    [DataRow("PointBuy", "mystic-adept", true)]
+    [DataRow("Priority", "magician", true)]
+    [DataRow("SumtoTen", "magician", true)]
+    [DataRow("PointBuy", "magician", true)]
+    public void Spell_runtime_finalization_preserves_draft_tradition_power_reserve_and_cold_reopen(string method, string talent, bool withSorcery)
     {
         using var fixture = new Fixture(method);
         var selection = SpellRuntimeSelection(method, talent);
-        var request = fixture.Request(selection);
+        if (withSorcery)
+            selection = selection with { Skills = new([new("Sorcery", 3, ["Spells"])]), Karma = new([], [new("Sorcery", 1)], 0) };
+        var preview = fixture.Preview(selection);
+        if (withSorcery) AssertSorceryCosts(preview);
+        var request = new Sr6CreationFoundationConfirmRequest(preview.Binding, preview.Selection, preview.PreviewDigest, Guid.NewGuid(), true);
         Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, request).Value);
         var before = fixture.Store.Get(fixture.Id).Value!;
         var reopenedStore = new FileWorkspaceStore(fixture.Directory);
         var reopened = new Sr6CreationFoundationService(reopenedStore, fixture.Owner);
-        Assert.AreEqual(request.PreviewDigest, reopened.Load(fixture.Stamp, fixture.Id).Value!.Selection!.PreviewDigest);
+        var draft = reopened.Load(fixture.Stamp, fixture.Id).Value!;
+        Assert.AreEqual(request.PreviewDigest, draft.Selection!.PreviewDigest);
+        if (withSorcery) AssertSorceryCosts(draft.Selection);
         var review = reopened.ReviewFinalization(fixture.Stamp, fixture.Binding).Value!;
         Assert.IsTrue(review.CanFinalize, string.Join(",", review.Blockers));
         var spellBefore = new CharacterSectionService().ParseSpells(review.Document.Content).Spells.Single();
@@ -66,10 +78,26 @@ public sealed partial class Sr6CreationFoundationTests
         Assert.AreEqual("Dwarf", root.Element("metatype")!.Value);
         Assert.AreEqual("spell-decrease-attribute", root.Element("spells")!.Element("spell")!.Element("sr6id")!.Value);
         Assert.AreEqual("shinto", root.Element("traditions")!.Element("tradition")!.Element("sourceid")!.Value);
+        Assert.AreEqual("Shinto", root.Element("traditions")!.Element("tradition")!.Element("name")!.Value);
+        Assert.AreEqual("MAG", root.Element("traditions")!.Element("tradition")!.Element("traditiontype")!.Value);
         var archive = saved.Document.AuxiliaryState.Sr6CreationFinalizationArchive!;
         Assert.AreEqual(before.Document.Content, archive.OriginalDocument.Content);
         Assert.AreEqual(before.Document.AuxiliaryStateDigest, WorkspaceDocumentAuxiliaryStateDigest.Compute(archive.OriginalState));
         Assert.AreEqual(request.PreviewDigest, archive.OriginalState.Sr6CreationFoundationDecisions!.Last().Preview.PreviewDigest);
+        Assert.AreEqual(result.Value.Receipt, archive.Receipt);
+        if (withSorcery)
+        {
+            AssertSorceryCosts(archive.OriginalState.Sr6CreationFoundationDecisions!.Last().Preview);
+            var sorcery = root.Element("newskills")!.Element("skills")!.Elements("skill")
+                .Single(row => row.Element("suid")?.Value == "sr6.skill.Sorcery");
+            Assert.AreNotEqual(Guid.Empty, Guid.Parse(sorcery.Element("guid")!.Value));
+            Assert.AreEqual("Sorcery", sorcery.Element("name")!.Value);
+            Assert.AreEqual("3", sorcery.Element("base")!.Value);
+            Assert.AreEqual("1", sorcery.Element("karma")!.Value);
+            var specialty = sorcery.Element("specs")!.Elements("spec").Single();
+            Assert.AreEqual("Spells", specialty.Element("name")!.Value);
+            Assert.AreEqual("2", specialty.Element("sr6dicebonus")!.Value);
+        }
         if (talent == "mystic-adept")
         {
             var power = root.Element("powers")!.Element("power")!;
@@ -81,6 +109,25 @@ public sealed partial class Sr6CreationFoundationTests
         Assert.AreEqual(result.Value.Receipt, cold.LoadFinalization(fixture.Stamp, fixture.Id).Value);
         Assert.IsTrue(cold.ConfirmFinalization(fixture.Stamp, finish).Value!.Replayed);
         Assert.AreEqual(saved.ContentRevision, coldStore.Get(fixture.Id).Value!.ContentRevision);
+
+        static void AssertSorceryCosts(Sr6CreationFoundationPreview quote)
+        {
+            var skill = quote.Skills!.Values.Single();
+            Assert.AreEqual("Sorcery", skill.SkillId);
+            Assert.AreEqual(3, skill.Rating);
+            CollectionAssert.AreEqual(new[] { "Spells" }, skill.Specializations.ToArray());
+            Assert.AreEqual(1, skill.SpecializationCost);
+            Assert.AreEqual(4, skill.TotalCost);
+            Assert.AreEqual(4, quote.Skills.PointsSpent);
+            Assert.IsTrue(quote.Skills.SpecializationsNeedGmReview);
+            var increase = quote.Karma!.Skills.Single();
+            Assert.AreEqual("Sorcery", increase.Id);
+            Assert.AreEqual(3, increase.BaseRating);
+            Assert.AreEqual(4, increase.Rating);
+            Assert.AreEqual(20, increase.KarmaCost);
+            Assert.AreEqual(20, quote.Karma.KarmaSpent);
+            Assert.AreEqual(30, quote.Karma.KarmaRemaining);
+        }
     }
 
     [TestMethod]

@@ -12,9 +12,10 @@ public sealed partial class FileWorkspaceStore
     private static void RequirePreservedSr6CareerAttributeHistory(
         PersistedWorkspaceRecord? previous, PersistedWorkspaceRecord replacement)
     {
+        RequirePreservedSr6PlayHistory(previous, replacement);
         if (previous?.AuxiliaryState?.Sr6CareerAttributeReceipts is not { } receipts) return;
-        if (previous.RecordSchemaVersion != Sr6CareerAttributeRecordSchemaVersion
-            || replacement.RecordSchemaVersion != Sr6CareerAttributeRecordSchemaVersion
+        if (previous.RecordSchemaVersion is not (Sr6CareerAttributeRecordSchemaVersion or Sr6PlayRecordSchemaVersion)
+            || replacement.RecordSchemaVersion is not (Sr6CareerAttributeRecordSchemaVersion or Sr6PlayRecordSchemaVersion)
             || replacement.AuxiliaryState?.Sr6CareerAttributeReceipts is not { } next
             || next.Count < receipts.Count
             || Sr6CareerAttributeIntegrity.Digest(receipts)
@@ -48,6 +49,10 @@ public sealed partial class FileWorkspaceStore
             var read = ReadWorkspaceUnderLease(owner, id, path, out var delegatedLedger);
             if (!read.Success || read.Value is not { } saved)
                 return new(Sr6CareerAttributeOutcome.Unavailable, Error: "sr6_attribute_workspace_unavailable");
+            var historical = Sr6CareerAttributeIntegrity.Lookup(saved, command);
+            if (historical.Outcome != Sr6CareerAttributeOutcome.NotFound) return historical;
+            if (HasPendingGearEquipment(saved))
+                return new(Sr6CareerAttributeOutcome.Unavailable, Error: "sr6_attribute_pending_equipment");
             var result = Sr6CareerAttributeAdvancementRules.Prepare(saved, owner, command,
                 Sr6CareerAttributeRuntimeDigest, out var replacement);
             if (result.Outcome != Sr6CareerAttributeOutcome.Applied || replacement is null) return result;

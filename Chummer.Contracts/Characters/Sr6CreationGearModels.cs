@@ -15,6 +15,14 @@ public sealed record Sr6CreationGearOption(string Id, string SourceName, string 
     int Availability, string Legality, decimal BasePrice, int SizeSurchargePercent,
     decimal UnitPrice, int? Rating, bool Available, string? UnavailableReason, string SourceAnchorId);
 
+/// <summary>
+/// Live catalog guidance, separate from the historical purchase/authority payload.
+/// Runtime statistics support does not waive Option.Available, budget or finalization checks.
+/// A completion blocker does not prevent saving, editing or removing a draft purchase.
+/// </summary>
+public sealed record Sr6CreationGearCompletionOption(Sr6CreationGearOption Option,
+    bool RuntimeStatsAvailable, string? CompletionBlocker);
+
 public sealed record Sr6CreationGearValue(Sr6CreationGearChoice Choice, Sr6CreationGearOption Option, decimal TotalPrice);
 public sealed record Sr6CreationGearPreview(IReadOnlyList<Sr6CreationGearValue> Items,
     decimal ResourcesNuyen, decimal SpentNuyen, decimal RemainingNuyen, decimal MaximumCarryOverNuyen,

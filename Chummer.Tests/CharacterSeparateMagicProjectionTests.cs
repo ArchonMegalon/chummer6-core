@@ -201,7 +201,7 @@ public class CharacterSeparateMagicProjectionTests
     [DataRow("sr5", true, "separate-magic", true)]
     [DataRow("sr5", false, "separate-magic", true)]
     [DataRow("sr4", true, "absent", true)]
-    [DataRow("sr6", true, "absent", true)]
+    [DataRow("sr6", true, "absent", false)]
     public void Html_requires_admitted_derived_separate_magic_even_for_fallback_bundles(
         string ruleset, bool fallback, string authority, bool visible)
     {
@@ -222,7 +222,15 @@ public class CharacterSeparateMagicProjectionTests
         string html = CharacterSheetHtmlFormatter.Format(codec, envelope, bundle, "Runner");
 
         Assert.AreEqual(visible, html.Contains("<td class=\"text\">MAGAdept</td>", StringComparison.Ordinal));
-        StringAssert.Contains(html, "<td class=\"text\">MAG</td>");
+        // A missing SR6 projection must never print the SR5 fallback
+        // bundle's Magic or separate adept rating as native SR6 values.
+        if (ruleset == "sr6")
+        {
+            Assert.IsFalse(html.Contains("<td class=\"text\">MAG</td>", StringComparison.Ordinal));
+            StringAssert.Contains(html, "<h2>Attributes</h2><p class=\"availability\">Unavailable");
+        }
+        else
+            StringAssert.Contains(html, "<td class=\"text\">MAG</td>");
         if (visible && ruleset == "sr5")
             StringAssert.Contains(html, "<td class=\"text\">MAGAdept</td><td class=\"text\">1</td><td class=\"text\">2</td>");
         Assert.AreEqual(original, envelope.Payload);

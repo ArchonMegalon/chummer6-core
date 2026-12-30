@@ -14,19 +14,54 @@ public sealed class XmlCharacterInventoryQueries : ICharacterInventoryQueries
 
     public CharacterInventorySection ParseInventory(CharacterDocument document) => _characterSectionService.ParseInventory(document.Content);
 
-    public CharacterGearSection ParseGear(CharacterDocument document) => _characterSectionService.ParseGear(document.Content);
+    public CharacterGearSection ParseGear(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionInventoryQueries queries)
+            return queries.ParseGear(document);
 
-    public CharacterWeaponsSection ParseWeapons(CharacterDocument document) => _characterSectionService.ParseWeapons(document.Content);
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseGear(document.Content);
+    }
+
+    public CharacterWeaponsSection ParseWeapons(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionSectionQueries queries)
+            return queries.ParseWeapons(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseWeapons(document.Content);
+    }
 
     public CharacterWeaponAccessoriesSection ParseWeaponAccessories(CharacterDocument document) => _characterSectionService.ParseWeaponAccessories(document.Content);
 
-    public CharacterArmorsSection ParseArmors(CharacterDocument document) => _characterSectionService.ParseArmors(document.Content);
+    public CharacterArmorsSection ParseArmors(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionSectionQueries queries)
+            return queries.ParseArmors(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseArmors(document.Content);
+    }
 
     public CharacterArmorModsSection ParseArmorMods(CharacterDocument document) => _characterSectionService.ParseArmorMods(document.Content);
 
-    public CharacterCyberwaresSection ParseCyberwares(CharacterDocument document) => _characterSectionService.ParseCyberwares(document.Content);
+    public CharacterCyberwaresSection ParseCyberwares(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionInventoryQueries queries)
+            return queries.ParseCyberwares(document);
 
-    public CharacterVehiclesSection ParseVehicles(CharacterDocument document) => _characterSectionService.ParseVehicles(document.Content);
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseCyberwares(document.Content);
+    }
+
+    public CharacterVehiclesSection ParseVehicles(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionInventoryQueries queries)
+            return queries.ParseVehicles(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseVehicles(document.Content);
+    }
 
     public CharacterVehicleModsSection ParseVehicleMods(CharacterDocument document) => _characterSectionService.ParseVehicleMods(document.Content);
 

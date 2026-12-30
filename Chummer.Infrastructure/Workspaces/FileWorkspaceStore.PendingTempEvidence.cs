@@ -79,7 +79,7 @@ public sealed partial class FileWorkspaceStore
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length > MaximumRetainedWorkspaceRecordBytes)
                 throw new IOException("recovery_cleanup_record_capacity");
-            var record = JsonSerializer.Deserialize(stream, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+            var record = ReadAdmittedWorkspaceRecord(stream);
             if (record is null && requireRecord) throw new IOException("recovery_cleanup_record_unavailable");
             return record;
         }

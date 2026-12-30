@@ -64,6 +64,8 @@ public static class Sr6CreationFoundationRules
             saved.Document.AuxiliaryStateDigest, bootstrap.BindingDigest, AuthorityDigest(bootstrap));
         var selected = state.Sr6CreationFoundationDecisions?.LastOrDefault()?.Preview;
         bool pointBuy = bootstrap.BuildMethod == Sr6CharacterCreationBuildMethods.PointBuy;
+        var spells = selected is null ? null : Sr6CreationSpellRules.CompletionOptions(selected);
+        var gear = selected is null ? null : Sr6CreationGearRules.CompletionCatalog(selected.Selection.MetatypeId);
         var loaded = new Sr6CreationFoundationState(binding, bootstrap.BuildMethod,
             pointBuy ? Metatypes().Select(row => row with { AllowedRanks = [] }).ToArray() : Metatypes(),
             pointBuy ? Talents().Select(row => row with { AllowedRanks = [] }).ToArray() : Talents(), selected)
@@ -75,7 +77,9 @@ public static class Sr6CreationFoundationRules
             TalentOptions = selected is null ? null : Sr6CreationTalentRules.Options(selected),
             ComplexFormOptions = selected is { Selection.TalentId: "technomancer", TalentAllocation: not null }
                 ? Sr6CreationComplexFormRules.Catalog() : null,
-            SpellOptions = selected is null ? null : Sr6CreationSpellRules.Options(selected),
+            SpellOptions = spells?.Select(entry => entry.Option).ToArray(),
+            SpellCompletionOptions = spells,
+            SpellEntitlement = selected is null ? null : Sr6CreationSpellRules.Entitlement(selected),
             TraditionOptions = selected is null ? null : Sr6CreationTraditionRules.Options(selected),
             AdeptPowerOptions = selected is null ? null : Sr6CreationAdeptPowerRules.Options(selected),
             KarmaOptions = selected is null ? null : Sr6CreationKarmaRules.Options(selected),
@@ -83,7 +87,8 @@ public static class Sr6CreationFoundationRules
             KarmaKnowledgeOptions = selected is null ? null : Sr6CreationKarmaKnowledgeRules.Options(selected),
             QualityOptions = selected is null ? null : Sr6CreationQualityRules.Options(selected),
             ContactOptions = selected is null ? null : Sr6CreationContactRules.Options(selected),
-            GearOptions = selected is null ? null : Sr6CreationGearRules.Catalog(selected.Selection.MetatypeId),
+            GearOptions = gear?.Select(entry => entry.Option).ToArray(),
+            GearCompletionOptions = gear,
             LifestyleOptions = selected is null ? null : Sr6CreationLifestyleRules.Catalog()
         };
         return Success(loaded with { DraftSummary = Sr6CreationDraftSummaryRules.Project(loaded) });

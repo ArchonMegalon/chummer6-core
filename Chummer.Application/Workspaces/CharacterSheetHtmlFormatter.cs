@@ -13,7 +13,7 @@ namespace Chummer.Application.Workspaces;
 /// Canonical printable sheet. Every section is projected from the caller's captured
 /// envelope; this formatter never reads a store, follows linked files, or computes rules.
 /// </summary>
-internal sealed class CharacterSheetHtmlFormatter
+internal sealed partial class CharacterSheetHtmlFormatter
 {
     private const string Unavailable = "Unavailable in this character's current projection.";
     private readonly Func<string, object> _readSection;
@@ -103,6 +103,7 @@ internal sealed class CharacterSheetHtmlFormatter
 
         Start("Progress and resources");
         if (progress is null) Availability(Unavailable);
+        else if (IsSr6) _html.Append(Fields(("Karma", progress.Karma), ("Nuyen", progress.Nuyen)));
         else _html.Append(Fields(("Karma", progress.Karma), ("Nuyen", progress.Nuyen),
             ("Starting nuyen", progress.StartingNuyen), ("Street cred", progress.StreetCred),
             ("Notoriety", progress.Notoriety), ("Public awareness", progress.PublicAwareness),
@@ -112,16 +113,22 @@ internal sealed class CharacterSheetHtmlFormatter
         End();
 
         _derived = IsSr5 ? Section<CharacterSheetDerivedSection>("sheetderived") : null;
-        CharacterAttributesSection? attributes = Section<CharacterAttributesSection>("attributes") ?? bundle.Attributes;
-        // A fallback bundle can still contain dormant saved MAGAdept. Only an
-        // available, source-bound derived projection admits the separate SR5 row.
-        Table("Attributes", ["Attribute", "Base", "Total"], attributes?.Attributes.Where(a => !IsSr5
-            || !string.Equals(a.Name.Trim(), "MAGAdept", StringComparison.OrdinalIgnoreCase)
-            || (_derived is { UnavailableReason: null }
-                && _derived.Attributes.Count(value => value.Name == "MAGAdept") == 1)).Select(
-            a => new object?[] { a.Name, a.BaseValue, IsSr5
-                ? Number(_derived?.Attributes.FirstOrDefault(value => value.Name == a.Name)?.Total)
-                : a.TotalValue }));
+        _sr6Derived = IsSr6 ? Section<Sr6SheetDerivedSection>("sheetderived") : null;
+        if (_sr6Derived?.UnavailableReason is not null) _sr6Derived = null;
+        if (IsSr6) Sr6Attributes();
+        else
+        {
+            CharacterAttributesSection? attributes = Section<CharacterAttributesSection>("attributes") ?? bundle.Attributes;
+            // A fallback bundle can still contain dormant saved MAGAdept. Only an
+            // available, source-bound derived projection admits the separate SR5 row.
+            Table("Attributes", ["Attribute", "Base", "Total"], attributes?.Attributes.Where(a => !IsSr5
+                || !string.Equals(a.Name.Trim(), "MAGAdept", StringComparison.OrdinalIgnoreCase)
+                || (_derived is { UnavailableReason: null }
+                    && _derived.Attributes.Count(value => value.Name == "MAGAdept") == 1)).Select(
+                a => new object?[] { a.Name, a.BaseValue, IsSr5
+                    ? Number(_derived?.Attributes.FirstOrDefault(value => value.Name == a.Name)?.Total)
+                    : a.TotalValue }));
+        }
         CharacterSkillsSection? skills = Section<CharacterSkillsSection>("skills") ?? bundle.Skills;
         var skillEntries = skills?.Skills.Select(SkillEntry).ToList();
         if (IsSr5 && _derived is { UnavailableReason: null })
@@ -140,11 +147,11 @@ internal sealed class CharacterSheetHtmlFormatter
         Derived(progress);
 
         Items("Gear", GearEntries(gear), entry => entry, inventory?.GearNames);
-        Items("Weapons", Section<CharacterWeaponsSection>("weapons")?.Weapons, w => new Entry(Name(w.Name, w.CustomName),
+        Items("Weapons", Section<CharacterWeaponsSection>("weapons")?.Weapons, w => IsSr6 ? Sr6WeaponEntry(w) : new Entry(Name(w.Name, w.CustomName),
             Fields(("Category", w.Category), ("Type", w.Type), ("Damage", w.Damage), ("AP", w.AP),
                 ("Accuracy", w.Accuracy), ("Mode", w.Mode), ("Ammo", w.Ammo),
                 ("Equipped", w.Equipped), ("Cost", w.Cost), ("Source", w.Source)), w.Notes), inventory?.WeaponNames);
-        Items("Armor", Section<CharacterArmorsSection>("armors")?.Armors, a => new Entry(Name(a.Name, a.CustomName),
+        Items("Armor", Section<CharacterArmorsSection>("armors")?.Armors, a => IsSr6 ? Sr6ArmorEntry(a) : new Entry(Name(a.Name, a.CustomName),
             Fields(("Category", a.Category), ("Armor", a.ArmorValue), ("Rating", a.Rating),
                 ("Equipped", a.Equipped), ("Cost", a.Cost), ("Source", a.Source)), a.Notes), inventory?.ArmorNames);
         Items("Augmentations", Section<CharacterCyberwaresSection>("cyberwares")?.Cyberwares, a => new Entry(Name(a.Name, a.CustomName),
@@ -166,7 +173,7 @@ internal sealed class CharacterSheetHtmlFormatter
         EquipmentModifications();
 
         CharacterQualitiesSection? qualities = Section<CharacterQualitiesSection>("qualities") ?? bundle.Qualities;
-        Items("Qualities", qualities?.Qualities, q => new Entry(Name(q.Name, q.CustomName),
+        Items("Qualities", qualities?.Qualities, q => IsSr6 ? Sr6QualityEntry(q) : new Entry(Name(q.Name, q.CustomName),
             Fields(("Source", q.Source), ("BP", q.BP), ("Level", q.LevelSemantics?.Level)), q.Notes));
         Magic(gear);
         CharacterContactsSection? contacts = Section<CharacterContactsSection>("contacts") ?? bundle.Contacts;
@@ -203,6 +210,12 @@ internal sealed class CharacterSheetHtmlFormatter
 
     private void Derived(CharacterProgressSection? progress)
     {
+        if (IsSr6)
+        {
+            Sr6Derived();
+            Sr6SpellDefense();
+            return;
+        }
         Start("Derived statistics");
         if (IsSr5) _html.Append(Fields(("Essence", _derived?.Essence is { } essence ? (object)essence : Unavailable)));
         else if (progress is null) Availability("Essence: " + Unavailable);
@@ -272,6 +285,7 @@ internal sealed class CharacterSheetHtmlFormatter
 
     private Entry SkillEntry(CharacterSkillSummary skill)
     {
+        if (IsSr6) return Sr6SkillEntry(skill);
         var matches = _derived?.Skills.Where(value => value.Guid == skill.Guid).ToArray();
         CharacterSheetSkillValue? value = matches is { Length: 1 } ? matches[0] : null;
         return new Entry(Name(value?.Name ?? skill.Name, skill.CustomName, "Unnamed skill"),
@@ -556,7 +570,8 @@ internal sealed class CharacterSheetHtmlFormatter
     {
         Start("Magic and resonance");
         CharacterAwakeningSection? awakening = Section<CharacterAwakeningSection>("awakening");
-        if (awakening is null) Availability(Unavailable);
+        if (IsSr6) Sr6Awakening(awakening);
+        else if (awakening is null) Availability(Unavailable);
         else _html.Append(Fields(("Magic enabled", awakening.MagEnabled), ("Resonance enabled", awakening.ResEnabled),
             ("Depth enabled", awakening.DepEnabled), ("Adept", awakening.Adept), ("Magician", awakening.Magician),
             ("Technomancer", awakening.Technomancer), ("AI", awakening.AI), ("Initiate grade", awakening.InitiateGrade),

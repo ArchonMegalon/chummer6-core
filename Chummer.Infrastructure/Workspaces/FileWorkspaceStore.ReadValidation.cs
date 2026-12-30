@@ -109,7 +109,7 @@ public sealed partial class FileWorkspaceStore
                         && sources.ValueKind != JsonValueKind.Null;
                     var decoded = ExactContinuation
                         ? ReadExactContinuationRecord(json.RootElement)
-                        : json.RootElement.Deserialize(WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+                        : ReadAdmittedWorkspaceRecord(json.RootElement);
                     digest = input.HasFlushedFinalBlock ? Convert.ToHexStringLower(hash.Hash!) : null;
                     if (requireStableBytes && byteDigest != digest)
                         throw new IOException("Ordinary roster record changed during its read.");
@@ -212,11 +212,8 @@ public sealed partial class FileWorkspaceStore
         using var input = new CryptoStream(stream, hash, CryptoStreamMode.Read, leaveOpen: true);
         // Hash the same bytes the decoder receives, in one pass. A second read
         // or file timestamp/length would not bind validation to this snapshot.
-        using var typeInfoTiming = StartupActivities8910.StartActivity("record-typeinfo");
-        var typeInfo = WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord;
-        typeInfoTiming?.Stop();
         using var deserializeTiming = StartupActivities8910.StartActivity("record-deserialize");
-        var record = JsonSerializer.Deserialize(input, typeInfo);
+        var record = ReadAdmittedWorkspaceRecord(input);
         deserializeTiming?.Stop();
         digest = input.HasFlushedFinalBlock ? Convert.ToHexStringLower(hash.Hash!) : null;
         return record;

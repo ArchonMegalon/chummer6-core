@@ -12,7 +12,14 @@ public sealed class XmlCharacterSocialNarrativeQueries : ICharacterSocialNarrati
         _characterSectionService = characterSectionService;
     }
 
-    public CharacterQualitiesSection ParseQualities(CharacterDocument document) => _characterSectionService.ParseQualities(document.Content);
+    public CharacterQualitiesSection ParseQualities(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionSectionQueries queries)
+            return queries.ParseQualities(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseQualities(document.Content);
+    }
 
     public CharacterContactsSection ParseContacts(CharacterDocument document) => _characterSectionService.ParseContacts(document.Content);
 

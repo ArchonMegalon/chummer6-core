@@ -512,6 +512,8 @@ public partial class WorkspaceServiceTests
         }
 
         Reject("{\"NativeWorkspace\":null," + json[1..]);
+        Reject("{\"Sr6Derived\":{}," + json[1..]);
+        Reject("{\"Weapons\":{},\"Armors\":{}," + json[1..]);
         native[nameof(WorkspacePayloadEnvelope.Payload)] = "<character><gameedition>SR6</gameedition></character>";
         Reject(bundle.ToJsonString());
         native[nameof(WorkspacePayloadEnvelope.SchemaVersion)] = "unexpected";
@@ -811,6 +813,176 @@ public partial class WorkspaceServiceTests
 
         StringAssert.Contains(failure.Message, "typed, resolver-bound atomic creation service");
         Assert.AreEqual(0, store.CreateCallCount);
+    }
+
+    [TestMethod]
+    [DataRow("utf-8")]
+    [DataRow("utf-16")]
+    public void Saved_legacy_sr6_cold_read_download_and_export_reimport_preserve_native_payload(string encodingName)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "chummer-legacy-sr6-output-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string xml = $"<?xml version=\"1.0\" encoding=\"{encodingName}\"?>\r\n"
+                + PortableRoundTripXml(RulesetDefaults.Sr6)
+                    .Replace("Round Trip", "Café Runner", StringComparison.Ordinal)
+                    .Replace("</character>", """
+                        <!-- retain native whitespace, sources and extensions -->
+                        <sr6creation stage="finalized"><passiveattributes /><derived>
+                          <stat id="physical-monitor"><value>10</value></stat>
+                        </derived></sr6creation></character>
+                        """, StringComparison.Ordinal)
+                    .Replace("\n", "\r\n", StringComparison.Ordinal);
+            var legacy = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, 1, "workspace", xml);
+            var store = new FileWorkspaceStore(directory);
+            WorkspaceStoreMutationResult created = store.CreateWorkspaceDocument(new WorkspaceDocument(legacy));
+            Assert.IsTrue(created.Success);
+            CharacterWorkspaceId id = created.Entry!.Value.Id;
+            Assert.IsTrue(CreatePortableRoundTripService(store).Save(id, created.Entry.Value.ContentRevision).Success);
+
+            // Both the store and the service are new: no warm envelope can mask the legacy kind.
+            WorkspaceService cold = CreatePortableRoundTripService(new FileWorkspaceStore(directory));
+            WorkspaceDocumentSnapshot before = cold.GetWorkspace(id).Value!;
+            Assert.AreEqual(legacy, before.Document.PayloadEnvelope);
+            Assert.AreEqual(before.ContentRevision, before.SavedRevision);
+            Assert.AreEqual("Café Runner", cold.GetSummary(id)?.Name);
+            Assert.AreEqual("Source Keeper", cold.GetProfile(id)?.Alias);
+            Assert.AreEqual(12m, cold.GetProgress(id)?.Karma);
+            var derived = (Sr6SheetDerivedSection)cold.GetSection(id, "sheetderived")!;
+            Assert.IsNull(derived.UnavailableReason);
+            Assert.AreEqual(10, derived.PhysicalMonitor);
+
+            CommandResult<WorkspaceDownloadReceipt> downloaded = cold.Download(id);
+            Assert.IsTrue(downloaded.Success);
+            Assert.IsNotNull(downloaded.Value);
+            Assert.AreEqual(RulesetDefaults.Sr6, downloaded.Value.RulesetId);
+            StringAssert.EndsWith(downloaded.Value.FileName, ".chum6");
+            byte[] nativeBytes = Convert.FromBase64String(downloaded.Value.ContentBase64);
+            Encoding encoding = Encoding.GetEncoding(encodingName);
+            byte[] expectedBytes = encodingName == "utf-8" ? Encoding.UTF8.GetBytes(xml)
+                : encoding.GetPreamble().Concat(encoding.GetBytes(xml)).ToArray();
+            CollectionAssert.AreEqual(expectedBytes, nativeBytes);
+            using var stream = new MemoryStream(nativeBytes, writable: false);
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            string nativeXml = reader.ReadToEnd();
+            Assert.AreEqual(xml, nativeXml);
+
+            CommandResult<WorkspaceExportReceipt> exported = cold.Export(id);
+            Assert.IsTrue(exported.Success);
+            Assert.IsNotNull(exported.Value);
+            byte[] portableBytes = Convert.FromBase64String(exported.Value.ContentBase64);
+            var bundle = JsonSerializer.Deserialize<DataExportBundle>(portableBytes)!;
+            var canonical = legacy with { PayloadKind = Sr6WorkspaceCodec.Sr6PayloadKind };
+            Assert.AreEqual(canonical, bundle.NativeWorkspace);
+            Assert.AreEqual("Source Keeper", bundle.Profile?.Alias);
+            Assert.AreEqual(10, bundle.Sr6Derived?.PhysicalMonitor);
+            Assert.IsTrue(cold.Print(id).Success);
+
+            WorkspaceService fresh = CreatePortableRoundTripService();
+            WorkspaceImportResult nativeImport = fresh.Import(new(nativeXml, ""));
+            WorkspaceImportResult portableImport = fresh.Import(WorkspaceImportDocument.FromUtf8Bytes(
+                portableBytes, "", exported.Value.Format));
+            foreach (CharacterWorkspaceId restored in new[] { nativeImport.Id, portableImport.Id })
+            {
+                Assert.AreEqual(canonical, fresh.GetWorkspace(restored).Value!.Document.PayloadEnvelope);
+                CollectionAssert.AreEqual(nativeBytes, Convert.FromBase64String(fresh.Download(restored).Value!.ContentBase64));
+                Assert.AreEqual(exported.Value.ContentBase64, fresh.Export(restored).Value!.ContentBase64);
+            }
+            Assert.AreEqual(before, CreatePortableRoundTripService(new FileWorkspaceStore(directory)).GetWorkspace(id).Value);
+
+            CommandResult<WorkspaceMetadataResult> renamed = cold.UpdateMetadata(id, before.ContentRevision,
+                new("Renamed", "Same runner", "Notes"));
+            Assert.IsTrue(renamed.Success);
+            Assert.AreEqual("Renamed", cold.GetProfile(id)?.Name);
+            Assert.AreEqual("workspace", cold.GetWorkspace(id).Value!.Document.PayloadKind);
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("<gameedition>SR6</gameedition>", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("<workspace><character><gameedition>SR6</gameedition></character></workspace>", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("<character xmlns=\"urn:foreign\"><gameedition>SR6</gameedition></character>", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("<character><gameedition>SR6</gameedition>", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("<character><gameedition>SR6</gameedition></character><character />", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("<!DOCTYPE character><character><gameedition>SR6</gameedition></character>", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("{\"gameedition\":\"SR6\"}", WorkspaceDocumentFormat.NativeXml)]
+    [DataRow("<character><gameedition>SR6</gameedition></character>", WorkspaceDocumentFormat.Json)]
+    [DataRow("<character><gameedition>SR6</gameedition></character>", (WorkspaceDocumentFormat)999)]
+    public void Legacy_sr6_output_refuses_non_native_or_malformed_documents(string payload, WorkspaceDocumentFormat format)
+    {
+        ListWorkspaceStore store = new();
+        CharacterWorkspaceId id = new("legacy-invalid-xml");
+        store.Seed(id, new WorkspaceDocument(new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, 1, "workspace", payload), format));
+        WorkspaceService service = CreatePortableRoundTripService(store);
+        AssertCorruptOutput(service.Export(id));
+        AssertCorruptOutput(service.Download(id));
+        AssertCorruptOutput(service.Print(id));
+    }
+
+    [TestMethod]
+    [DataRow(1, "workspace")]
+    [DataRow(0, "sr6/chum6-xml")]
+    [DataRow(2, "sr6/chum6-xml")]
+    [DataRow(1, "sr5/chum5-xml")]
+    public void Legacy_output_compatibility_does_not_admit_noncanonical_portable_imports(int version, string kind)
+    {
+        TrackingWorkspaceStore store = new();
+        WorkspaceService service = CreatePortableRoundTripService(store);
+        WorkspaceImportResult original = service.Import(new(PortableRoundTripXml(RulesetDefaults.Sr6), RulesetDefaults.Sr6));
+        WorkspaceDocumentSnapshot before = service.GetWorkspace(original.Id).Value!;
+        var bundle = JsonNode.Parse(Convert.FromBase64String(service.Export(original.Id).Value!.ContentBase64))!.AsObject();
+        var native = bundle[nameof(DataExportBundle.NativeWorkspace)]!.AsObject();
+        native[nameof(WorkspacePayloadEnvelope.SchemaVersion)] = version;
+        native[nameof(WorkspacePayloadEnvelope.PayloadKind)] = kind;
+
+        Assert.ThrowsExactly<FormatException>(() => service.Import(new(bundle.ToJsonString(), "", WorkspaceDocumentFormat.Json)));
+        Assert.AreEqual(1, store.CreateCallCount);
+        Assert.AreEqual(before, service.GetWorkspace(original.Id).Value);
+    }
+
+    [TestMethod]
+    [DataRow(-1, "workspace", "<gameedition>SR6</gameedition>")]
+    [DataRow(0, "workspace", "<gameedition>SR6</gameedition>")]
+    [DataRow(2, "workspace", "<gameedition>SR6</gameedition>")]
+    [DataRow(0, "sr6/chum6-xml", "<gameedition>SR6</gameedition>")]
+    [DataRow(1, "", "<gameedition>SR6</gameedition>")]
+    [DataRow(1, "Workspace", "<gameedition>SR6</gameedition>")]
+    [DataRow(1, "workspace", "")]
+    [DataRow(1, "workspace", "<gameedition />")]
+    [DataRow(1, "workspace", "<gameedition>unknown</gameedition>")]
+    [DataRow(1, "workspace", "<gameedition>SR5</gameedition>")]
+    [DataRow(1, "workspace", "<gameedition>SR6</gameedition><edition>SR5</edition>")]
+    [DataRow(1, "workspace", "<gameedition>SR6</gameedition><gameedition>SR6</gameedition>")]
+    [DataRow(1, "workspace", "<gameedition><edition>SR6</edition></gameedition>")]
+    [DataRow(1, "workspace", "<!-- <gameedition>SR6</gameedition> --><notes><edition>SR6</edition></notes>")]
+    [DataRow(2, "sr6/chum6-xml", "<gameedition>SR6</gameedition>")]
+    [DataRow(1, "sr5/chum5-xml", "<gameedition>SR6</gameedition>")]
+    [DataRow(1, "sr6/chum6-xml", "<gameedition>SR5</gameedition>")]
+    [DataRow(1, "sr6/chum6-xml", "<gameedition>SR6</gameedition><edition>SR5</edition>")]
+    [DataRow(1, "sr6/chum6-xml", "<edition>SR6</edition><edition>SR6</edition>")]
+    public void Stored_sr6_metadata_conflicts_cannot_emit_a_file_or_receipt(int version, string kind, string fields)
+    {
+        // Simulate a historical record or store that did not pass through Import.
+        ListWorkspaceStore store = new();
+        CharacterWorkspaceId id = new("foreign-xml");
+        store.Seed(id, new WorkspaceDocument(new WorkspacePayloadEnvelope(
+            RulesetDefaults.Sr6, version, kind, $"<character>{fields}<name>Runner</name></character>")));
+        WorkspaceService service = CreatePortableRoundTripService(store);
+        AssertCorruptOutput(service.Export(id));
+        AssertCorruptOutput(service.Download(id));
+        AssertCorruptOutput(service.Print(id));
+    }
+
+    private static void AssertCorruptOutput<T>(CommandResult<T> result) where T : class
+    {
+        Assert.IsFalse(result.Success);
+        Assert.IsNull(result.Value);
+        Assert.AreEqual(WorkspaceOperationOutcome.Corrupt, result.OperationOutcome);
     }
 
     private static WorkspaceService CreatePortableRoundTripService(IWorkspaceStore? store = null) => CreateWorkspaceService(

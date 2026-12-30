@@ -66,7 +66,7 @@ public sealed partial class FileWorkspaceStore
                 if (value is null || stream.Length != value.Bytes.Length)
                 {
                     Dispose();
-                    return JsonSerializer.Deserialize(stream, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+                    return ReadAdmittedWorkspaceRecord(stream);
                 }
                 byte[] actual = new byte[value.Bytes.Length];
                 stream.ReadExactly(actual);
@@ -74,7 +74,7 @@ public sealed partial class FileWorkspaceStore
                     throw new IOException("Completion record changed during readback.");
                 exactBytes = actual.AsSpan().SequenceEqual(value.Bytes);
                 if (!exactBytes) Dispose();
-                return JsonSerializer.Deserialize(actual, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+                return ReadAdmittedWorkspaceRecord(actual);
             }
 
             internal CharacterCreationCompletionTransaction.CompletionReadbackObservation.Recovery? Bind(

@@ -17,6 +17,14 @@
     <PackageReference Include="MSTest.TestFramework" Version="4.1.0" />
     <ProjectReference Include="../Chummer.Infrastructure/Chummer.Infrastructure.csproj" />
     <Compile Include="Sr6CareerAttributeAdvancementTests.cs" />
+    <Compile Include="Sr6PlayIntegrityTests.cs" />
+    <Compile Include="Sr6PlayJourneyTests.cs" />
+    <Compile Include="Sr6WorkspaceContinuationRestoreFenceTests.cs" />
+    <Compile Include="Sr6WorkspaceContinuationValidatorTests.cs" />
+    <Compile Include="Sr6WorkspaceContinuationJourneyTests.cs" />
+    <Compile Include="Sr6WorkspaceContinuationWriterTests.cs" />
+    <Compile Include="Sr6WorkspaceContinuationStorageTests.cs" />
+    <Compile Include="CharacterCreationAttributesServiceTests.AllocationOwners.cs" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
 </Project>

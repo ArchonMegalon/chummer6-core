@@ -65,6 +65,22 @@ public static class Sr6CreationSpellRules
         => foundation.TalentAllocation is null || UseId(foundation) is not { } use ? null
             : Catalog().Where(row => use != "enchanting" || row.Kind == "spell").ToArray();
 
+    public static IReadOnlyList<Sr6CreationSpellCompletionOption>? CompletionOptions(Sr6CreationFoundationPreview foundation)
+        => Options(foundation)?.Select(Sr6CreationSpellProfiles.Completion).ToArray();
+
+    /// <summary>Saved Core limit, including paid Point Buy picks; independent of runtime profile readiness.</summary>
+    public static int? Entitlement(Sr6CreationFoundationPreview foundation)
+    {
+        if (foundation.TalentAllocation is not { } talent) return null;
+        return UseId(foundation) switch
+        {
+            "enchanting" => talent.AlchemicalSpellLimit,
+            "sorcery" or "sorcery-and-enchanting" => talent.SpellOrRitualLimit,
+            _ => foundation.Selection.TalentId == "aspected-magician"
+                && foundation.Selection.Skills?.AspectedSkillId == "Conjuring" ? 0 : null
+        };
+    }
+
     public static CharacterCreationFoundationResult<Sr6CreationSpellPreview> Evaluate(
         Sr6CreationFoundationPreview foundation, Sr6CreationSpellSelection selection)
     {
@@ -73,7 +89,7 @@ public static class Sr6CreationSpellRules
         if (foundation.TalentAllocation is not { } talent || UseId(foundation) is not { } use)
             return Fail(Sr6CreationSpellBlockers.TalentRequired);
         bool alchemyOnly = use == "enchanting";
-        int limit = alchemyOnly ? talent.AlchemicalSpellLimit : talent.SpellOrRitualLimit;
+        int limit = Entitlement(foundation)!.Value;
         int freeSlots = alchemyOnly ? talent.FreeAlchemicalSpellSlots : talent.FreeSpellOrRitualSlots;
         if (frozen!.CatalogIds.Count > limit) return Fail(Sr6CreationSpellBlockers.LimitExceeded);
         var catalog = Options(foundation)!;

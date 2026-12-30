@@ -11,6 +11,18 @@ public static class Sr6CreationGearRules
     public const int MaximumAvailability = 7;
     public const decimal MaximumCarryOver = 5000m;
 
+    /// <summary>
+    /// Purchase options with current Core profile coverage for pre-purchase warnings.
+    /// Kept separate from Catalog: that historical payload is hashed into saved drafts.
+    /// CompletionBlocker describes missing runtime statistics only, not purchase legality.
+    /// </summary>
+    public static IReadOnlyList<Sr6CreationGearCompletionOption> CompletionCatalog(string metatype)
+        => Catalog(metatype).Select(option =>
+        {
+            bool available = Sr6CreationEquipmentProfiles.HasRuntimeStatistics(option);
+            return new Sr6CreationGearCompletionOption(option, available, available ? null : "equipment-runtime-stats");
+        }).ToArray();
+
     public static IReadOnlyList<Sr6CreationGearOption> Catalog(string metatype)
     {
         var rows = new List<Sr6CreationGearOption>();

@@ -40,7 +40,7 @@ public sealed partial class FileWorkspaceStore
         ValidateWindowsRuleUpdateOwner(owner, id, path);
         ValidateRuleUpdateProof(proof, owner, id, proof.OperationId);
         byte[] bytes = ReadWindowsRuleUpdateBytes(stagedRecord, MaximumRetainedWorkspaceRecordBytes);
-        var record = JsonSerializer.Deserialize(bytes, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
+        var record = ReadAdmittedWorkspaceRecord(bytes)
             ?? throw RetainedRuleSourceRejected();
         ValidatePrivateClosureCustody(record, owner, id);
         var manifest = record.RetainedRuleSources ?? throw RetainedRuleSourceRejected();
@@ -80,7 +80,7 @@ public sealed partial class FileWorkspaceStore
         ValidateWindowsRuleUpdateOwner(owner, id, path);
         using var pinned = PinWindowsRuleUpdateDirectory(Path.GetDirectoryName(path)!);
         byte[] recordBytes = ReadWindowsRuleUpdateBytes(path, MaximumRetainedWorkspaceRecordBytes);
-        var record = JsonSerializer.Deserialize(recordBytes, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
+        var record = ReadAdmittedWorkspaceRecord(recordBytes)
             ?? throw RetainedRuleSourceRejected();
         var manifest = record.RetainedRuleSources;
         var last = manifest?.RestoreEvidence?.LastOrDefault();
@@ -199,7 +199,7 @@ public sealed partial class FileWorkspaceStore
             || journal.Files is null || journal.Files.Count > MaximumRetainedRuleSourceReferences + 5
             || journal.TimestampUtc.Kind != DateTimeKind.Utc || journal.OriginalTimestampUtc is { Kind: not DateTimeKind.Utc })
             throw RetainedRuleSourceRejected();
-        record = JsonSerializer.Deserialize(journal.Record, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
+        record = ReadAdmittedWorkspaceRecord(journal.Record)
             ?? throw RetainedRuleSourceRejected();
         var manifest = record.RetainedRuleSources ?? throw RetainedRuleSourceRejected();
         var id = new CharacterWorkspaceId(manifest.WorkspaceId);
@@ -289,7 +289,7 @@ public sealed partial class FileWorkspaceStore
                 // an uncommitted ready image never authorizes rolling old bytes forward.
                 if (!File.Exists(path) || !File.Exists(RuleUpdatePath(directory, operation, ".ready"))) continue;
                 observed = ReadWindowsRuleUpdateBytes(path, MaximumRetainedWorkspaceRecordBytes);
-                var visible = JsonSerializer.Deserialize(observed, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+                var visible = ReadAdmittedWorkspaceRecord(observed);
                 if (visible?.RetainedRuleSources?.RestoreReceipts?.Any(value => value.OperationId == operation) != true) continue;
             }
             byte[] encoded = ReadWindowsRuleUpdateBytes(RuleUpdatePath(directory, operation, ".ready"), MaximumRuleUpdateBranchBytes);
@@ -306,14 +306,14 @@ public sealed partial class FileWorkspaceStore
         {
             var journal = item.Journal;
             byte[] current = ReadWindowsRuleUpdateBytes(path, MaximumRetainedWorkspaceRecordBytes);
-            var record = JsonSerializer.Deserialize(current, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
+            var record = ReadAdmittedWorkspaceRecord(current)
                 ?? throw RetainedRuleSourceRejected();
             bool isPublished = current.AsSpan().SequenceEqual(journal.Record);
             bool isOriginal = item.HasMarker && journal.OriginalTimestampUtc is { } originalTimestamp
                 && CharacterCreationFinalizationDigest.Compute(record) == item.Proof.TargetRecordDigest
                 && File.GetLastWriteTimeUtc(path) == originalTimestamp;
             var currentManifest = record.RetainedRuleSources;
-            var publishedRecord = JsonSerializer.Deserialize(journal.Record, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)!;
+            var publishedRecord = ReadAdmittedWorkspaceRecord(journal.Record)!;
             bool descendant = item.HasMarker && currentManifest?.OwnerId == owner.NormalizedValue
                 && currentManifest.WorkspaceId == item.Proof.Target.WorkspaceId.Value
                 && currentManifest.IncarnationId == publishedRecord.RetainedRuleSources!.IncarnationId
