@@ -126,7 +126,6 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
 
         return normalizedSectionId switch
         {
-            "progress" or "karmasummary" => ParseProgress(document),
             "spelldefense" => Sr6SpellDefenseProjection.Parse(document),
             "build-lab" => BuildLabWorkspaceProjectionFactory.Create(
                 profile: ParseRequiredSection<CharacterProfileSection>("profile", document),
@@ -137,7 +136,7 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
                 awakening: ParseRequiredSection<CharacterAwakeningSection>("awakening", document),
                 rulesetId: RulesetDefaults.Sr6),
             _ => SharedSectionIds.Contains(normalizedSectionId)
-                ? _sectionQueries.ParseSection(normalizedSectionId, document)
+                ? ParseSharedSection(normalizedSectionId, document)
                 : CreateFallbackSection(sectionId)
         };
     }
@@ -293,12 +292,17 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
         return legacy ? envelope with { PayloadKind = PayloadKind } : envelope;
     }
 
+    private object ParseSharedSection(string sectionId, CharacterDocument document)
+        => sectionId is "progress" or "karmasummary"
+            ? ParseProgress(document)
+            : _sectionQueries.ParseSection(sectionId, document);
+
     private TSection? TryParseExportSection<TSection>(string sectionId, CharacterDocument document)
         where TSection : class
     {
         try
         {
-            return _sectionQueries.ParseSection(sectionId, document) as TSection;
+            return ParseSharedSection(sectionId, document) as TSection;
         }
         catch
         {
