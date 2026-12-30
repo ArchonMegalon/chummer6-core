@@ -33,7 +33,10 @@ MAX_WORKERS = 4
 # Hosted runners have four CPUs. One VSTest host owns each runner so CPU-heavy
 # policy methods retain the uncontended 45-minute session budget. Capacity comes
 # from independent runners, never more contenders on the same runner.
-HOSTED_SHARDS = 16
+# In run 52627249817 two 76-batch shards exhausted the total budget.
+# Keep the original hosts and tests intact, with at most 56 batches per
+# runner for that 1,224-batch plan.
+HOSTED_SHARDS = 22
 # Run 48365289309 completed 900 of 4083 Linux rows in 69 minutes.
 # Allow one bounded run of the full selection plus method startup overhead.
 BUDGET_SECONDS = 330 * 60
