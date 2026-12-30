@@ -22,6 +22,8 @@ public sealed partial class FileWorkspaceStore
             display?.Release(this);
         }
 
+        internal bool IsDisplayCurrent => display is null || display.IsActive(this);
+
         public override WorkspaceAmmunitionPreviewDisplay OpenDisplay()
         {
             // A read issued by a display can never seed another display.
@@ -64,6 +66,11 @@ public sealed partial class FileWorkspaceStore
                 // Bind under new leases. Never recycle a failed or cancelled read.
                 return active = issue(seed.CopyForPreview(), this);
             }
+        }
+
+        internal bool IsActive(EquipmentCalculation read)
+        {
+            lock (gate) return !retired && ReferenceEquals(active, read);
         }
 
         internal void Release(EquipmentCalculation read)

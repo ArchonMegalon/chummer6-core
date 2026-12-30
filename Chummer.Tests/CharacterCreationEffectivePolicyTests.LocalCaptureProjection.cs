@@ -21,6 +21,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     [DataRow("source-drift")]
     [DataRow("display-cancel")]
     [DataRow("display-drift")]
+    [DataRow("display-retire")]
     [DataRow("other-store")]
     [DataRow("disposed")]
     public void Play_equipment_lends_only_one_calculation_to_a_fresh_preview_read(string scenario)
@@ -71,6 +72,7 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 string? environment, CharacterCurrentRuleEnvironmentContext? current)
             {
                 projections++;
+                if (scenario == "display-retire") issuer!.Dispose();
                 Assert.AreEqual(context.WorkspaceId, saved.Id);
                 Assert.IsFalse(string.IsNullOrEmpty(environment));
                 return marker;
@@ -101,6 +103,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 Assert.AreEqual(stop.Token, error.CancellationToken);
                 Assert.AreEqual(0, projections);
                 Assert.AreEqual(0, owners.ActiveLeases);
+            }
+            else if (scenario == "display-retire")
+            {
+                var error = Assert.ThrowsExactly<SessionPlayException>(() => Read(source, continued: true));
+                Assert.AreEqual("session-equipment-changed", error.Failure.Code);
+                Assert.ThrowsExactly<InvalidOperationException>(() => issuer.BeginRead());
             }
             else Assert.AreSame(marker, Read(source));
             preview.Dispose();
@@ -143,14 +151,14 @@ public sealed partial class CharacterCreationEffectivePolicyTests
 
         Assert.ThrowsExactly<InvalidOperationException>(() => Read(source));
         Assert.ThrowsExactly<InvalidOperationException>(() => Read(source, continued: true));
-        if (issuer is not null)
+        if (issuer is not null && scenario != "display-retire")
         {
             using var pending = issuer.BeginRead();
             issuer.Dispose();
             Assert.ThrowsExactly<InvalidOperationException>(() => issuer.BeginRead());
             Assert.ThrowsExactly<InvalidOperationException>(() => Read(source, attempt: pending));
         }
-        Assert.AreEqual(valid || scenario == "display-drift" ? 1 : 0, projections);
+        Assert.AreEqual(valid || scenario is "display-drift" or "display-retire" ? 1 : 0, projections);
         Assert.AreEqual(1, replays);
         Assert.AreEqual(0, owners.ActiveLeases);
         AssertPersistedBytes925(context, committed);

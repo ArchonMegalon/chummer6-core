@@ -606,12 +606,21 @@ public sealed partial class FileWorkspaceStore
                     throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-unavailable"));
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // Taking a calculation consumes the ticket but must not defeat
+            // retirement of its issuing frame while this lease is in flight.
+            void CheckPreviewDisplay()
+            {
+                if (preview is EquipmentCalculation { IsDisplayCurrent: false })
+                    throw new SessionPlayException(SessionPlayFailures.Conflict("session-equipment-changed"));
+            }
+            CheckPreviewDisplay();
             var result = project(saved, resolver, environmentDigest, ReadContinuationSlotUnderLease(path), context);
             cancellationToken.ThrowIfCancellationRequested();
             if (context is not null && !context.VerifyRetainedArchive())
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-changed"));
             current?.ValidateCompleteReadObservation(cancellationToken); CheckOwner();
             cancellationToken.ThrowIfCancellationRequested();
+            CheckPreviewDisplay();
             if (playOperation is not null && sessionRead is not null && current is not null)
             {
                 // Transfer only a fully admitted read using the closed immutable query
