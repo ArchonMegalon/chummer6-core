@@ -64,7 +64,7 @@
     },
     {
       "path": "scripts/ai/verify-no-siblings-package-plane.sh",
-      "sha256": "644a3d975ac9e255e67745f06a2daae3ca583d678ccc92a14c4d8c7c99c7747f"
+      "sha256": "22fe00012c215f329e988fed7fb7c93f981a17366ede9841e4748dcf41b2ffa7"
     },
     {
       "path": "Chummer.Application/Build/MatrixLifecycle.targets",
