@@ -52,7 +52,11 @@ public sealed record WorkspaceStoredDocument(
     // It validates the entire archive; a public digest cannot issue this proof.
     public WorkspaceStoredDocument WithValidatedCreationReceiptHistory(
         Chummer.Application.Characters.ICharacterCreationRuleSourceRecovery? recovery)
-        => Chummer.Application.Characters.CharacterCreationReceiptHistory3659.Attach(this, recovery);
+        => WithValidatedCreationReceiptHistory(recovery, CancellationToken.None);
+
+    internal WorkspaceStoredDocument WithValidatedCreationReceiptHistory(
+        Chummer.Application.Characters.ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken)
+        => Chummer.Application.Characters.CharacterCreationReceiptHistory3659.Attach(this, recovery, cancellationToken);
 
     // An observation from the host's store, not part of the portable snapshot.
     // Legacy/other store implementations have not established this capability.

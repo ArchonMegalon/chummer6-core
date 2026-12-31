@@ -56,21 +56,35 @@ public static partial class CharacterSheetDerivedQuery
     // that calculation tree never becomes a saved observation or history proof.
     internal static CharacterSheetDerivedSection ParseUninjured3659(WorkspaceStoredDocument observation,
         ICharacterSourceDataResolver? resolver)
+        => ParseUninjured3659(observation, resolver, CancellationToken.None);
+
+    internal static CharacterSheetDerivedSection ParseUninjured3659(WorkspaceStoredDocument observation,
+        ICharacterSourceDataResolver? resolver, CancellationToken cancellationToken)
         => ParseCore2912(observation.Document.Content, resolver, false, out _,
-            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver), projectUninjured: true, observation: observation);
+            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver, null, cancellationToken), projectUninjured: true, observation: observation, cancellationToken: cancellationToken);
 
     internal static CharacterSheetDerivedSection ParsePlaySustaining5262(WorkspaceStoredDocument observation,
         ICharacterSourceDataResolver resolver, out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining)
-        => ParsePlayCasting5296(observation, resolver, out sustaining, out _);
+        => ParsePlaySustaining5262(observation, resolver, out sustaining, CancellationToken.None);
+
+    internal static CharacterSheetDerivedSection ParsePlaySustaining5262(WorkspaceStoredDocument observation,
+        ICharacterSourceDataResolver resolver, out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining, CancellationToken cancellationToken)
+        => ParsePlayCasting5296(observation, resolver, out sustaining, out _, cancellationToken);
 
     internal static CharacterSheetDerivedSection ParsePlayCasting5296(WorkspaceStoredDocument observation,
         ICharacterSourceDataResolver resolver, out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining,
         out Chummer.Contracts.Session.SessionPlayCastingAuthority? casting)
+        => ParsePlayCasting5296(observation, resolver, out sustaining, out casting, CancellationToken.None);
+
+    internal static CharacterSheetDerivedSection ParsePlayCasting5296(WorkspaceStoredDocument observation,
+        ICharacterSourceDataResolver resolver, out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining,
+        out Chummer.Contracts.Session.SessionPlayCastingAuthority? casting, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var capture = new SessionPlaySustainingCapture();
         var result = ParseCore2912(observation.Document.Content, resolver, false, out _,
-            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver),
-            projectUninjured: true, observation: observation, playCapture: capture);
+            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver, null, cancellationToken),
+            projectUninjured: true, observation: observation, playCapture: capture, cancellationToken: cancellationToken);
         sustaining = result.UnavailableReason is null ? capture.Authority : null;
         casting = result.UnavailableReason is null ? capture.Casting : null;
         return result;
@@ -80,11 +94,17 @@ public static partial class CharacterSheetDerivedQuery
     internal static CharacterSheetDerivedSection ParsePlayInitialCondition5412(WorkspaceStoredDocument observation,
         ICharacterSourceDataResolver resolver, out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining,
         out Chummer.Contracts.Session.SessionPlayCastingAuthority? casting)
+        => ParsePlayInitialCondition5412(observation, resolver, out sustaining, out casting, CancellationToken.None);
+
+    internal static CharacterSheetDerivedSection ParsePlayInitialCondition5412(WorkspaceStoredDocument observation,
+        ICharacterSourceDataResolver resolver, out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining,
+        out Chummer.Contracts.Session.SessionPlayCastingAuthority? casting, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var capture = new SessionPlaySustainingCapture();
         var result = ParseCore2912(observation.Document.Content, resolver, false, out _,
-            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver),
-            projectUninjured: true, observation: observation, playCapture: capture, retainOverflow5412: true);
+            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver, null, cancellationToken),
+            projectUninjured: true, observation: observation, playCapture: capture, retainOverflow5412: true, cancellationToken: cancellationToken);
         sustaining = result.UnavailableReason is null ? capture.Authority : null;
         casting = result.UnavailableReason is null ? capture.Casting : null;
         return result;
@@ -118,7 +138,12 @@ public static partial class CharacterSheetDerivedQuery
 
     internal static ImportedCareerSheet5699 ParseImportedCareer5688(CharacterCurrentRuleEnvironmentContext current,
         bool projectUninjured = false, bool retainOverflow5412 = false)
-        => ParseImportedCareerCore5688(current, projectUninjured, retainOverflow5412);
+        => ParseImportedCareer5688(current, projectUninjured, retainOverflow5412, CancellationToken.None);
+
+    internal static ImportedCareerSheet5699 ParseImportedCareer5688(CharacterCurrentRuleEnvironmentContext current,
+        bool projectUninjured, bool retainOverflow5412, CancellationToken cancellationToken)
+        => ParseImportedCareerCore5688(current, projectUninjured, retainOverflow5412,
+            cancellationToken: cancellationToken);
 
     internal static ImportedCareerSheet5699 ParseImportedCareerForEvaluation6371(CharacterCurrentRuleEnvironmentContext current,
         ICharacterSourceDataContext source, CharacterCurrentRuleEnvironmentConsumers.RetainedEvaluation2764? evaluation)
@@ -137,8 +162,9 @@ public static partial class CharacterSheetDerivedQuery
         bool projectUninjured, bool retainOverflow5412, PlayAmmunitionCapture5701? ammunition5701 = null,
         CharacterCurrentRuleEnvironmentConsumers.RetainedEvaluation2764? evaluation6371 = null,
         ICharacterSourceDataContext? source6371 = null, bool allowOwnedOperation6371 = true,
-        ImportedCareerOwnerCapture5688? doseCapture = null)
+        ImportedCareerOwnerCapture5688? doseCapture = null, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (evaluation6371 is not null && (source6371 is null || !evaluation6371.Allows(current, source6371)))
             return Failed("The imported retained evaluation no longer agrees with this source.");
         if (!(CurrentCharacterRuleSourceSemantics.IsOwnedPriorityCareerProfile9569(
@@ -148,23 +174,29 @@ public static partial class CharacterSheetDerivedQuery
             return Failed("The imported current character and retained sources no longer agree.");
         using var borrowed6371 = source6371 is null ? null
             : evaluation6371?.BorrowImportedSheetOperation6371(current, source6371);
+        cancellationToken.ThrowIfCancellationRequested();
         var retained = borrowed6371 is null
             ? current.Capture.CreateCurrentEnvironmentResolution(current.SemanticsProfile, current.SemanticsFingerprint) : null;
+        cancellationToken.ThrowIfCancellationRequested();
         if (borrowed6371 is null && retained is null) return Failed("The imported retained resolution is unavailable.");
         // Observe existing receipts; absent imported receipts are not fabricated.
         // Current XML/source proof below remains separate from transaction history.
         if (!CharacterCareerInitiationTransaction.ObserveHistory(current.Current))
             return Failed("The saved grade history no longer agrees with its existing receipts.");
+        cancellationToken.ThrowIfCancellationRequested();
         // A caller-supplied resolver must never replace any source in this closure.
         using var owned6371 = borrowed6371 is null && allowOwnedOperation6371
             ? (retained as IRetainedCurrentRuleEvaluationIssuer2764)?.BeginImportedSheetOperation6371(current) : null;
+        cancellationToken.ThrowIfCancellationRequested();
         var operation6371 = borrowed6371 ?? owned6371;
         var resolver = operation6371 ?? retained!.Resolver;
         var root = ParseXml(current.CharacterXml);
         CharacterCreationPriorityGrantAuthority3563? grants = null;
         var retainedContext = resolver.TryCreateContext(current.CharacterXml);
+        cancellationToken.ThrowIfCancellationRequested();
         bool sprite = retainedContext is not null && TryMetatype(root, retainedContext, out var spriteXml, out _, out _)
             && CharacterSpriteSource5751.IsSource(ParseXml(spriteXml));
+        cancellationToken.ThrowIfCancellationRequested();
         if (CurrentCharacterRuleSourceSemantics.IsNativeRankedCareerProfile0002(
                 current.SemanticsProfile, current.SemanticsFingerprint))
         {
@@ -172,7 +204,8 @@ public static partial class CharacterSheetDerivedQuery
             // No failed native capture may be retried as an imported selection.
             if (retainedContext is null || sprite)
                 return Failed("The native Priority source context is unavailable.");
-            grants = CharacterCreationPriorityGrantAuthority3563.Capture(current.Current, retainedContext);
+            grants = CharacterCreationPriorityGrantAuthority3563.Capture(current.Current, retainedContext, null, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (grants is null || grants.IsImported5693
                 || !grants.TryResolve(root, retainedContext, out _, out _, out _))
                 return Failed("The native Priority selection does not match its confirmed history and retained sources.");
@@ -180,6 +213,7 @@ public static partial class CharacterSheetDerivedQuery
         else if (!sprite && (Boolean(root, "magenabled", false) || Boolean(root, "resenabled", false)))
         {
             grants = CharacterCreationPriorityGrantAuthority3563.CaptureImported5693(current);
+            cancellationToken.ThrowIfCancellationRequested();
             if (!grants.IsImported5693)
                 return Failed("The imported prioritytalent, priorityspecial and priorityskills/priorityskill selection must resolve uniquely in retained sources.");
         }
@@ -192,18 +226,25 @@ public static partial class CharacterSheetDerivedQuery
         var sheet = operation6371 is null
             ? ParseCore2912(current.CharacterXml, resolver, false, out _, grants,
                 projectUninjured: projectUninjured, observation: current.Current, playCapture: play,
-                retainOverflow5412: retainOverflow5412, importedOwners5688: capture, ammunition5701: ammunition5701, threadingCapture: threading)
+                retainOverflow5412: retainOverflow5412, importedOwners5688: capture, ammunition5701: ammunition5701, threadingCapture: threading,
+                cancellationToken: cancellationToken)
             : ParseInSourceOperation6371(current.CharacterXml, resolver, false, out _, grants,
             projectUninjured: projectUninjured, observation: current.Current, playCapture: play,
-            retainOverflow5412: retainOverflow5412, importedOwners5688: capture, ammunition5701: ammunition5701, threadingCapture: threading);
+            retainOverflow5412: retainOverflow5412, importedOwners5688: capture, ammunition5701: ammunition5701, threadingCapture: threading,
+            cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!current.VerifyRetainedArchive()) return Failed("The imported current observation changed during calculation.");
+        cancellationToken.ThrowIfCancellationRequested();
         return new(current, sheet, sheet.UnavailableReason is null ? capture.Owners : null,
             grants, sheet.UnavailableReason is null ? play?.Authority : null,
             sheet.UnavailableReason is null ? play?.Casting : null)
         { Threading = sheet.UnavailableReason is null ? threading?.Catalog : null };
 
-        ImportedCareerSheet5699 Failed(string reason) => new(current,
-            CharacterSheetDerivedSection.Unavailable(reason), null, null, null, null);
+        ImportedCareerSheet5699 Failed(string reason)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return new(current, CharacterSheetDerivedSection.Unavailable(reason), null, null, null, null);
+        }
     }
 
     // The callback is private to the parser and runs before its operation scope
@@ -213,7 +254,14 @@ public static partial class CharacterSheetDerivedQuery
         ICharacterSourceDataResolver resolver, List<Chummer.Contracts.Session.SessionPlayDiagnostic> diagnostics,
         out IReadOnlyList<CharacterWeaponFireState> weapons, out Chummer.Contracts.Session.SessionPlayAmmunition? ammunition,
         CharacterCurrentRuleEnvironmentContext? importedCurrent5699 = null)
+        => ParsePlayAmmunition5701(observation, resolver, diagnostics, out weapons, out ammunition, importedCurrent5699, CancellationToken.None);
+
+    internal static CharacterSheetDerivedSection ParsePlayAmmunition5701(WorkspaceStoredDocument observation,
+        ICharacterSourceDataResolver resolver, List<Chummer.Contracts.Session.SessionPlayDiagnostic> diagnostics,
+        out IReadOnlyList<CharacterWeaponFireState> weapons, out Chummer.Contracts.Session.SessionPlayAmmunition? ammunition,
+        CharacterCurrentRuleEnvironmentContext? importedCurrent5699, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var root = ParseXml(observation.Document.Content);
         // Shape selects the full owner/source calculation; it grants no custody.
         // Mounted weapons must still pass the private reconciled drone graph.
@@ -228,10 +276,12 @@ public static partial class CharacterSheetDerivedQuery
         // in for the imported current context.
         var sheet = importedCurrent5699 is null
             ? ParseCore2912(observation.Document.Content, resolver, false, out _,
-                CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver), observation: observation, ammunition5701: capture)
+                CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver, null, cancellationToken), observation: observation, ammunition5701: capture, cancellationToken: cancellationToken)
             : ReferenceEquals(importedCurrent5699.Current, observation)
-                ? ParseImportedCareerCore5688(importedCurrent5699, false, false, capture).Sheet
+                ? ParseImportedCareerCore5688(importedCurrent5699, false, false, capture,
+                    cancellationToken: cancellationToken).Sheet
                 : CharacterSheetDerivedSection.Unavailable("The imported ammunition observation changed.");
+        cancellationToken.ThrowIfCancellationRequested();
         ammunition = sheet.UnavailableReason is null ? capture?.Ammunition : null;
         weapons = sheet.UnavailableReason is null ? capture?.Weapons ?? [] : [];
         if (hasWeapons && ammunition is null) diagnostics.Add(new("weapon-ammunition-unavailable", "ammo-reload",
@@ -262,7 +312,18 @@ public static partial class CharacterSheetDerivedQuery
         bool sourceAdmission, bool retainOverflow,
         out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining,
         out Chummer.Contracts.Session.SessionPlayCastingAuthority? casting)
+        => ParseNativePlayBaseline(observation, resolver, diagnostics, out weapons, out ammunition, sourceAdmission, retainOverflow, out sustaining, out casting, CancellationToken.None);
+
+    internal static CharacterSheetDerivedSection ParseNativePlayBaseline(
+        WorkspaceStoredDocument observation, ICharacterSourceDataResolver resolver,
+        List<Chummer.Contracts.Session.SessionPlayDiagnostic> diagnostics,
+        out IReadOnlyList<CharacterWeaponFireState> weapons,
+        out Chummer.Contracts.Session.SessionPlayAmmunition? ammunition,
+        bool sourceAdmission, bool retainOverflow,
+        out Chummer.Contracts.Session.SessionPlaySustainingAuthority? sustaining,
+        out Chummer.Contracts.Session.SessionPlayCastingAuthority? casting, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var root = ParseXml(observation.Document.Content);
         bool hasWeapons = One(root, "weapons")?.Elements("weapon").Any() == true ||
             root.Elements("vehicles").Elements("vehicle").Elements("weaponmounts")
@@ -270,11 +331,12 @@ public static partial class CharacterSheetDerivedQuery
         var capture = hasWeapons ? new PlayAmmunitionCapture5701(diagnostics) : null;
         var play = sourceAdmission ? new SessionPlaySustainingCapture() : null;
         var sheet = ParseCore2912(observation.Document.Content, resolver, false, out _,
-            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver),
+            CharacterCreationPriorityGrantAuthority3563.Capture(observation, resolver, null, cancellationToken),
             projectUninjured: true, observation: observation, ammunition5701: capture,
-            playCapture: play, retainOverflow5412: retainOverflow);
+            playCapture: play, retainOverflow5412: retainOverflow, cancellationToken: cancellationToken);
         sustaining = sheet.UnavailableReason is null ? play?.Authority : null;
         casting = sheet.UnavailableReason is null ? play?.Casting : null;
+        cancellationToken.ThrowIfCancellationRequested();
         ammunition = sheet.UnavailableReason is null ? capture?.Ammunition : null;
         weapons = sheet.UnavailableReason is null ? capture?.Weapons ?? [] : [];
         if (hasWeapons && ammunition is null)
@@ -362,13 +424,16 @@ public static partial class CharacterSheetDerivedQuery
     private static CharacterSheetDerivedSection ParseCore2912(string xml, ICharacterSourceDataResolver? resolver,
         bool includeOwnerValues, out IReadOnlyList<CharacterRuleEffectValue>? ownerValues,
         CharacterCreationPriorityGrantAuthority3563? priorityGrants = null, bool projectUninjured = false,
-        WorkspaceStoredDocument? observation = null, SessionPlaySustainingCapture? playCapture = null, bool retainOverflow5412 = false, ImportedCareerOwnerCapture5688? importedOwners5688 = null, PlayAmmunitionCapture5701? ammunition5701 = null, bool conditionDisplayOnly = false, ComplexFormThreadingCapture? threadingCapture = null, bool initialEdgeOnly = false)
+        WorkspaceStoredDocument? observation = null, SessionPlaySustainingCapture? playCapture = null, bool retainOverflow5412 = false, ImportedCareerOwnerCapture5688? importedOwners5688 = null, PlayAmmunitionCapture5701? ammunition5701 = null, bool conditionDisplayOnly = false, ComplexFormThreadingCapture? threadingCapture = null, bool initialEdgeOnly = false, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ownerValues = null;
         if (resolver is null) return CharacterSheetDerivedSection.Unavailable(MissingSource);
         using var operation = (resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
-        return ParseInSourceOperation6371(xml, operation ?? resolver, includeOwnerValues, out ownerValues,
-            priorityGrants, projectUninjured, observation, playCapture, retainOverflow5412, importedOwners5688, ammunition5701, conditionDisplayOnly, threadingCapture, initialEdgeOnly);
+        var result = ParseInSourceOperation6371(xml, operation ?? resolver, includeOwnerValues, out ownerValues,
+            priorityGrants, projectUninjured, observation, playCapture, retainOverflow5412, importedOwners5688, ammunition5701, conditionDisplayOnly, threadingCapture, initialEdgeOnly, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
     }
 
     // The caller owns disposal, including failed/exceptional calculations. Keep
@@ -377,8 +442,9 @@ public static partial class CharacterSheetDerivedQuery
         bool includeOwnerValues, out IReadOnlyList<CharacterRuleEffectValue>? ownerValues,
         CharacterCreationPriorityGrantAuthority3563? priorityGrants = null, bool projectUninjured = false,
         WorkspaceStoredDocument? observation = null, SessionPlaySustainingCapture? playCapture = null, bool retainOverflow5412 = false,
-        ImportedCareerOwnerCapture5688? importedOwners5688 = null, PlayAmmunitionCapture5701? ammunition5701 = null, bool conditionDisplayOnly = false, ComplexFormThreadingCapture? threadingCapture = null, bool initialEdgeOnly = false)
+        ImportedCareerOwnerCapture5688? importedOwners5688 = null, PlayAmmunitionCapture5701? ammunition5701 = null, bool conditionDisplayOnly = false, ComplexFormThreadingCapture? threadingCapture = null, bool initialEdgeOnly = false, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ownerValues = null;
         CharacterSheetOwnerGraph? traitEvidence = null;
         Func<bool>? inputsStillCurrent = null;
@@ -387,10 +453,18 @@ public static partial class CharacterSheetDerivedQuery
             var root = ParseXml(xml);
             Require(root.Name == "character" && !root.HasAttributes
                 && Text(root, "gameedition", "SR5") == "SR5");
+            cancellationToken.ThrowIfCancellationRequested();
             var context = resolver.TryCreateContext(xml);
-            if (context is null || !context.TryResolveCareerSettingsProfile(out var settingsXml, out var settingsState)
-                || !TryMetatype(root, context, out var metatypeXml, out var metatypeState, out var metatypeOwnerId))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (context is null) return CharacterSheetDerivedSection.Unavailable(MissingSource);
+            bool settingsResolved = context.TryResolveCareerSettingsProfile(out var settingsXml, out var settingsState);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!settingsResolved) return CharacterSheetDerivedSection.Unavailable(MissingSource);
+            bool metatypeResolved = TryMetatype(root, context, out var metatypeXml, out var metatypeState, out var metatypeOwnerId);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!metatypeResolved)
                 return CharacterSheetDerivedSection.Unavailable(MissingSource);
+            cancellationToken.ThrowIfCancellationRequested();
             var settings = ParseXml(settingsXml);
             var metatype = ParseXml(metatypeXml);
             string calculationXml = xml;
@@ -435,17 +509,30 @@ public static partial class CharacterSheetDerivedQuery
                 sourceChecks.Add(() => CharacterFinalizedLifeModuleOwnership.TryObserve(observation!, context, out var final)
                     && final?.Digest == digest);
             }
-            inputsStillCurrent = () => context.TryResolveCareerSettingsProfile(out var finalSettings, out var finalSettingsState)
+            inputsStillCurrent = () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bool current = context.TryResolveCareerSettingsProfile(out var finalSettings, out var finalSettingsState)
                 && finalSettings == settingsXml && finalSettingsState == settingsState
                 && TryMetatype(root, context, out var finalMetatype, out var finalMetatypeState, out var finalMetatypeOwnerId)
                 && finalMetatype == metatypeXml && finalMetatypeState == metatypeState && finalMetatypeOwnerId == metatypeOwnerId
-                && sourceChecks.All(check => check());
+                && sourceChecks.All(check =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return check();
+                });
+                cancellationToken.ThrowIfCancellationRequested();
+                return current;
+            };
+            cancellationToken.ThrowIfCancellationRequested();
             var monitorOwners = conditionDisplayOnly
                 ? CharacterModularCyberware.ConditionMonitorOwners(xml, root, resolver) : null;
+            cancellationToken.ThrowIfCancellationRequested();
             var authority = CharacterSheetOwnerGraph.Resolve(root, context, sourceChecks, metatype, settings, metatypeOwnerId,
                 out traitEvidence, priorityGrants, modules, monitorOwners);
             // Source evidence remains the complete raw source above. Only the
             // established arithmetic consumers receive the observed numeric view.
+            cancellationToken.ThrowIfCancellationRequested();
             metatype = authority.Sprite5751?.Evaluated ?? metatype;
             var attributes = new Dictionary<string, int>(StringComparer.Ordinal);
             var attributeValues = new List<CharacterSheetAttributeValue>();
@@ -455,6 +542,7 @@ public static partial class CharacterSheetDerivedQuery
                 attributeNames = attributeNames.Append("EDG");
             foreach (string name in attributeNames)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var rows = savedAttributes.Elements("attribute").Where(a => Text(a, "name") == name).ToArray();
                 Require(rows.Length == 1);
                 var row = rows[0];
@@ -495,6 +583,7 @@ public static partial class CharacterSheetDerivedQuery
 
             foreach (var special in authority.SpecialAttributes)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 attributes.Add(special.Name, special.Total);
                 attributeValues.Add(special);
             }
@@ -508,6 +597,7 @@ public static partial class CharacterSheetDerivedQuery
                 var aiDevices = authority.MatrixDevices3474(attributes);
                 var aiCondition = authority.AiCondition10877(attributes, aiDevices);
                 CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "ai-condition-source-checks");
+                cancellationToken.ThrowIfCancellationRequested();
                 if (importedOwners5688 is not null) importedOwners5688.Owners = authority;
                 return new(attributeValues, [], null, null, null, null, null, null, null)
                 {
@@ -519,6 +609,7 @@ public static partial class CharacterSheetDerivedQuery
                         CharacterSheetAiConditionValues.Semantics, settingsState, metatypeState, authority.AuthorityDigest, calculationXml))
                 };
             }
+            cancellationToken.ThrowIfCancellationRequested();
             decimal essence = authority.Essence(metatype, settings);
             Require(essence > 0);
             if (monitorOwners is { Count: > 0 })
@@ -551,8 +642,11 @@ public static partial class CharacterSheetDerivedQuery
                     "uninjured-condition-outside-supported-track", "condition");
             var initiative = authority.Initiative(initiativeSource, attributes, condition);
             var movement = authority.Movement(metatype, attributes);
-            var skills = ResolveSkills(root, settings, context, attributes, initiative.WoundModifier, created, sourceChecks, authority, movement, playCapture);
+            cancellationToken.ThrowIfCancellationRequested();
+            var skills = ResolveSkills(root, settings, context, attributes, initiative.WoundModifier, created, sourceChecks, authority, movement, playCapture, cancellationToken: cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             authority.ValidateSkillSelections(skills, settings);
+            cancellationToken.ThrowIfCancellationRequested();
             var matrixDevices = authority.MatrixDevices3474(attributes);
             // Detect drift after resolving all inputs, without reading the workspace again.
             CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "source-checks");
@@ -566,6 +660,7 @@ public static partial class CharacterSheetDerivedQuery
             int physical = checked(CeilingThird(2 * attributes["STR"] + attributes["BOD"] + attributes["REA"]) + authority.Rounded("PhysicalLimit"));
             int mental = checked(CeilingThird(2 * attributes["LOG"] + attributes["INT"] + attributes["WIL"]) + authority.Rounded("MentalLimit"));
             int social = SocialLimit(attributes, essence, authority);
+            cancellationToken.ThrowIfCancellationRequested();
             var result = new CharacterSheetDerivedSection(attributeValues, skills, initiative, authority.DefenseUnavailableReason is null ? defense : null, physical, mental, social, essence, null)
             {
                 Condition = condition, GrantedTraits = authority.GrantedTraits, UnlockedSkills = authority.UnlockedSkills, OwnedConditionalLimits = authority.ConditionalLimits, OtherPoolsAndModifiers = authority.Other(attributes),
@@ -582,9 +677,11 @@ public static partial class CharacterSheetDerivedQuery
                 AuthorityDigest = CharacterCreationFinalizationDigest.Compute(string.Join('\0',
                     "chummer.core.sr5-sheet-movement/v1", settingsState, metatypeState, authority.AuthorityDigest, calculationXml))
             };
+            cancellationToken.ThrowIfCancellationRequested();
             if (threadingCapture is not null)
                 threadingCapture.Catalog = authority.ProjectComplexFormThreading(result);
             CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "initiative-source-checks");
+            cancellationToken.ThrowIfCancellationRequested();
             if (playCapture is not null)
             {
                 playCapture.Casting = authority.CapturePlayCasting5296(result, playCapture);
@@ -597,29 +694,35 @@ public static partial class CharacterSheetDerivedQuery
                     (playCapture.Authority is not null || authority.SustainingPenalty5064 == 0))
                     result = Chummer.Application.Session.SessionPlaySpiritFocus11098.Capture(result, playCapture.Skills);
             }
+            cancellationToken.ThrowIfCancellationRequested();
             if (ammunition5701 is not null)
             {
                 ammunition5701.Project(root, authority);
                 CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "ammunition-source-checks");
             }
+            cancellationToken.ThrowIfCancellationRequested();
             if (importedOwners5688 is not null)
             {
                 importedOwners5688.Owners = authority;
+                cancellationToken.ThrowIfCancellationRequested();
                 if (importedOwners5688.Completed is { } completed)
                 {
                     completed(result, authority, root, settings, context, sourceChecks);
                     CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "completed-source-checks");
                 }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             if (!includeOwnerValues) return result;
             var observedOwners = authority.RuleEffectOwners2912();
             CharacterSheetOwnerGraph.Need(inputsStillCurrent(), "source-profile-or-rule-pack-drift", "rule-effect-source-checks");
+            cancellationToken.ThrowIfCancellationRequested();
             ownerValues = observedOwners;
             return result;
         }
         catch (Exception exception) when (exception is InvalidDataException or XmlException or FormatException
             or OverflowException or DivideByZeroException or InvalidOperationException or ArgumentException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string reason = exception is InvalidDataException && exception.Message.StartsWith("sheet:", StringComparison.Ordinal)
                 ? exception.Message : UnsupportedGraph;
             // An unsupported arithmetic rule does not erase already source-bound
@@ -632,10 +735,12 @@ public static partial class CharacterSheetDerivedQuery
                 catch (Exception e) when (e is InvalidDataException or XmlException or FormatException or OverflowException
                     or InvalidOperationException or ArgumentException) { independent = false; }
             }
-            return CharacterSheetDerivedSection.Unavailable(reason) with
+            var unavailable = CharacterSheetDerivedSection.Unavailable(reason) with
             {
                 GrantedTraits = independent ? traitEvidence!.GrantedTraits.Select(t => t with { MechanicsUnavailableReason = reason }).ToArray() : []
             };
+            cancellationToken.ThrowIfCancellationRequested();
+            return unavailable;
         }
     }
 
@@ -719,8 +824,9 @@ public static partial class CharacterSheetDerivedQuery
     private static IReadOnlyList<CharacterSheetSkillValue> ResolveSkills(XElement root, XElement settings,
         ICharacterSourceDataContext context, IReadOnlyDictionary<string, int> attributes, int wound,
         bool created, List<Func<bool>> checks, CharacterSheetOwnerGraph authority, CharacterSheetMovementValues movement,
-        SessionPlaySustainingCapture? playCapture = null, bool requirePositiveAttribute = false)
+        SessionPlaySustainingCapture? playCapture = null, bool requirePositiveAttribute = false, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var result = new List<CharacterSheetSkillValue>();
         var newSkills = One(root, "newskills");
         Require(newSkills is not null || !authority.HasPriorityGrants3563);
@@ -736,10 +842,11 @@ public static partial class CharacterSheetDerivedQuery
         Require(authority.PrioritySkillIds3563.All(id => inputs.Count(row => !row.Knowledge && row.SourceId == id) == 1));
         var groupSources = new Dictionary<string, CharacterActiveSkillSource>(StringComparer.Ordinal);
         var groups = ResolveSkillGroups(root, newSkills, settings, context, created,
-            strictGroups, inputs, groupSources, checks, authority);
+            strictGroups, inputs, groupSources, checks, authority, cancellationToken);
         Require(authority.PriorityGroupNames3563.All(groups.ContainsKey));
         foreach (var (id, skill) in authority.NamedSkillSources)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             groupSources.TryAdd(id, skill);
             // AddSkills creates an unpurchased canonical row. A missing serialized
             // zero row has no learned rating, and a non-defaultable skill has no pool.
@@ -747,6 +854,7 @@ public static partial class CharacterSheetDerivedQuery
         }
         foreach (var input in inputs)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var row = input.Saved;
             string id = input.Identity, name = row is null ? groupSources[input.SourceId].Name
                 : Text(row, "name", Text(row, "suid", "Unnamed skill"));
@@ -831,7 +939,7 @@ public static partial class CharacterSheetDerivedQuery
                     && (rating > 0 || Boolean(sourceXml, "default", false) && !defaultBlocked);
                 int rawPool = checked((rating > 0 ? rating : -1) + attribute + wound + authority.SustainingPenalty5064 + bonus);
                 int pool = canRoll ? Math.Max(0, rawPool) : 0;
-                var specs = ReadSpecializations(row, settings, rating, rawPool, movementKnown && canRoll);
+                var specs = ReadSpecializations(row, settings, rating, rawPool, movementKnown && canRoll, cancellationToken);
                 bool conditional = authority.HasConditionalSkill(name, category, groupName, attributeName);
                 authority.RecordSpiritFocusSkill10937(name, rawPool, canRoll && !conditional && rating > 0 && attributeName == "MAG");
                 authority.RecordMeleeSkill(name, checked((rating > 0 ? rating : -1) + attribute + bonus),
@@ -850,11 +958,12 @@ public static partial class CharacterSheetDerivedQuery
                 result.Add(new(id, name, string.Empty, null, null, "This skill's source or effect semantics could not be resolved."));
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
         return result;
     }
 
     private static IReadOnlyList<CharacterSheetSpecializationValue> ReadSpecializations(XElement? skill,
-        XElement settings, int rating, int rawPool, bool canRoll)
+        XElement settings, int rating, int rawPool, bool canRoll, CancellationToken cancellationToken = default)
     {
         if (skill is null) return [];
         var rows = One(skill, "specs")?.Elements().ToArray() ?? [];
@@ -862,6 +971,7 @@ public static partial class CharacterSheetDerivedQuery
         var result = new List<CharacterSheetSpecializationValue>();
         foreach (var spec in rows)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Require(spec.Name == "spec" && !spec.HasAttributes);
             string name = Text(spec, "name");
             Require(name.Length > 0 && names.Add(name));
@@ -879,7 +989,7 @@ public static partial class CharacterSheetDerivedQuery
     private static Dictionary<string, (int Base, int Karma)> ResolveSkillGroups(XElement root,
         XElement newSkills, XElement settings, ICharacterSourceDataContext context, bool created,
         bool strictGroups, List<SheetSkillInput> inputs,
-        Dictionary<string, CharacterActiveSkillSource> sources, List<Func<bool>> checks, CharacterSheetOwnerGraph authority)
+        Dictionary<string, CharacterActiveSkillSource> sources, List<Func<bool>> checks, CharacterSheetOwnerGraph authority, CancellationToken cancellationToken = default)
     {
         var result = new Dictionary<string, (int Base, int Karma)>(StringComparer.Ordinal);
         var rows = One(newSkills, "groups")?.Elements().ToArray() ?? [];
@@ -889,6 +999,7 @@ public static partial class CharacterSheetDerivedQuery
         // its knowledge-contribution projection rejects ordinary saved quality fields.
         // The owner compiler already consumes the complete source-bound effect graph; keep
         // that payload intact and use this same context for catalog and drift checks.
+        cancellationToken.ThrowIfCancellationRequested();
         Require(context.TryResolveCreationSkillsCatalog(out var resolved));
         var catalog = resolved ?? throw Invalid();
         Require(ValidSkillsCatalog(catalog, profile));
@@ -897,6 +1008,7 @@ public static partial class CharacterSheetDerivedQuery
         var explicitMembers = new Dictionary<string, SheetSkillInput>(StringComparer.Ordinal);
         foreach (var input in inputs.Where(i => !i.Knowledge))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Require(Guid.TryParse(input.SourceId, out var sourceId) && sourceId != Guid.Empty);
             Require(explicitMembers.TryAdd(sourceId.ToString("D"), input));
         }
@@ -904,6 +1016,7 @@ public static partial class CharacterSheetDerivedQuery
         var groupIds = new HashSet<Guid>();
         foreach (var row in rows)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             Require(row.Name == "group" && !row.HasAttributes && row.Elements().All(e =>
                 e.Name == "name" || e.Name == "id" || e.Name == "base" || e.Name == "karma" || e.Name == "isbroken"));
             Require(Guid.TryParse(Text(row, "id"), out var instance) && instance != Guid.Empty && groupIds.Add(instance));
@@ -925,6 +1038,7 @@ public static partial class CharacterSheetDerivedQuery
             var ownRatings = new List<(int Base, int Karma)>();
             foreach (string sourceId in group.MemberSkillSourceIds)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var definitions = catalog.ActiveSkills.Where(s => s.SourceSkillId == sourceId).ToArray();
                 Require(definitions.Length == 1);
                 var definition = definitions[0];

@@ -1,3 +1,4 @@
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Session;
 using static Chummer.Application.Session.SessionPlayEncoding;
@@ -120,7 +121,7 @@ public sealed partial class DurableSessionPlayService
 
     private SessionPlayAuthority ResolveCurrentWithContinuation(ISessionPlayReader reader, OwnerScope owner, string characterId,
         Action<SessionConditionTransferBinding>? observe = null, ISessionPlayOperationAuthority1139? operation = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, WorkspaceAmmunitionPreviewRead? equipmentPreview = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         // Check the durable fence before any current-source read or new action.
@@ -141,15 +142,25 @@ public sealed partial class DurableSessionPlayService
         if (observe is null && reader.ReadConditionTransfers().Count == 0 && reader.ReadNaturalRecoveries().Count == 0
             && reader.ReadFocusContinuations7490().Count == 0 && reader.ReadCalendarContinuations().Count == 0)
         {
-            var direct = operation?.Resolve() ?? authority.Resolve(owner, characterId, cancellationToken);
+            var direct = equipmentPreview is null
+                ? operation?.Resolve() ?? authority.Resolve(owner, characterId, cancellationToken)
+                : authority is LeaseBoundAuthority5262 bound && operation is null
+                    ? bound.Resolve(owner, characterId, cancellationToken, equipmentPreview)
+                    : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+            // The direct read already consumed the calculation, even when a
+            // changed version also requires independent continuation custody.
+            equipmentPreview = null;
             cancellationToken.ThrowIfCancellationRequested();
             if (reader.ReadOperations().Count == 0 || direct.Binding.Version == reader.ReadOrigin()!.Authority.Binding.Version)
                 return SessionPlayAuthorityDiagnostics.AtBoundary(reader.ReadOrigin()!.Authority, direct);
         }
         // An adopted/continued authority cannot donate evidence to this operation.
         operation?.Dispose();
-        var current = observe is null ? authority.ResolveContinuation(owner, characterId, cancellationToken)
-            : authority.ResolveRecoveryCurrent(owner, characterId);
+        var current = observe is not null ? authority.ResolveRecoveryCurrent(owner, characterId)
+            : equipmentPreview is null ? authority.ResolveContinuation(owner, characterId, cancellationToken)
+            : authority is LeaseBoundAuthority5262 continued && operation is null
+                ? continued.ResolveContinuation(owner, characterId, cancellationToken, equipmentPreview)
+                : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
         cancellationToken.ThrowIfCancellationRequested();
         ValidateAuthority(current.Authority, owner, characterId);
         var origin = reader.ReadOrigin()!;

@@ -25,7 +25,8 @@ public static class Sr6CreationFinalizationIntegrity
 
     public static bool IsValidArchive(CharacterWorkspaceId id, long revision, WorkspaceDocumentAuxiliaryState state)
     {
-        if (state.Sr6CreationFinalizationArchive is not { } archive) return state.Sr6CareerAttributeReceipts is null;
+        if (state.Sr6CreationFinalizationArchive is not { } archive)
+            return state.Sr6CareerAttributeReceipts is null && state.Sr6PlayReceipts is null;
         var review = archive.Review;
         var receipt = archive.Receipt;
         var before = archive.OriginalState;
@@ -35,7 +36,7 @@ public static class Sr6CreationFinalizationIntegrity
             || before.Sr6CreationFoundationDecisions is not { Count: > 0 }
             || !Equals(before, new WorkspaceDocumentAuxiliaryState(CharacterCreationBootstrapBinding: bootstrap,
                 Sr6CreationFoundationDecisions: before.Sr6CreationFoundationDecisions))
-            || !(state with { Sr6CreationFinalizationArchive = null, Sr6CareerAttributeReceipts = null }).IsEmpty
+            || !(state with { Sr6CreationFinalizationArchive = null, Sr6CareerAttributeReceipts = null, Sr6PlayReceipts = null }).IsEmpty
             || !IsConfirmed(receipt.Command) || receipt.Command.Binding != binding || binding.WorkspaceId != id
             || receipt.Command.ReviewDigest != review.ReviewDigest
             || receipt.ContentRevision != binding.ContentRevision + 1 || receipt.SavedRevision != receipt.ContentRevision
@@ -63,6 +64,8 @@ public static class Sr6CreationFinalizationIntegrity
         var archive = document.AuxiliaryState.Sr6CreationFinalizationArchive;
         return archive is null || document.RulesetId == RulesetDefaults.Sr6 && archive.Receipt is { } receipt
             && revision >= receipt.ContentRevision && CreatedSr6(document.Content)
+            && (document.AuxiliaryState.Sr6PlayReceipts is null
+                || Sr6PlayIntegrity.MatchesCurrentState(document.Content, document.AuxiliaryState))
             && (revision != receipt.ContentRevision || DocumentDigest(document.Content) == receipt.DocumentDigest);
     }
 

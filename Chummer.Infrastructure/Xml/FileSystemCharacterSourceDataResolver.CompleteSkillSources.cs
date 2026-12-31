@@ -135,7 +135,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
         internal string MetadataDigest { get; }
 
         internal SkillCatalogueTrace(RuleSourceAccounting accounting, XElement root,
-            string profileId, string profileDigest, IEnumerable<string> enabledBooks)
+            string profileId, string profileDigest, IEnumerable<string> enabledBooks,
+            Func<XElement, string> serializeRow)
         {
             this.accounting = accounting;
             this.profileId = profileId;
@@ -147,7 +148,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 foreach (var row in root.Element(container)!.Elements("skill"))
                 {
                     string id = Guid.Parse(ReadValue(row, "id")).ToString("D");
-                    rows.Add((kind, id), new(kind, id, row.ToString(SaveOptions.DisableFormatting), ReadValue(row, "source")));
+                    rows.Add((kind, id), new(kind, id, serializeRow(row), ReadValue(row, "source")));
                 }
         }
 
@@ -285,7 +286,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             // require the exact same rows, not merely a surviving identity set.
             if (!TryLoadXml(Path.Combine(_catalog.BaseDataPath, "skills.xml"), out var raw)
                 || raw?.Root is not { } original || !ValidSkillCatalogue(original, active, knowledge)) return null;
-            return new(accounting, root, _settingsProfileId, _rawProfileInputsDigest, _enabledSourcebooks);
+            // Capture fresh row text here. The trace keeps only strings and still
+            // checks each later observation with independent XElement.ToString.
+            using var writer = new ElementXmlWriter();
+            return new(accounting, root, _settingsProfileId, _rawProfileInputsDigest, _enabledSourcebooks, writer.Serialize);
         }
 
         private static bool ValidSkillCatalogue(XElement root, XElement[] active, XElement[] knowledge)
@@ -298,26 +302,44 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                 || root.Elements().Any(node => node.Name != "skills" && node.Name != "knowledgeskills"
                     && node.Name != "categories" && node.Name != "skillgroups")) return false;
             var ids = new HashSet<Guid>();
+            // Raw, effective and projected rows must still agree byte for byte.
+            // Reuse writer buffers only within this comparison, never row values.
+            using var writer = new ElementXmlWriter();
+            string[] Canonical(IEnumerable<XElement> source) =>
+                source.Select(writer.Serialize).Order(StringComparer.Ordinal).ToArray();
             foreach (var (container, kind) in SkillCatalogueTrace.Containers)
             {
-                if (root.Elements(container).ToArray() is not [var records]
-                    || records.HasAttributes || HasDirectText(records)
-                    || records.Elements().Any(row => row.Name != "skill")) return false;
+                using var containers = root.Elements(container).GetEnumerator();
+                if (!containers.MoveNext()) return false;
+                var records = containers.Current;
+                if (containers.MoveNext() || records.HasAttributes || HasDirectText(records)) return false;
                 foreach (var row in records.Elements())
                 {
-                    if (row.HasAttributes || HasDirectText(row)
-                        || row.Elements("id").ToArray() is not [var id] || !Scalar(id)
+                    if (row.Name != "skill" || row.HasAttributes || HasDirectText(row)) return false;
+                    XElement? id = null;
+                    foreach (var child in row.Elements())
+                    {
+                        if (child.Name.Namespace != XNamespace.None) return false;
+                        if (child.Name == "id")
+                        {
+                            if (id is not null) return false;
+                            id = child;
+                        }
+                        else if (child.Name == "specs")
+                        {
+                            if (HasDirectText(child)) return false;
+                            // Uniqueness is scoped to each specs element, not the row or catalogue.
+                            HashSet<string>? specializationNames = null;
+                            foreach (var spec in child.Elements())
+                                if (spec.Name != "spec"
+                                    || !(specializationNames ??= new(StringComparer.Ordinal)).Add(spec.Value)) return false;
+                        }
+                    }
+                    if (id is null || !Scalar(id)
                         || !Guid.TryParseExact(id.Value, "D", out var identity) || identity == Guid.Empty
-                        || !ids.Add(identity)
-                        || row.Elements().Any(child => child.Name.Namespace != XNamespace.None)
-                        || row.Elements("specs").Any(specs => HasDirectText(specs)
-                            || specs.Elements().Any(spec => spec.Name != "spec")
-                            || specs.Elements().Select(spec => spec.Value).Distinct(StringComparer.Ordinal).Count()
-                                != specs.Elements().Count())) return false;
+                        || !ids.Add(identity)) return false;
                 }
                 var expected = container == "skills" ? active : knowledge;
-                string[] Canonical(IEnumerable<XElement> source) => source
-                    .Select(row => row.ToString(SaveOptions.DisableFormatting)).Order(StringComparer.Ordinal).ToArray();
                 if (!Canonical(records.Elements()).SequenceEqual(Canonical(expected), StringComparer.Ordinal)) return false;
             }
             if (root.Elements("categories").Count() > 1 || root.Elements("skillgroups").Count() > 1) return false;

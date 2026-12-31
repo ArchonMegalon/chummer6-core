@@ -6,7 +6,7 @@ using Chummer.Contracts.Rulesets;
 
 namespace Chummer.Infrastructure.Xml;
 
-public sealed class CharacterSectionService : ICharacterSectionService, ICharacterStatsQueries, ICharacterSheetDerivedQueries, ICharacterCurrentConditionMonitorQueries
+public sealed partial class CharacterSectionService : ICharacterSectionService, ICharacterStatsQueries, ICharacterEditionSectionQueries, ICharacterSheetDerivedQueries, ICharacterCurrentConditionMonitorQueries
 {
     private readonly ICharacterSourceDataResolver? _sourceDataResolver;
 
@@ -35,12 +35,17 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
             ?? throw new InvalidOperationException("Current condition sources are unavailable."));
 
     public CharacterOverviewProjection ParseOverview(string xml)
+        => ParseOverview(LoadCharacterRoot(xml));
+
+    public CharacterOverviewProjection ParseOverview(CharacterDocument document)
+        => ParseOverview(LoadCharacterRoot(document.Content), document.ProjectionRulesetId);
+
+    private static CharacterOverviewProjection ParseOverview(XElement character, string? rulesetId = null)
     {
-        XElement character = LoadCharacterRoot(xml);
         return new CharacterOverviewProjection(
             Profile: ParseProfile(character),
             Progress: ParseProgress(character),
-            Skills: ParseSkills(character),
+            Skills: ParseSkills(character, rulesetId),
             Rules: ParseRules(character),
             Build: ParseBuild(character),
             Movement: ParseMovement(character),
@@ -418,15 +423,9 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
 
     private static bool IsSr6(XElement character, string? rulesetId = null)
     {
-        string? xmlRulesetId = CharacterXmlEditionResolver.Resolve(character, allowEmptyEdition: true);
-        string? knownRulesetId = RulesetDefaults.NormalizeOptional(rulesetId);
-        if (knownRulesetId is not (null or RulesetDefaults.Sr4 or RulesetDefaults.Sr5 or RulesetDefaults.Sr6)
-            || (xmlRulesetId is not null && knownRulesetId is not null && xmlRulesetId != knownRulesetId))
-        {
-            throw new System.Xml.XmlException("Character edition conflicts with the attribute projection ruleset.");
-        }
-
-        return (knownRulesetId ?? xmlRulesetId) == RulesetDefaults.Sr6;
+        // Historical attributes may have an explicit ruleset and no XML edition.
+        var (edition, authority) = ProjectionEditions(character, rulesetId);
+        return (authority ?? edition) == RulesetDefaults.Sr6;
     }
 
     private static int ReadTotalAttributes(XElement character)
@@ -493,8 +492,10 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterSpellDefenseSection ParseSpellDefense(string xml)
+        => ParseSpellDefense(new CharacterDocument(xml));
+
+    private static CharacterSpellDefenseSection ParseLegacySpellDefense(XElement character)
     {
-        XElement character = LoadCharacterRoot(xml);
         int counterspellingDice = ParseInt(ReadValue(character, "currentcounterspellingdice"));
         int bod = ReadAttributeTotalValue(character, "BOD");
         int agi = ReadAttributeTotalValue(character, "AGI");
@@ -533,8 +534,14 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterGearSection ParseGear(string xml)
+        => ParseGear(xml, null);
+
+    private CharacterGearSection ParseGear(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Gear(character);
+
         bool careerEditable = ParseBool(ReadValue(character, "created"));
         CharacterMatrixImprovementBasis improvementBasis = BuildCharacterMatrixImprovementBasis(
             character,
@@ -945,8 +952,17 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterWeaponsSection ParseWeapons(string xml)
+        => ParseWeapons(xml, null);
+
+    public CharacterWeaponsSection ParseWeapons(CharacterDocument document)
+        => ParseWeapons(document.Content, document.ProjectionRulesetId);
+
+    private CharacterWeaponsSection ParseWeapons(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Weapons(character, IsAuthorizedSr6Equipment(character, rulesetId));
+
         ICharacterSourceDataContext? sourceData = _sourceDataResolver?.TryCreateContext(xml);
         bool careerEditable = ParseBool(ReadValue(character, "created"));
         CharacterMatrixImprovementBasis improvementBasis = BuildCharacterMatrixImprovementBasis(
@@ -1146,8 +1162,17 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterArmorsSection ParseArmors(string xml)
+        => ParseArmors(xml, null);
+
+    public CharacterArmorsSection ParseArmors(CharacterDocument document)
+        => ParseArmors(document.Content, document.ProjectionRulesetId);
+
+    private CharacterArmorsSection ParseArmors(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Armors(character, IsAuthorizedSr6Equipment(character, rulesetId));
+
         bool careerEditable = ParseBool(ReadValue(character, "created"));
         CharacterMatrixImprovementBasis improvementBasis = BuildCharacterMatrixImprovementBasis(
             character,
@@ -1334,8 +1359,14 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterCyberwaresSection ParseCyberwares(string xml)
+        => ParseCyberwares(xml, null);
+
+    private CharacterCyberwaresSection ParseCyberwares(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Cyberwares(character);
+
         ICharacterSourceDataContext? sourceData = _sourceDataResolver?.TryCreateContext(xml);
         bool careerEditable = ParseBool(ReadValue(character, "created"));
         CharacterMatrixImprovementBasis improvementBasis = BuildCharacterMatrixImprovementBasis(
@@ -1364,8 +1395,14 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterVehiclesSection ParseVehicles(string xml)
+        => ParseVehicles(xml, null);
+
+    private CharacterVehiclesSection ParseVehicles(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Vehicles(character);
+
         ICharacterSourceDataContext? sourceData = _sourceDataResolver?.TryCreateContext(xml);
         bool careerEditable = ParseBool(ReadValue(character, "created"));
         CharacterMatrixImprovementBasis improvementBasis = BuildCharacterMatrixImprovementBasis(
@@ -1739,8 +1776,12 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     public CharacterSkillsSection ParseSkills(string xml)
         => ParseSkills(LoadCharacterRoot(xml));
 
-    private static CharacterSkillsSection ParseSkills(XElement character)
+    public CharacterSkillsSection ParseSkills(CharacterDocument document)
+        => ParseSkills(LoadCharacterRoot(document.Content), document.ProjectionRulesetId);
+
+    private static CharacterSkillsSection ParseSkills(XElement character, string? rulesetId = null)
     {
+        bool sr6 = IsNativeSr6(character, rulesetId);
         IReadOnlyList<CharacterSkillSummary> skills = character
             .Element("newskills")?
             .Elements()
@@ -1760,7 +1801,10 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
                     .ToArray() ?? Array.Empty<string>(),
                 Name: FirstNonBlank(ReadValue(skill, "name"), ReadValue(skill, "suid")),
                 Notes: ReadValue(skill, "notes"),
-                CustomName: ReadValue(skill, "extra")))
+                CustomName: ReadValue(skill, "extra"))
+            {
+                Sr6 = sr6 ? ReadSr6SkillValues(skill) : null
+            })
             .ToArray()
             ?? Array.Empty<CharacterSkillSummary>();
 
@@ -1772,8 +1816,17 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterQualitiesSection ParseQualities(string xml)
+        => ParseQualities(xml, null);
+
+    public CharacterQualitiesSection ParseQualities(CharacterDocument document)
+        => ParseQualities(document.Content, document.ProjectionRulesetId);
+
+    private CharacterQualitiesSection ParseQualities(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Qualities(character, IsNativeSr6(character, rulesetId));
+
         XElement[] savedQualities = character.Element("qualities")?
             .Elements("quality")
             .ToArray()
@@ -1984,8 +2037,14 @@ public sealed class CharacterSectionService : ICharacterSectionService, ICharact
     }
 
     public CharacterSpiritsSection ParseSpirits(string xml)
+        => ParseSpirits(xml, null);
+
+    private CharacterSpiritsSection ParseSpirits(string xml, string? rulesetId)
     {
         XElement character = LoadCharacterRoot(xml);
+        if (IsSr6(character, rulesetId))
+            return ParseSr6Spirits(character);
+
         bool created = ParseBool(ReadValue(character, "created"));
         ICharacterSourceDataContext? sourceData = _sourceDataResolver?.TryCreateContext(xml);
         XElement[] spiritElements = character.Element("spirits")?

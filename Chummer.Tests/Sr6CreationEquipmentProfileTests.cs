@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
@@ -9,6 +10,198 @@ namespace Chummer.Tests;
 
 public sealed partial class Sr6CreationFoundationTests
 {
+    [TestMethod]
+    [DataRow("human")]
+    [DataRow("dwarf")]
+    [DataRow("troll")]
+    public void Equipment_completion_catalog_retains_every_purchase_option_and_its_historical_wire_shape(string metatype)
+    {
+        var catalog = Sr6CreationGearRules.Catalog(metatype);
+        var completion = Sr6CreationGearRules.CompletionCatalog(metatype);
+        CollectionAssert.AreEqual(catalog.ToArray(), completion.Select(row => row.Option).ToArray());
+        var historical = catalog.Select(HistoricalEquipmentPurchaseOption).ToArray();
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(historical), JsonSerializer.SerializeToUtf8Bytes(catalog));
+        Assert.AreEqual(Sr6CreationFoundationIntegrity.Digest(historical), Sr6CreationFoundationIntegrity.Digest(catalog));
+
+        var firstAid = completion.Single(row => row.Option.Id == "first-aid-kit");
+        Assert.IsTrue(firstAid.Option.Available);
+        Assert.IsNull(firstAid.Option.UnavailableReason);
+        Assert.IsFalse(firstAid.RuntimeStatsAvailable);
+        Assert.AreEqual("equipment-runtime-stats", firstAid.CompletionBlocker);
+        Assert.AreEqual("sr6_core_de_2024:p283", firstAid.Option.SourceAnchorId);
+        foreach (var row in completion.Where(row => row.Option.CategoryId is "medical" or "credstick"))
+        {
+            Assert.IsFalse(row.RuntimeStatsAvailable, row.Option.Id);
+            Assert.AreEqual("equipment-runtime-stats", row.CompletionBlocker, row.Option.Id);
+        }
+    }
+
+    [TestMethod]
+    public void Equipment_completion_guidance_preserves_the_historical_gear_authority_digest()
+    {
+        using var fixture = new Fixture();
+        var foundation = fixture.Preview(KarmaSeed("Priority"));
+        var catalog = Sr6CreationGearRules.CompletionCatalog(foundation.Selection.MetatypeId);
+        var result = Sr6CreationGearRules.Evaluate(foundation,
+            new([new(Guid.NewGuid(), "lined-coat", 1), new(Guid.NewGuid(), "first-aid-kit", 1)]));
+        Assert.IsNotNull(result.Value);
+        string historicalAuthority = Sr6CreationFoundationIntegrity.Digest(new
+        {
+            Schema = "chummer.sr6.creation-gear.v1", Sr6CreationGearRules.SourceAnchor, Sr6CreationFoundationRules.CoreSourceSha256,
+            foundation.Binding.AuthorityDigest, foundation.Selection.MetatypeId,
+            Catalog = catalog.Select(row => HistoricalEquipmentPurchaseOption(row.Option)).ToArray(),
+            KarmaAuthorityDigest = foundation.Karma?.AuthorityDigest,
+            budget = foundation.Karma?.ResourcesNuyen ?? foundation.Budget.ResourcesNuyen,
+            Sr6CreationGearRules.MaximumAvailability, Sr6CreationGearRules.MaximumCarryOver
+        });
+        Assert.AreEqual(historicalAuthority, result.Value.AuthorityDigest);
+        foreach (var item in result.Value.Items)
+            CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                item.Choice, Option = HistoricalEquipmentPurchaseOption(item.Option), item.TotalPrice
+            }), JsonSerializer.SerializeToUtf8Bytes(item));
+    }
+
+    [TestMethod]
+    public void Equipment_completion_catalog_matches_real_cold_loaded_profiles_for_every_purchasable_option()
+    {
+        using var fixture = new Fixture();
+        var seed = KarmaSeed("Priority") with
+        {
+            Assignments = [new("heritage", "D"), new("talent", "E"), new("attributes", "B"),
+                new("skills", "C"), new("resources", "A")]
+        };
+        decimal budget = fixture.Preview(seed).Budget.ResourcesNuyen;
+        var batch = new List<Sr6CreationGearCompletionOption>();
+        decimal spent = 0;
+        foreach (var row in Sr6CreationGearRules.CompletionCatalog("human").Where(row => row.Option.Available))
+        {
+            Assert.IsTrue(row.Option.UnitPrice <= budget, row.Option.Id);
+            if (batch.Count == Sr6CreationGearLimits.MaximumItems || spent + row.Option.UnitPrice > budget)
+                VerifyBatch();
+            batch.Add(row);
+            spent += row.Option.UnitPrice;
+        }
+        if (batch.Count > 0) VerifyBatch();
+
+        void VerifyBatch()
+        {
+            var selection = seed with { Gear = new(batch.Select(row => new Sr6CreationGearChoice(Guid.NewGuid(), row.Option.Id, 1)).ToArray()) };
+            Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+            var cold = new Sr6CreationFoundationService(new FileWorkspaceStore(fixture.Directory), fixture.Owner);
+            var state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+            var profiles = state.DraftSummary!.Equipment;
+            Assert.AreEqual(batch.Count, profiles.Count);
+            foreach (var row in batch)
+            {
+                var profile = profiles.Single(profile => profile.CatalogId == row.Option.Id);
+                Assert.AreEqual(profile.StatisticsAvailable, row.RuntimeStatsAvailable, row.Option.Id);
+                Assert.AreEqual(profile.StatisticsAvailable ? null : "equipment-runtime-stats", row.CompletionBlocker, row.Option.Id);
+                CollectionAssert.Contains(profile.SourceAnchorIds.ToArray(), row.Option.SourceAnchorId);
+            }
+            var projection = cold.ProjectCharacter(fixture.Stamp, state.Binding).Value!;
+            Assert.AreEqual(batch.Any(row => !row.RuntimeStatsAvailable), projection.IncompleteDomains.Contains("equipment-runtime-stats"));
+            var xml = XDocument.Parse(projection.Document.Content);
+            foreach (var row in batch)
+            {
+                var item = xml.Descendants("sr6id").Single(id => id.Value == row.Option.Id).Parent!;
+                Assert.AreEqual(row.RuntimeStatsAvailable, (bool)item.Element("sr6runtimestatsavailable")!, row.Option.Id);
+                Assert.AreEqual("false", item.Element("equipped")!.Value);
+            }
+            batch.Clear();
+            spent = 0;
+        }
+    }
+
+    [TestMethod]
+    [DataRow("Priority")]
+    [DataRow("SumtoTen")]
+    [DataRow("PointBuy")]
+    public void Equipment_completion_warning_keeps_draft_save_edit_remove_and_finalization_gate(string method)
+    {
+        using var fixture = new Fixture(method);
+        var itemId = Guid.NewGuid();
+        var coat = new Sr6CreationGearChoice(Guid.NewGuid(), "lined-coat", 1);
+        var selection = KarmaSeed(method) with
+        {
+            Karma = new([], [], 2), Knowledge = new("German", [], []), Contacts = new([]),
+            Gear = new([coat, new(itemId, "first-aid-kit", 1)]), Lifestyle = new("street", 1)
+        };
+        var request = fixture.Request(selection);
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, request).Value);
+        var saved = fixture.Store.Get(fixture.Id).Value!;
+        byte[] savedBytes = JsonSerializer.SerializeToUtf8Bytes(saved);
+        string savedDigest = Sr6CreationFoundationIntegrity.Digest(saved);
+        var review = fixture.Service.ReviewFinalization(fixture.Stamp, fixture.Binding).Value!;
+        byte[] reviewBytes = JsonSerializer.SerializeToUtf8Bytes(review);
+        Assert.IsFalse(review.CanFinalize);
+        CollectionAssert.Contains(review.Blockers.ToArray(), "equipment-runtime-stats");
+
+        Assert.IsFalse(Sr6CreationGearRules.CompletionCatalog(selection.MetatypeId)
+            .Single(row => row.Option.Id == "first-aid-kit").RuntimeStatsAvailable);
+        Assert.IsNull(fixture.Service.ConfirmFinalization(fixture.Stamp,
+            new(review.Binding, review.ReviewDigest, Guid.NewGuid(), true, true)).Value);
+        var cold = new Sr6CreationFoundationService(new FileWorkspaceStore(fixture.Directory), fixture.Owner);
+        var state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+        Assert.AreEqual(request.PreviewDigest, state.Selection!.PreviewDigest);
+        Assert.IsTrue(cold.Confirm(fixture.Stamp, request).Value!.Replayed);
+        CollectionAssert.AreEqual(savedBytes, JsonSerializer.SerializeToUtf8Bytes(fixture.Store.Get(fixture.Id).Value!));
+        Assert.AreEqual(savedDigest, Sr6CreationFoundationIntegrity.Digest(fixture.Store.Get(fixture.Id).Value!));
+        CollectionAssert.AreEqual(reviewBytes, JsonSerializer.SerializeToUtf8Bytes(cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!));
+
+        selection = selection with { Gear = new([coat, new(itemId, "first-aid-kit", 2)]) };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+        var edited = state.Selection!.Gear!.Items.Single(row => row.Choice.Id == itemId);
+        Assert.AreEqual(2, edited.Choice.Quantity);
+        Assert.AreEqual(100m, edited.TotalPrice);
+        CollectionAssert.Contains(cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!.Blockers.ToArray(), "equipment-runtime-stats");
+
+        selection = selection with { Gear = new([coat]) };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+        Assert.AreEqual(coat.Id, state.Selection!.Gear!.Items.Single().Choice.Id);
+        var ready = cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!;
+        Assert.IsTrue(ready.CanFinalize, string.Join(",", ready.Blockers));
+        var finalized = cold.ConfirmFinalization(fixture.Stamp, new(ready.Binding, ready.ReviewDigest, Guid.NewGuid(), true, true)).Value!;
+        Assert.IsNotNull(finalized);
+        byte[] receiptBytes = JsonSerializer.SerializeToUtf8Bytes(finalized.Receipt);
+        _ = Sr6CreationGearRules.CompletionCatalog(selection.MetatypeId);
+        var reopened = new Sr6CreationFoundationService(new FileWorkspaceStore(fixture.Directory), fixture.Owner);
+        CollectionAssert.AreEqual(receiptBytes, JsonSerializer.SerializeToUtf8Bytes(reopened.LoadFinalization(fixture.Stamp, fixture.Id).Value!));
+        Assert.AreEqual(ready.Document.Content, fixture.Store.Get(fixture.Id).Value!.Document.Content);
+    }
+
+    [TestMethod]
+    public void Equipment_completion_support_does_not_override_purchase_availability_or_budget()
+    {
+        using var fixture = new Fixture();
+        var catalog = Sr6CreationGearRules.CompletionCatalog("human");
+        foreach (string id in new[] { "ares-red-dog", "aztechnology-tlaloc" })
+        {
+            var row = catalog.Single(row => row.Option.Id == id);
+            Assert.IsTrue(row.RuntimeStatsAvailable);
+            Assert.IsNull(row.CompletionBlocker);
+            Assert.IsFalse(row.Option.Available);
+            Assert.AreEqual(Sr6CreationGearBlockers.AvailabilityExceeded, row.Option.UnavailableReason);
+            CollectionAssert.Contains(fixture.Service.Preview(fixture.Stamp, fixture.Binding,
+                KarmaSeed("Priority") with { Gear = new([new(Guid.NewGuid(), id, 1)]) }).Blockers.ToArray(), Sr6CreationGearBlockers.AvailabilityExceeded);
+        }
+        var expensive = catalog.Single(row => row.Option.Id == "fairlight-excalibur");
+        Assert.IsTrue(expensive.Option.Available);
+        Assert.IsTrue(expensive.RuntimeStatsAvailable);
+        CollectionAssert.Contains(fixture.Service.Preview(fixture.Stamp, fixture.Binding,
+            KarmaSeed("Priority") with { Gear = new([new(Guid.NewGuid(), expensive.Option.Id, 1)]) }).Blockers.ToArray(), Sr6CreationGearBlockers.BudgetExceeded);
+    }
+
+    // The pre-guidance wire contract: new fields must not enter saved purchases or authority hashes.
+    private static object HistoricalEquipmentPurchaseOption(Sr6CreationGearOption option) => new
+    {
+        option.Id, option.SourceName, option.CategoryId, option.Availability, option.Legality,
+        option.BasePrice, option.SizeSurchargePercent, option.UnitPrice, option.Rating,
+        option.Available, option.UnavailableReason, option.SourceAnchorId
+    };
+
     [TestMethod]
     [DataRow("actioneer-suit", 2, 6)]
     [DataRow("chameleon-suit", 2, 4)]

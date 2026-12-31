@@ -55,10 +55,11 @@ public static class WorkspaceAuxiliaryStateIntegrity
             currentReview8568, currentDocument, out _);
 
     internal static bool TryReadCurrentCompletion(CharacterWorkspaceId workspaceId, long currentContentRevision,
-        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery, out string? completionXml)
+        WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery, out string? completionXml,
+        CancellationToken cancellationToken = default)
     {
         bool valid = ValidateShape(workspaceId, currentContentRevision, document.AuxiliaryState, recovery,
-            CancellationToken.None, null, document, out completionXml);
+            cancellationToken, null, document, out completionXml);
         if (!valid) completionXml = null;
         return valid;
     }
@@ -84,6 +85,7 @@ public static class WorkspaceAuxiliaryStateIntegrity
         if (!CharacterCreationCompositePurchaseEdit.HasValidHistory(state)) return false;
         if (!Sr6CreationFinalizationIntegrity.IsValidArchive(workspaceId, currentContentRevision, state)) return false;
         if (!Sr6CareerAttributeIntegrity.IsValidLedger(workspaceId, currentContentRevision, state)) return false;
+        if (!Sr6PlayIntegrity.IsValidLedger(workspaceId, currentContentRevision, state)) return false;
         // New completion, Karma and Life Modules finalization require
         // reconstruction archives; only older ordinary Priority receipts have
         // an archive-less legacy form.

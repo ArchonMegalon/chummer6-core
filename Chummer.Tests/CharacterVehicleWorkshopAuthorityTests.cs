@@ -382,6 +382,33 @@ public sealed class CharacterVehicleWorkshopAuthorityTests
         CollectionAssert.Contains(alteredProfile.Blockers.ToArray(), CharacterVehicleWorkshopBlockers.SourceAuthorityUnavailable);
     }
 
+    [TestMethod]
+    [DataRow("modslots")]
+    [DataRow("addslots")]
+    [DataRow("categories")]
+    public void Recomputed_catalog_digest_does_not_authorize_missing_source_slot_data(string missing)
+    {
+        CharacterVehicleWorkshopCatalog catalog = Catalog();
+        CharacterVehicleWorkshopChassisEntry stock = catalog.Chassis.Single(c => c.SourceId == s_StockChassis);
+        CharacterVehicleWorkshopChassisEntry incomplete = missing switch
+        {
+            "modslots" => stock with { SourceDroneModificationSlots = null },
+            "addslots" => stock with { SourceAdditionalModificationSlots = null },
+            "categories" => stock with { SourceCategoryModificationSlots = null },
+            _ => throw new ArgumentOutOfRangeException(nameof(missing))
+        };
+        catalog = catalog with
+        {
+            Chassis = catalog.Chassis.Select(item => item.SourceId == s_StockChassis ? incomplete : item).ToArray()
+        };
+        catalog = catalog with { DeclaredCatalogDigest = CharacterVehicleWorkshopRules.ComputeCatalogDigest(catalog) };
+
+        var preparation = new CharacterVehicleWorkshopAuthority().Prepare(CharacterXml(), 5, catalog);
+        Assert.IsFalse(preparation.Exact);
+        CollectionAssert.Contains(preparation.Blockers.ToArray(),
+            "An exact chassis row has invalid cost, capacity, statistics, or GM posture.");
+    }
+
     private static CharacterVehicleWorkshopCatalog Catalog()
     {
         CharacterVehicleWorkshopSourceBinding binding = new(
@@ -401,15 +428,25 @@ public sealed class CharacterVehicleWorkshopAuthorityTests
         CharacterVehicleWorkshopChassisEntry[] chassis =
         [
             new(s_StockChassis, CharacterVehicleChassisKind.Vehicle, CharacterVehicleChassisPosture.Stock,
-                "GMC Test Roadmaster", "Trucks", 3, 2, 2, 1, 4, 3, 3, 12, 6, 10, 3,
+                "GMC Test Roadmaster", "Trucks", 3, 2, 2, 1, 4, 3, 3, 8, 6, 10, 3,
                 8, 6, 5_000m, new CharacterVehicleWorkshopAvailability(4, CharacterVehicleWorkshopLegality.Legal, false),
                 "SR5", "462", string.Empty, CharacterVehicleWorkshopProjectionStatus.Exact, string.Empty,
                 [FactoryGear(s_StockChassis)],
-                [FactoryModification(s_StockChassis)]),
+                [FactoryModification(s_StockChassis)])
+            {
+                SourceDroneModificationSlots = 8,
+                SourceAdditionalModificationSlots = 0,
+                SourceCategoryModificationSlots = new(0, 0, 0, 0, 0, 0, false)
+            },
             new(s_CustomChassis, CharacterVehicleChassisKind.Drone, CharacterVehicleChassisPosture.GmApprovedCustom,
                 "GM Custom Drone", "Drones: Small", 4, 4, 3, 3, 3, 3, 3, 3, 0, 2, 3,
                 4, 4, 1_000m, new CharacterVehicleWorkshopAvailability(0, CharacterVehicleWorkshopLegality.Legal, false),
                 "CUSTOM", "GM", s_GmDigest, CharacterVehicleWorkshopProjectionStatus.Exact, string.Empty, [], [])
+            {
+                SourceDroneModificationSlots = 4,
+                SourceAdditionalModificationSlots = 0,
+                SourceCategoryModificationSlots = new(0, 0, 0, 0, 0, 0, false)
+            }
         ];
         CharacterVehicleWorkshopModificationEntry[] modifications =
         [

@@ -61,7 +61,8 @@ public sealed partial class FileWorkspaceStore
             recovery = value;
         }
 
-        internal WorkspaceStoreReadResult Read(out GearCurrentEnvironment? current, CancellationToken cancellationToken = default)
+        internal WorkspaceStoreReadResult Read(out GearCurrentEnvironment? current, CancellationToken cancellationToken = default,
+            WorkspaceAmmunitionPreviewRead? preview = null)
         {
             current = null;
             cancellationToken.ThrowIfCancellationRequested();
@@ -74,10 +75,15 @@ public sealed partial class FileWorkspaceStore
             WorkspaceStoreReadResult read;
             using (var completionProjection = LeasedCompletionProjection.ForSingleRead(store, expected.Owner, captured.Id, path))
             {
+                if (preview is not null)
+                {
+                    if (!ownsEvaluation) throw WorkspacePrivateRuleSourceClosure.Rejected();
+                    completionProjection.AcceptEquipment(preview, owners, expected, record, captured);
+                }
                 read = store.ReadWorkspaceUnderLease(expected.Owner, captured.Id, path, out _, privateClosureRead: true,
                     reuseCurrentCaptureForRead: true, currentRead: evaluation, cancellation: cancellationToken, sessionPlayRead: this,
                     completionProjection: completionProjection);
-                if (ownsEvaluation && read.Success && read.Value is { } opened
+                if (preview is null && ownsEvaluation && read.Success && read.Value is { } opened
                     && store.OpeningForPlay(owners, expected, lease, captured.Id) is { } display)
                     completionProjection.OfferToPlay(display, opened, record);
             }

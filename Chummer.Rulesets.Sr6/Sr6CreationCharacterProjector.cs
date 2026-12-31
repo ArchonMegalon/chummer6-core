@@ -171,7 +171,9 @@ public static class Sr6CreationCharacterProjector
             else
                 incomplete.Add("magical-tradition");
         }
-        if (selection.ComplexForms is { Forms.Count: > 0 }) incomplete.Add("complex-form-runtime-stats");
+        if (Sr6CreationComplexFormProfiles.GetCompletionBlocker(
+                selection.ComplexForms) is { } formBlocker)
+            incomplete.Add(formBlocker);
 
         if (summary.PassiveValues is { } passive)
         {

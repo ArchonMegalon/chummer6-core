@@ -285,6 +285,9 @@ public sealed record CharacterWeaponSummary(
 {
     public CharacterWeaponHomeNodeSemantics? HomeNodeSemantics { get; init; }
     public CharacterWeaponActiveCommlinkSemantics? ActiveCommlinkSemantics { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterSr6WeaponSummary? Sr6 { get; init; }
 }
 
 public sealed record CharacterWeaponsSection(
@@ -313,7 +316,25 @@ public sealed record CharacterArmorSummary(
     int ArmorDamageMaximum = 0,
     bool ArmorDamageMaximumExact = false,
     bool EquippedExact = false,
-    bool CareerEditable = false);
+    bool CareerEditable = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterSr6ArmorSummary? Sr6 { get; init; }
+}
+
+/// <summary>Saved SR6 catalog statistics and provenance, not a loaded weapon or resolved attack.</summary>
+public sealed record CharacterSr6WeaponSummary(
+    Sr6CreationWeaponProfile Profile,
+    bool AmmunitionIncluded,
+    IReadOnlyList<string> SourceAnchorIds,
+    string SourceSha256);
+
+/// <summary>Saved SR6 armor statistics. Conditional traits are retained without activation or stacking.</summary>
+public sealed record CharacterSr6ArmorSummary(
+    Sr6CreationArmorProfile Profile,
+    IReadOnlyList<Sr6CreationEquipmentTrait> Traits,
+    IReadOnlyList<string> SourceAnchorIds,
+    string SourceSha256);
 
 public sealed record CharacterArmorsSection(
     int Count,
@@ -472,7 +493,22 @@ public sealed record CharacterSkillSummary(
     IReadOnlyList<string> Specializations,
     string Name = "",
     string Notes = "",
-    string CustomName = "");
+    string CustomName = "")
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterSr6SkillValues? Sr6 { get; init; }
+}
+
+/// <summary>Saved SR6 values, not an effective dice pool. Missing values remain unknown.</summary>
+public sealed record CharacterSr6SkillValues(
+    int? Rating,
+    string? LanguageLevel,
+    int? ComprehensionBonus,
+    bool? Unrated,
+    IReadOnlyList<CharacterSr6SkillSpecialization> Specializations);
+
+/// <summary>The saved subject-specific bonus; an exotic weapon proficiency can explicitly grant zero.</summary>
+public sealed record CharacterSr6SkillSpecialization(string Name, int? DicePoolBonus);
 
 public sealed record CharacterSkillsSection(
     int Count,
@@ -488,7 +524,20 @@ public sealed record CharacterQualitySummary(
     string CustomName = "")
 {
     public CharacterQualityLevelSemantics? LevelSemantics { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CharacterSr6QualityValues? Sr6 { get; init; }
 }
+
+/// <summary>Saved SR6 identity and signed Karma cost (positive spends, negative grants), independent of legacy BP.</summary>
+public sealed record CharacterSr6QualityValues(
+    string? Id,
+    string? FamilyId,
+    int? KarmaCost,
+    CharacterSr6QualityRating? Rating);
+
+/// <summary>Saved total and its innate/purchased split. No maximum or per-level cost is inferred.</summary>
+public sealed record CharacterSr6QualityRating(int? Total, int? Innate, int? Purchased);
 
 public sealed record CharacterQualityLevelSemantics(
     Guid AnchorQualityId,

@@ -1002,7 +1002,7 @@ public sealed partial class FileWorkspaceStore
                 throw RetainedRuleSourceRejected();
             return null;
         }
-        if (record.RecordSchemaVersion is not (RetainedWorkspaceRecordSchemaVersion or Sr6CareerAttributeRecordSchemaVersion) || manifest.SchemaVersion != 1
+        if (record.RecordSchemaVersion is not (RetainedWorkspaceRecordSchemaVersion or Sr6CareerAttributeRecordSchemaVersion or Sr6PlayRecordSchemaVersion) || manifest.SchemaVersion != 1
             || manifest.OwnerId != owner.NormalizedValue || manifest.WorkspaceId != id.Value
             || record.LocalHistory is null || manifest.IncarnationId != record.LocalHistory.IncarnationId
             || manifest.References is not { Length: <= MaximumRetainedRuleSourceReferences }
@@ -1179,7 +1179,7 @@ public sealed partial class FileWorkspaceStore
         try
         {
             return (ordinaryRosterRead is null
-                ? JsonSerializer.Deserialize(stream, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord)
+                ? ReadAdmittedWorkspaceRecord(stream)
                 : ordinaryRosterRead.Read(stream, out _))
                 ?? throw RetainedRuleSourceRejected();
         }
@@ -1505,7 +1505,8 @@ public sealed partial class FileWorkspaceStore
                 record = record with { RetainedRuleSources = updatedManifest };
             }
         }
-        if (record.RetainedRuleSources is not null && record.RecordSchemaVersion != Sr6CareerAttributeRecordSchemaVersion)
+        if (record.RetainedRuleSources is not null
+            && record.RecordSchemaVersion is not (Sr6CareerAttributeRecordSchemaVersion or Sr6PlayRecordSchemaVersion))
             record = record with { RecordSchemaVersion = RetainedWorkspaceRecordSchemaVersion };
         return record;
     }

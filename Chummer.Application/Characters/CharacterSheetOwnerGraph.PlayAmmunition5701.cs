@@ -67,7 +67,7 @@ internal sealed partial class CharacterSheetOwnerGraph
     {
         string type = Text(row, "improvementttype");
         if (type is not ("Gear" or "Skill" or "SpecialTab" or "SpecialSkills")
-            || Flag(root, "created") || !Flag(root, "resenabled", false)
+            || (Flag(root, "created") && !nativeCareerCustody) || !Flag(root, "resenabled", false)
             || !Flag(root, "technomancer", false) || !MatchesAmmunitionGraph5701(calculation)) return false;
         var talents = owners.Where(owner => owner.Kind == "Quality"
             && owner.SourceId == Guid.Parse("c4b35412-bd91-45b4-b428-29da7edd5ff4")

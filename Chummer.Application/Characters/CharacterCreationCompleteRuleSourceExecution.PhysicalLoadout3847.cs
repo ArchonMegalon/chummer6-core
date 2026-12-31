@@ -114,7 +114,7 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
         var context = candidate.TryCreateContext(root.ToString(SaveOptions.DisableFormatting));
         if (context is null
             || !CharacterCreationOriginalInventory3475.TryCaptureFinalizedPhysical3847(root, candidate,
-                out var stock, original.PriorityGrants3563(context))
+                out var stock, original.PriorityGrants3563(context)?.ForTransferredStock(loaded, root, candidate))
             || !loaded.MatchesExactPhysicalInventory3861(root, candidate)) return false;
         finalStock = stock;
         return stock is not null;
@@ -345,12 +345,13 @@ internal sealed partial class CharacterCreationCompleteRuleSourceExecution
             // Bind to the durable resolver, never the operation scope disposed on
             // return: final consumers must still recheck live source freshness.
             var transferredResolver = CompiledGraphResolver(projected);
-            if (transferredResolver is null
-                || !TryCapturePhysicalStock3861(projected, transferredResolver, out var stock3861)
-                || stock3861 is null
-                || loads.Any(load => !CurrentPhysicalSources3847(transferredResolver.TryCreateContext(
-                    projected.ToString(SaveOptions.DisableFormatting)), load))
-                || !stock3861.MatchesCombinedLoadout3497(projected, EmptyPhysicalStockBasket3861(), requestDigest)) return Refuse("transferred-stock-unavailable");
+            var transferContext = transferredResolver?.TryCreateContext(projected.ToString(SaveOptions.DisableFormatting));
+            if (transferredResolver is null || transferContext is null
+                || !CharacterCreationOriginalInventory3475.TryCaptureTransferredStock(projected, transferredResolver,
+                    original.PriorityGrants3563(transferContext), requestDigest,
+                    () => loads.All(load => CurrentPhysicalSources3847(transferredResolver.TryCreateContext(
+                        projected.ToString(SaveOptions.DisableFormatting)), load)), out var stock3861)
+                || stock3861 is null) return Refuse("transferred-stock-unavailable");
             // Commit only the proven clip deltas to the disposable final graph.
             foreach (var id in loadedIds)
             {

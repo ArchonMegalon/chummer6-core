@@ -95,8 +95,9 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
 
     internal static bool TryReadReceiptHistory(WorkspaceStoredDocument workspace,
         out WorkspaceDocumentAuxiliaryState history, out long historyRevision, out string? completionXml,
-        ICharacterCreationRuleSourceRecovery? recovery)
+        ICharacterCreationRuleSourceRecovery? recovery, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         completionXml = null;
         if (recovery is null && workspace.CreationReceiptHistory3659 is { } validated)
             return validated.TryRead(workspace, out history, out historyRevision);
@@ -105,7 +106,7 @@ public static class CharacterCreationFinalizationReceiptLedgerIntegrity
         if (history.CharacterCreationFinalizationArchive is not { } archive)
             return true;
         if (!TryReadValidatedArchive(workspace.Id, workspace.ContentRevision, archive,
-                history.CharacterCreationFinalizationReceipts, recovery, CancellationToken.None, null, null,
+                history.CharacterCreationFinalizationReceipts, recovery, cancellationToken, null, null,
                 out completionXml))
             return false;
         historyRevision = history.CharacterCreationFinalizationReceipts![0].Receipt.PreviousContentRevision;

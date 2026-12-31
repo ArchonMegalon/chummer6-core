@@ -295,6 +295,57 @@ public sealed class CharacterCreationLoadoutSourceTests
     }
 
     [TestMethod]
+    [DataRow(3, false)]
+    [DataRow(12, true)]
+    public void Loadout_scalar_rejects_late_duplicate_and_nested_name_even_on_blocked_rows(
+        int maximumAvailability, bool selectable)
+    {
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryCreateOption(CharacterCreationLoadoutKinds.Weapon,
+            Weapon(), WeaponCategory(), true, maximumAvailability, out var original));
+        var option = original!;
+        Assert.AreEqual(selectable, option.IsSelectable);
+        Assert.IsTrue(CharacterCreationLoadoutRules.IsValidOption(option));
+
+        bool Valid(XElement source)
+        {
+            string xml = source.ToString(SaveOptions.DisableFormatting);
+            var changed = option with
+            {
+                SourceNodeXml = xml,
+                SourceNodeDigest = CharacterCreationLoadoutRules.ComputeSourceNodeDigest(xml)
+            };
+            return CharacterCreationLoadoutRules.IsValidOption(changed with
+                { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(changed) });
+        }
+
+        var row = Weapon();
+        row.Add(new XComment("trailing metadata"));
+        Assert.IsTrue(Valid(row));
+        row.Add(new XElement(row.Element("name")!));
+        Assert.IsFalse(Valid(row));
+        row = Weapon();
+        row.Element("name")!.ReplaceNodes(new XElement("value", option.Name));
+        Assert.IsFalse(Valid(row));
+    }
+
+    [TestMethod]
+    public void Loadout_shape_distinguishes_repeated_mounts_from_duplicate_or_mixed_root_fields()
+    {
+        bool Projectable(XElement row) => CharacterCreationLoadoutRules.IsSourceProjectable(
+            CharacterCreationLoadoutKinds.Weapon, row.ToString(), WeaponCategory().ToString());
+        var row = Weapon();
+        Assert.IsTrue(Projectable(row));
+        row.Add(new XElement(row.Element("spec")!));
+        Assert.IsFalse(Projectable(row));
+        row = Weapon();
+        row.Add(new XCData("unexpected text"));
+        Assert.IsFalse(Projectable(row));
+        row = Weapon();
+        row.Element("spec")!.SetAttributeValue("unexpected", "value");
+        Assert.IsFalse(Projectable(row));
+    }
+
+    [TestMethod]
     public void Rehashed_price_and_kind_tampering_do_not_substitute_for_the_captured_source()
     {
         var authority = Authority();
@@ -308,6 +359,53 @@ public sealed class CharacterCreationLoadoutSourceTests
         Assert.IsFalse(CharacterCreationLoadoutRules.TryProjectBasket(null, authority, out _, out _, out _));
         Assert.IsFalse(CharacterCreationLoadoutRules.IsSourceProjectable(CharacterCreationLoadoutKinds.Weapon,
             "<!DOCTYPE weapon [<!ENTITY x SYSTEM 'file:///nonexistent'>]><weapon>&x;</weapon>", WeaponCategory().ToString()));
+    }
+
+    [TestMethod]
+    public void Loadout_batch_rechecks_each_source_price_and_blocker_after_buffer_growth()
+    {
+        var authority = Authority();
+        var rows = new CharacterCreationLoadoutCatalogOption[66];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            var template = authority.Options[i % 2];
+            var source = XElement.Parse(template.SourceNodeXml);
+            Guid id = Guid.Parse($"00000000-0000-0000-0000-{i + 1:D12}");
+            source.SetElementValue("id", id.ToString("D"));
+            if (i == 63)
+                source.Add(new XComment("Ü <&> " + new string('x', 35000)));
+            string xml = source.ToString(SaveOptions.DisableFormatting);
+            var row = template with
+            {
+                OptionId = $"{template.Kind}:{id:D}", SourceId = id,
+                SourceNodeXml = xml, SourceNodeDigest = CharacterCreationLoadoutRules.ComputeSourceNodeDigest(xml)
+            };
+            rows[i] = Sign(row);
+            Assert.IsTrue(CharacterCreationLoadoutRules.IsValidOption(rows[i]), $"cold row {i}");
+        }
+
+        static CharacterCreationLoadoutCatalogOption Sign(CharacterCreationLoadoutCatalogOption row)
+            => row with { OptionDigest = CharacterCreationLoadoutRules.ComputeOptionDigest(row) };
+
+        bool ValidWithLast(CharacterCreationLoadoutCatalogOption row)
+        {
+            rows[^1] = row;
+            var current = authority with { Options = rows };
+            return CharacterCreationLoadoutRules.IsValidAuthority(current with
+            {
+                AuthorityDigest = CharacterCreationLoadoutRules.ComputeAuthorityDigest(current)
+            });
+        }
+
+        var last = rows[^1];
+        Assert.IsTrue(ValidWithLast(last));
+        Assert.IsFalse(ValidWithLast(Sign(last with { UnitCost = last.UnitCost + 1m })));
+        Assert.IsFalse(ValidWithLast(Sign(last with { SourceNodeXml = last.SourceNodeXml + " " })));
+        Assert.IsFalse(ValidWithLast(Sign(last with { SourceCategoryXml = last.SourceCategoryXml + " " })));
+        var blocked = last with { IsSelectable = false, Blockers = ["changed"] };
+        Assert.IsFalse(ValidWithLast(blocked));
+        Assert.IsTrue(ValidWithLast(Sign(blocked)));
+        Assert.IsTrue(ValidWithLast(last));
     }
 
     [TestMethod]

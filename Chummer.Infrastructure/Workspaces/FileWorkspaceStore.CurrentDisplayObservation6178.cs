@@ -235,9 +235,17 @@ public sealed partial class FileWorkspaceStore
 
         public CommandResult<WorkspaceWeaponsSnapshot> GetWeaponsSnapshot(
             IOwnerContextLease lease, CancellationToken cancellationToken = default)
+            => WeaponsSnapshot(lease, cancellationToken, false, out _);
+
+        public CommandResult<WorkspaceWeaponsSnapshot> GetWeaponsForPreview(IOwnerContextLease lease,
+            out WorkspaceAmmunitionPreviewRead? next, CancellationToken cancellationToken = default)
+            => WeaponsSnapshot(lease, cancellationToken, true, out next);
+
+        private CommandResult<WorkspaceWeaponsSnapshot> WeaponsSnapshot(IOwnerContextLease lease,
+            CancellationToken cancellationToken, bool offerPreview, out WorkspaceAmmunitionPreviewRead? next)
         {
             var projection = new DisplayRead(DisplayPart.Weapons);
-            var result = Read(lease, projection, cancellationToken, equipmentSnapshot: true);
+            var result = Read(lease, projection, cancellationToken, true, offerPreview, out next);
             return result.Success && result.Value is { } snapshot && projection.Weapons is { } weapons
                 ? new(true, new(snapshot, weapons), null, WorkspaceOperationOutcome.Success)
                 : new(false, null, result.Error, result.Outcome);
@@ -253,8 +261,13 @@ public sealed partial class FileWorkspaceStore
         }
 
         private CommandResult<WorkspaceDocumentSnapshot> Read(IOwnerContextLease ownerLease,
-            DisplayRead projection, CancellationToken cancellationToken, bool equipmentSnapshot = false)
+            DisplayRead projection, CancellationToken cancellationToken)
+            => Read(ownerLease, projection, cancellationToken, false, false, out _);
+
+        private CommandResult<WorkspaceDocumentSnapshot> Read(IOwnerContextLease ownerLease, DisplayRead projection,
+            CancellationToken cancellationToken, bool equipmentSnapshot, bool offerPreview, out WorkspaceAmmunitionPreviewRead? next)
         {
+            next = null;
             lock (gate)
             {
                 if (openingPlay || playEquipment && (!equipmentSnapshot || reads != 0)) Retire();
@@ -309,6 +322,18 @@ public sealed partial class FileWorkspaceStore
                         return result.Success
                             ? new(false, null, WorkspaceDisplayRefusal.IncompleteProjection, WorkspaceOperationOutcome.Unavailable)
                             : result;
+                    }
+                    // Move only the detached calculation. Retire still destroys the
+                    // equipment observation and its evaluation before we return.
+                    if (offerPreview && playEquipment && !retired && reads == 1 && projection.Weapons is not null
+                        && recordDigest is not null && completionArchive is { HasProjection: true } ready
+                        && owners is IOwnerContextLeaseAccessor accessor && result.Value.LastUpdatedUtc == timestamp
+                        && store.TryGetPath(expectedOwner.Owner, id) is { } path)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        next = new EquipmentCalculation(store, accessor, expectedOwner, id, path, recordDigest,
+                            continuation, timestamp, ready);
+                        completionArchive = null;
                     }
                     return result;
                 }

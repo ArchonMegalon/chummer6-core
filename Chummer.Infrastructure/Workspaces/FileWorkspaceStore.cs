@@ -12,6 +12,7 @@ using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
+using Chummer.Rulesets.Sr6;
 
 namespace Chummer.Infrastructure.Workspaces;
 
@@ -30,6 +31,7 @@ public sealed partial class FileWorkspaceStore :
     ICharacterCreationCompletionAtomicCommitCapability,
     ICharacterCreationLifeModuleFinalizationAtomicCommitCapability,
     ISr6CareerAttributeAtomicCommitCapability,
+    ISr6PlayAtomicCommitCapability,
     ISr6CreationFoundationAtomicCommitCapability, ISr6CreationFinalizationAtomicCommitCapability, ISr6LifePathAtomicCommitCapability
 {
     // Enable only together with the shape and generic-transition ledger guards below.
@@ -53,6 +55,7 @@ public sealed partial class FileWorkspaceStore :
     private const int CurrentWorkspaceRecordSchemaVersion = 4;
     // Published Windows format fence. Older readers must not erase SR6 receipts.
     private const int Sr6CareerAttributeRecordSchemaVersion = 6;
+    private const int Sr6PlayRecordSchemaVersion = 7;
     private const string WorkspacePayloadKind = "workspace";
     private const long InitialContentRevision = 1;
     private const long InitialSavedRevision = 0;
@@ -930,7 +933,8 @@ public sealed partial class FileWorkspaceStore :
         CompletionReadbackHandoff? completionReadback = null,
         LeasedCompletionProjection? completionProjection = null,
         ConditionTransferWriteAdmission? conditionTransferAdmission = null,
-        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? completionReview = null)
+        CharacterCreationSelectedCompletionEvaluator.ReviewedCompletion? completionReview = null,
+        Sr6PlayCommand? admittedSr6PlayCommand = null)
     {
         cancellation.ThrowIfCancellationRequested();
         string normalizedPath = Path.GetFullPath(path);
@@ -958,6 +962,11 @@ public sealed partial class FileWorkspaceStore :
         // do not carry this original across source recovery or publication callbacks.
         var careerOriginal = disposition == WorkspaceWriteDisposition.ReplaceExisting
             ? ReadPrivateRecord(normalizedPath) : null;
+        var sr6Continuation = AdmitSr6ContinuationWrite(normalizedPath, careerOriginal, record,
+            disposition, logicalLastUpdatedUtc, continuationAdmission);
+        ValidateSr6PlayWrite(normalizedPath, careerOriginal, record, admittedSr6PlayCommand, sr6Continuation);
+        string? sr6PlayOriginalDigest = admittedSr6PlayCommand is not null || careerOriginal?.AuxiliaryState?.Sr6PlayReceipts is not null
+            ? Sr6PlayIntegrity.Digest(careerOriginal) : null;
         ValidateNaturalRecoveryMutation(normalizedPath, careerOriginal, record);
         ValidateImplantCommerceWrite(careerOriginal, record, admittedImplantCommerceReceipt);
         ValidateSpiritFetteringWrite(careerOriginal, record, admittedSpiritFetteringReceipt);
@@ -1115,6 +1124,9 @@ public sealed partial class FileWorkspaceStore :
             PreserveGearSaleOriginalsBeforeReplacement(normalizedPath, record, disposition);
             PreserveSpecializationOriginalsBeforeReplacement(normalizedPath, record, disposition);
             beforeTargetReplace?.Invoke();
+            if (sr6PlayOriginalDigest is not null
+                && sr6PlayOriginalDigest != Sr6PlayIntegrity.Digest(ReadPrivateRecord(normalizedPath)))
+                throw new IOException("SR6 play workspace changed before replacement.");
             // This single-use store-owned claim always freshly evaluates both
             // environments after staging/flush callbacks, before target replacement.
             wizardAdmission?.ValidateFinalFence(record);
@@ -1159,6 +1171,7 @@ public sealed partial class FileWorkspaceStore :
                     initiationAdmission.ValidateFinalFence(record);
                     cancellation.ThrowIfCancellationRequested();
                 }
+                sr6Continuation?.ValidateFinalFence(publicationRecord, committedAtUtc, tempPath, serialized);
                 // Recovery's source/record callbacks can cancel after its opening
                 // fence. Observe that cancellation before the atomic commit only.
                 NaturalRecoveryAdmissionFor(normalizedPath)?.ThrowIfCancellationRequested();
@@ -1193,6 +1206,7 @@ public sealed partial class FileWorkspaceStore :
                     if (recovery is null || !recovery.ValidateRetainedRuleSources()) throw RetainedRuleSourceRejected();
                     closureAdmission.ValidateLiveAuthorityFence();
                 }
+                sr6Continuation?.ValidateFinalFence(publicationRecord, committedAtUtc, tempPath, serialized);
                 File.Move(tempPath, normalizedPath, overwrite: false);
             }
 
@@ -1599,7 +1613,7 @@ public sealed partial class FileWorkspaceStore :
                     ? ReadExactContinuationRecord(stream)
                     : reuseReadValidation && !localAdoptionRead
                         ? ReadRecordWithDigest(stream, out recordDigest)
-                        : JsonSerializer.Deserialize(stream, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+                        : ReadAdmittedWorkspaceRecord(stream);
             // Retained display reuse is operation-local; it must not seed the
             // store's ordinary byte-keyed historical validation cache.
             if (continuationRead) recordDigest = null;
@@ -1656,6 +1670,8 @@ public sealed partial class FileWorkspaceStore :
             localHistory = CreateLocalHistory();
         }
         historyTiming?.Stop();
+        if (!IsValidSr6PlayIdentity(owner, id, localHistory, document.AuxiliaryState))
+            return CorruptRead();
 
         // Reference-bearing variants cannot be exported, adopted or restored
         // until an authorized private-byte copy protocol exists. Legacy paths keep working.
@@ -1663,10 +1679,23 @@ public sealed partial class FileWorkspaceStore :
         // Custody alone never authorizes normal reads or computations.
         if (!privateClosureRead && (record.RetainedRuleSources?.PrivateClosureBinding is not null
             || record.RetainedRuleSources?.CurrentEnvironment is not null)) return UnavailableRead();
+        // Only the ordinary canonical continuation lane admits finalized SR6.
+        // It validates the exact current observation without issuing replay authority.
+        bool ordinarySr6Continuation = continuationRead && !privateClosureRead && !localAdoptionRead
+            && document.RulesetId == RulesetDefaults.Sr6;
+        if (ordinarySr6Continuation && !new Sr6WorkspaceContinuationValidator().TryValidate(
+                new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc)
+                {
+                    HasDelegatedGmHistory = delegatedEditLedger.Count > 0,
+                    DelegatedGmHistorySegmentStarts = record.DelegatedGmHistorySegmentStarts ?? []
+                }, owner, out _))
+            return UnavailableRead();
         // A plain local checkpoint preserves SR6 receipts in the same record.
-        // Transfer, adoption and retained-rule reads still require their own support.
+        // Adoption and retained-rule reads still require their own support.
         if ((continuationRead || localAdoptionRead || privateClosureRead && (!checkpointRead || record.RetainedRuleSources is not null))
-            && record.AuxiliaryState?.Sr6CareerAttributeReceipts is not null)
+            && (record.AuxiliaryState?.Sr6CareerAttributeReceipts is not null
+                || record.AuxiliaryState?.Sr6PlayReceipts is not null)
+            && !ordinarySr6Continuation)
             return UnavailableRead();
         if (((continuationRead && !privateClosureRead) || localAdoptionRead) && record.RetainedRuleSources is not null)
             return UnavailableRead();
@@ -1735,7 +1764,7 @@ public sealed partial class FileWorkspaceStore :
             if (validateHistory
                 && (!WorkspaceDrugDoseLifecycle.IsValidState(new(id, document, contentRevision, savedRevision, persistedLastUpdatedUtc), owner)
                     || !IsValidAuxiliaryStateAndCompletion(id, contentRevision, document, validationRecovery,
-                        completedObservation, out provenObservation)
+                        completedObservation, out provenObservation, cancellation)
                     || !CharacterCareerCustomDrugPurchaseTransaction.IsValidHistory(id, document, contentRevision, savedRevision)
                     || !Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision)
                     || !CharacterCreationCompletionDraftTransaction.IsValidCurrentDocument(document, contentRevision)))
@@ -1825,7 +1854,7 @@ public sealed partial class FileWorkspaceStore :
                 LocalHistory = localHistory,
                 DelegatedGmHistorySegmentStarts = segmentStarts,
                 HasDelegatedGmHistory = delegatedEditLedger.Count > 0
-            }.WithValidatedCreationReceiptHistory(authorityRecovery));
+            }.WithValidatedCreationReceiptHistory(authorityRecovery, cancellation));
         completionRead?.Complete(completionRecovery);
         return result;
     }
@@ -1837,10 +1866,7 @@ public sealed partial class FileWorkspaceStore :
         out long savedRevision,
         out bool requiresLegacyMigration)
     {
-        if ((record.RecordSchemaVersion is int recordSchemaVersion
-            && (recordSchemaVersion < 1 || recordSchemaVersion > Sr6CareerAttributeRecordSchemaVersion))
-            || (record.RecordSchemaVersion == Sr6CareerAttributeRecordSchemaVersion)
-                != (record.AuxiliaryState?.Sr6CareerAttributeReceipts is { Count: > 0 }))
+        if (!HasSupportedSr6RecordSchema(record))
         {
             document = null!;
             contentRevision = 0;
@@ -1913,6 +1939,13 @@ public sealed partial class FileWorkspaceStore :
 
         WorkspaceDocumentState state = ResolveState(record, content, rulesetId);
         document = new WorkspaceDocument(state, format);
+        if (state.AuxiliaryState.Sr6PlayReceipts is { } play
+            && (play.Count == 0 || play[0]?.Command?.Review is not { } review
+                || !IsValidSr6PlayDocument(review.WorkspaceId, contentRevision, document)))
+        {
+            document = null!;
+            return false;
+        }
         return true;
     }
 
@@ -1928,6 +1961,12 @@ public sealed partial class FileWorkspaceStore :
     {
         if (!Sr6CreationFinalizationIntegrity.IsValidCurrentDocument(document, contentRevision))
             throw new IOException("SR6 finalized character state is inconsistent.");
+        if (!Sr6PlayIntegrity.MatchesCurrentState(document.Content, document.AuxiliaryState))
+            throw new IOException("SR6 play counters do not match their history.");
+        if (document.AuxiliaryState.Sr6PlayReceipts is { } play
+            && (play.Count == 0 || play[0]?.Command?.Review is not { } review
+                || !IsValidSr6PlayDocument(review.WorkspaceId, contentRevision, document)))
+            throw new IOException("SR6 play state is inconsistent.");
         // Completion validation runs in WriteRecordAtomically after private references
         // have been preserved and independently restored from the leased record.
         if (localHistory is null || !localHistory.IsValid(contentRevision))
@@ -1937,8 +1976,10 @@ public sealed partial class FileWorkspaceStore :
             throw new InvalidOperationException("Workspace GM execution segments are invalid.");
         return new PersistedWorkspaceRecord(document.Format.ToString())
         {
-            RecordSchemaVersion = document.AuxiliaryState.Sr6CareerAttributeReceipts is { Count: > 0 }
-                ? Sr6CareerAttributeRecordSchemaVersion : CurrentWorkspaceRecordSchemaVersion,
+            RecordSchemaVersion = document.AuxiliaryState.Sr6PlayReceipts is { Count: > 0 }
+                ? Sr6PlayRecordSchemaVersion
+                : document.AuxiliaryState.Sr6CareerAttributeReceipts is { Count: > 0 }
+                    ? Sr6CareerAttributeRecordSchemaVersion : CurrentWorkspaceRecordSchemaVersion,
             LocalHistory = localHistory,
             DelegatedGmHistorySegmentStarts = segmentStarts.ToArray(),
             Envelope = NormalizeEnvelope(document.State),
@@ -2068,14 +2109,16 @@ public sealed partial class FileWorkspaceStore :
 
     private static bool IsValidAuxiliaryStateAndCompletion(CharacterWorkspaceId id, long revision,
         WorkspaceDocument document, ICharacterCreationRuleSourceRecovery? recovery,
-        WorkspaceStoredDocument? completedObservation, out WorkspaceStoredDocument? provenObservation)
+        WorkspaceStoredDocument? completedObservation, out WorkspaceStoredDocument? provenObservation,
+        CancellationToken cancellationToken)
     {
         using var auxiliaryTiming = StartupActivities8910.StartActivity("auxiliary-validation");
         using var predecode8991 = CharacterCreationValidationTiming8991.Begin(auxiliaryTiming);
         provenObservation = null;
+        if (!IsValidSr6PlayDocument(id, revision, document)) return false;
         if (completedObservation is null)
-            return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery);
-        provenObservation = CharacterCreationReceiptHistory3659.ValidateCompletedRead(completedObservation, recovery);
+            return WorkspaceAuxiliaryStateIntegrity.IsValidShapeAndCurrentCompletion(id, revision, document, recovery, cancellationToken);
+        provenObservation = CharacterCreationReceiptHistory3659.ValidateCompletedRead(completedObservation, recovery, cancellationToken);
         return provenObservation is not null;
     }
 
@@ -2087,7 +2130,8 @@ public sealed partial class FileWorkspaceStore :
     {
         using var auxiliaryTiming = StartupActivities8910.StartActivity("auxiliary-validation");
         using var predecode8991 = CharacterCreationValidationTiming8991.Begin(auxiliaryTiming);
-        return WorkspaceAuxiliaryStateIntegrity.IsValidShape(workspaceId, currentContentRevision, state, recovery);
+        return Sr6PlayIntegrity.IsValidLedger(workspaceId, currentContentRevision, state)
+            && WorkspaceAuxiliaryStateIntegrity.IsValidShape(workspaceId, currentContentRevision, state, recovery);
     }
 
     private static bool IsValidAuxiliaryStateTransition(
@@ -2139,6 +2183,9 @@ public sealed partial class FileWorkspaceStore :
             return false;
         if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6CareerAttributeReceipts),
                 JsonSerializer.Serialize(replacementState.Sr6CareerAttributeReceipts), StringComparison.Ordinal))
+            return false;
+        if (Sr6PlayIntegrity.Digest(currentState.Sr6PlayReceipts)
+                != Sr6PlayIntegrity.Digest(replacementState.Sr6PlayReceipts))
             return false;
 
         if (!string.Equals(JsonSerializer.Serialize(currentState.Sr6CreationFinalizationArchive),

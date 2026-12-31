@@ -106,21 +106,27 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
     {
         string xml = ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml);
         string normalizedSectionId = NormalizeSectionId(sectionId);
-        string? rulesetId = RulesetDefaults.NormalizeOptional(envelope.RulesetId);
-        if (normalizedSectionId is "attributes" or "attributedetails"
-            && rulesetId is not null && rulesetId != RulesetId)
+        if (normalizedSectionId == "sheetderived")
         {
-            throw new System.Xml.XmlException("The attribute projection envelope conflicts with the SR6 codec.");
+            if (envelope.PayloadKind == "workspace")
+            {
+                try
+                {
+                    envelope = RequireProjectionEnvelope(envelope);
+                }
+                catch (System.Xml.XmlException)
+                {
+                    return Sr6SheetDerivedSection.Unavailable("sr6_sheet_envelope_mismatch");
+                }
+            }
+            return Sr6SheetDerivedProjection.Parse(envelope);
         }
-
-        CharacterDocument document = new(xml)
-        {
-            ProjectionRulesetId = rulesetId ?? RulesetId
-        };
+        RequireProjectionEnvelope(envelope);
+        CharacterDocument document = new(xml) { ProjectionRulesetId = RulesetId };
 
         return normalizedSectionId switch
         {
-            "progress" or "karmasummary" => ParseProgress(document),
+            "spelldefense" => Sr6SpellDefenseProjection.Parse(document),
             "build-lab" => BuildLabWorkspaceProjectionFactory.Create(
                 profile: ParseRequiredSection<CharacterProfileSection>("profile", document),
                 progress: ParseProgress(document),
@@ -130,7 +136,7 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
                 awakening: ParseRequiredSection<CharacterAwakeningSection>("awakening", document),
                 rulesetId: RulesetDefaults.Sr6),
             _ => SharedSectionIds.Contains(normalizedSectionId)
-                ? _sectionQueries.ParseSection(normalizedSectionId, document)
+                ? ParseSharedSection(normalizedSectionId, document)
                 : CreateFallbackSection(sectionId)
         };
     }
@@ -216,6 +222,7 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
             format = WorkspaceDocumentFormat.NativeXml;
         }
 
+        RequireProjectionEnvelope(envelope);
         string xml = ToXmlContent(envelope.Payload, format);
         byte[] contentBytes = NativeWorkspaceXml.EncodeForDownload(xml);
         string contentBase64 = Convert.ToBase64String(contentBytes);
@@ -236,24 +243,66 @@ public sealed class Sr6WorkspaceCodec : IRulesetWorkspaceCodec
 
     public DataExportBundle BuildExportBundle(WorkspacePayloadEnvelope envelope)
     {
+        // Historical callers use missing sections to report unavailable
+        // projections. Do not mix a different edition's sections into a bundle.
+        // Workspace output also validates stored data before attaching native XML.
+        var summary = ParseSummary(envelope);
+        try
+        {
+            envelope = RequireProjectionEnvelope(envelope);
+        }
+        catch (System.Xml.XmlException)
+        {
+            return new DataExportBundle(summary, null, null, null, null, null, null, null);
+        }
+        var document = new CharacterDocument(ToXmlContent(envelope.Payload, WorkspaceDocumentFormat.NativeXml))
+        {
+            ProjectionRulesetId = RulesetId
+        };
+
         return new DataExportBundle(
-            Summary: ParseSummary(envelope),
-            Profile: TryParseExportSection<CharacterProfileSection>("profile", envelope),
-            Progress: TryParseExportSection<CharacterProgressSection>("progress", envelope),
-            Attributes: TryParseExportSection<CharacterAttributesSection>("attributes", envelope),
-            Skills: TryParseExportSection<CharacterSkillsSection>("skills", envelope),
-            Inventory: TryParseExportSection<CharacterInventorySection>("inventory", envelope),
-            Qualities: TryParseExportSection<CharacterQualitiesSection>("qualities", envelope),
-            Contacts: TryParseExportSection<CharacterContactsSection>("contacts", envelope),
-            Lifestyles: TryParseExportSection<CharacterLifestylesSection>("lifestyles", envelope));
+            Summary: summary,
+            Profile: TryParseExportSection<CharacterProfileSection>("profile", document),
+            Progress: TryParseExportSection<CharacterProgressSection>("progress", document),
+            Attributes: TryParseExportSection<CharacterAttributesSection>("attributes", document),
+            Skills: TryParseExportSection<CharacterSkillsSection>("skills", document),
+            Inventory: TryParseExportSection<CharacterInventorySection>("inventory", document),
+            Qualities: TryParseExportSection<CharacterQualitiesSection>("qualities", document),
+            Contacts: TryParseExportSection<CharacterContactsSection>("contacts", document),
+            Lifestyles: TryParseExportSection<CharacterLifestylesSection>("lifestyles", document))
+        {
+            Weapons = TryParseExportSection<CharacterWeaponsSection>("weapons", document),
+            Armors = TryParseExportSection<CharacterArmorsSection>("armors", document),
+            Sr6Derived = Sr6SheetDerivedProjection.Parse(envelope)
+        };
     }
 
-    private TSection? TryParseExportSection<TSection>(string sectionId, WorkspacePayloadEnvelope envelope)
+    private WorkspacePayloadEnvelope RequireProjectionEnvelope(WorkspacePayloadEnvelope envelope)
+    {
+        bool legacy = envelope.PayloadKind == "workspace";
+        if (RulesetDefaults.NormalizeOptional(envelope.RulesetId) != RulesetId
+            || envelope.SchemaVersion != SchemaVersion
+            || !legacy && envelope.PayloadKind != PayloadKind)
+            throw new System.Xml.XmlException("The workspace envelope conflicts with the SR6 codec.");
+        var character = Sr6SheetDerivedProjection.ReadRoot(envelope.Payload);
+        string? edition = CharacterXmlEditionResolver.Resolve(character, allowEmptyEdition: !legacy);
+        if (legacy ? edition != RulesetId : edition is not null && edition != RulesetId)
+            throw new System.Xml.XmlException("Character edition conflicts with the SR6 codec.");
+        // This is a read/output adapter, not an import or persisted-state upgrade.
+        return legacy ? envelope with { PayloadKind = PayloadKind } : envelope;
+    }
+
+    private object ParseSharedSection(string sectionId, CharacterDocument document)
+        => sectionId is "progress" or "karmasummary"
+            ? ParseProgress(document)
+            : _sectionQueries.ParseSection(sectionId, document);
+
+    private TSection? TryParseExportSection<TSection>(string sectionId, CharacterDocument document)
         where TSection : class
     {
         try
         {
-            return ParseSection(sectionId, envelope) as TSection;
+            return ParseSharedSection(sectionId, document) as TSection;
         }
         catch
         {

@@ -9,6 +9,89 @@ namespace Chummer.Infrastructure.Workspaces;
 
 public sealed partial class FileWorkspaceStore
 {
+    private sealed class EquipmentCalculation(FileWorkspaceStore store, IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, CharacterWorkspaceId id, string path, string digest, string? slot, DateTimeOffset timestamp,
+        CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation calculation,
+        EquipmentDisplay? display = null) : WorkspaceAmmunitionPreviewRead
+    {
+        private CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation? pending = calculation;
+
+        public override void Dispose()
+        {
+            Interlocked.Exchange(ref pending, null)?.Dispose();
+            display?.Release(this);
+        }
+
+        internal bool IsDisplayCurrent => display is null || display.IsActive(this);
+
+        public override WorkspaceAmmunitionPreviewDisplay OpenDisplay()
+        {
+            // A read issued by a display can never seed another display.
+            if (display is not null) throw WorkspacePrivateRuleSourceClosure.Rejected();
+            var seed = Interlocked.Exchange(ref pending, null) ?? throw WorkspacePrivateRuleSourceClosure.Rejected();
+            return new EquipmentDisplay(seed, (copy, source) => new EquipmentCalculation(
+                store, owners, expected, id, path, digest, slot, timestamp, copy, source));
+        }
+
+        internal CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation Take(
+            FileWorkspaceStore currentStore, IOwnerContextLeaseAccessor currentOwners, OwnerContextStamp currentOwner,
+            CharacterWorkspaceId currentId, string currentPath, DateTimeOffset currentTime, string currentDigest, string? currentSlot)
+        {
+            if (!ReferenceEquals(store, currentStore) || !ReferenceEquals(owners, currentOwners) || expected != currentOwner
+                || currentId != id || !PathComparer.Equals(path, currentPath) || timestamp != currentTime
+                || digest != currentDigest || slot != currentSlot)
+            {
+                Dispose();
+                throw WorkspacePrivateRuleSourceClosure.Rejected();
+            }
+            return Interlocked.Exchange(ref pending, null) ?? throw WorkspacePrivateRuleSourceClosure.Rejected();
+        }
+    }
+
+    private sealed class EquipmentDisplay(
+        CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation seed,
+        Func<CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation,
+            EquipmentDisplay, EquipmentCalculation> issue) : WorkspaceAmmunitionPreviewDisplay
+    {
+        private readonly object gate = new();
+        private EquipmentCalculation? active;
+        private bool retired;
+
+        public override WorkspaceAmmunitionPreviewRead BeginRead()
+        {
+            lock (gate)
+            {
+                if (retired || active is not null) throw WorkspacePrivateRuleSourceClosure.Rejected();
+                // Each new read will still pass through Take, AcceptEquipment and
+                // Bind under new leases. Never recycle a failed or cancelled read.
+                return active = issue(seed.CopyForPreview(), this);
+            }
+        }
+
+        internal bool IsActive(EquipmentCalculation read)
+        {
+            lock (gate) return !retired && ReferenceEquals(active, read);
+        }
+
+        internal void Release(EquipmentCalculation read)
+        {
+            lock (gate)
+            {
+                if (ReferenceEquals(active, read)) active = null;
+            }
+        }
+
+        public override void Dispose()
+        {
+            lock (gate)
+            {
+                retired = true;
+                seed.Dispose();
+                active?.Dispose();
+            }
+        }
+    }
+
     // Owned by one synchronous operation inside its existing
     // workspace lease. Explicit parameters lend the calculation to validators;
     // neither a returned environment nor an ambient write admission retains it.
@@ -39,6 +122,24 @@ public sealed partial class FileWorkspaceStore
         private CharacterCreationCompletionTransaction.CompletionArchiveDisplayObservation? calculation;
         private string? incarnation;
         private string? slot;
+        private string? equipmentDigest;
+        private DateTimeOffset equipmentTimestamp;
+
+        internal void AcceptEquipment(WorkspaceAmmunitionPreviewRead preview, IOwnerContextLeaseAccessor owners,
+            OwnerContextStamp expected, PersistedWorkspaceRecord record, WorkspaceStoredDocument saved)
+        {
+            if (disposed || disabled || thread != Environment.CurrentManagedThreadId || mutationOwnerIsCurrent is not null
+                || readRecord is not null || calculation is not null || preview is not EquipmentCalculation equipment
+                || expected.Owner != owner || saved.Id != id || saved.ContentRevision != saved.SavedRevision
+                || saved.LocalHistory is not { } history || saved.LastUpdatedUtc.UtcDateTime != File.GetLastWriteTimeUtc(path))
+                throw Refuse();
+            incarnation = history.IncarnationId;
+            slot = ReadContinuationSlotUnderLease(path);
+            equipmentTimestamp = saved.LastUpdatedUtc;
+            equipmentDigest = CharacterCreationFinalizationDigest.Compute(record, WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord);
+            calculation = equipment.Take(store, owners, expected, id, path, equipmentTimestamp, equipmentDigest, slot);
+        }
+
         private bool disabled;
         private bool disposed;
 
@@ -49,6 +150,11 @@ public sealed partial class FileWorkspaceStore
             cancellationToken.ThrowIfCancellationRequested();
             if (disposed || thread != Environment.CurrentManagedThreadId) throw Refuse();
             if (disabled) return null;
+            // Bind the inner, separately decoded record as well as the outer
+            // capture. This includes local history even when the file time is unchanged.
+            if (equipmentDigest is not null && (equipmentTimestamp.UtcDateTime != File.GetLastWriteTimeUtc(path)
+                || equipmentDigest != CharacterCreationFinalizationDigest.Compute(record,
+                    WorkspaceRecordJsonContext.Default.PersistedWorkspaceRecord))) throw Refuse();
             if (requiresLegacyMigration || record.RecordSchemaVersion != RetainedWorkspaceRecordSchemaVersion
                 || record.RetainedRuleSources is not { CurrentEnvironment: not null, PrivateClosureBinding: null } manifest
                 || recovery is null || document.Format != WorkspaceDocumentFormat.NativeXml || document.RulesetId != "sr5"
@@ -74,6 +180,7 @@ public sealed partial class FileWorkspaceStore
                 || authority.Proposal.RuleSourceExecutionSchema != CharacterCreationCompletionReviewSchemas.RuleSourceExecutionV4
                 || receipt.CompletionAuthorityDigest != authority.AuthorityDigest)
             {
+                if (equipmentDigest is not null) throw Refuse();
                 calculation?.Dispose();
                 calculation = null;
                 disabled = true;

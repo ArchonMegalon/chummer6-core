@@ -5,6 +5,7 @@ using Chummer.Application.Characters;
 using Chummer.Application.LifeModules;
 using Chummer.Application.Owners;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
 
 namespace Chummer.Application.Workspaces;
@@ -35,6 +36,7 @@ internal sealed record WorkspaceContinuationCandidateEvaluation(
 /// Recomputes every present Creation draft from Core services against one private
 /// candidate and captured source view. No target store is supplied: reads cannot
 /// fall back to another owner, and no store mutation or replay can be executed.
+/// Ordinary finalized SR6 candidates require an explicitly supplied validator.
 /// Atomic restore must separately reacquire owner, sources and destination CAS.
 /// </summary>
 internal sealed class WorkspaceContinuationCandidateEvaluator(
@@ -43,7 +45,8 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
     ICharacterFileQueries characterQueries,
     ILifeModulesCatalogService lifeModules,
     string? ruleSourceExecutionSchema = null,
-    bool sourcebookSelection = false)
+    bool sourcebookSelection = false,
+    ISr6WorkspaceContinuationValidator? sr6Validator = null)
 {
     public WorkspaceContinuationCandidateEvaluation Evaluate(
         OwnerContextStamp expectedOwner, ReadOnlyMemory<byte> bytes, int maximumBytes,
@@ -124,6 +127,32 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
                 return Failure("continuation-history-inconsistent", candidate);
 
             WorkspaceDocument document = workspace.Document;
+            if (string.Equals(document.RulesetId, "sr6", StringComparison.Ordinal))
+            {
+                // This opt-in is only for an ordinary imported continuation.
+                // Completion/private observations retain their existing SR5 boundary.
+                if (includeCompletionInputs || admittedOwner is not null || recovery is not null
+                    || ruleSourceExecutionSchema is not null || sourcebookSelection || sr6Validator is null
+                    || candidate.Snapshot.DelegatedGmCharacterEdits.Count != 0
+                    || candidate.Snapshot.DelegatedGmHistorySegmentStarts.Count != 0)
+                    return Failure("continuation-runtime-unsupported", candidate, historyConsistent);
+                try
+                {
+                    if (!TryCaptureSr6Authority(workspace, expectedOwner.Owner, sr6Validator, out var authorityDigest))
+                        return Failure("continuation-sr6-authority-unavailable", candidate, historyConsistent);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (lease.Stamp != expectedOwner
+                        || candidate.SnapshotDigest != WorkspaceContinuationSnapshotDigest.Compute(candidate.Snapshot)
+                        || !WorkspaceContinuationHistoryIntegrity.TryValidate(expectedOwner.Owner, candidate.Snapshot))
+                        return Failure("continuation-observation-changed", candidate, historyConsistent);
+                    return new(candidate, authorityDigest, historyConsistent,
+                        [Check("sr6", true, [])], []);
+                }
+                catch (Exception exception) when (IsMalformedOrUnavailable(exception))
+                {
+                    return Failure("continuation-evaluation-unavailable", candidate, historyConsistent);
+                }
+            }
             if (document.Format != WorkspaceDocumentFormat.NativeXml
                 || document.SchemaVersion != 1
                 || document.PayloadKind is not ("workspace" or "sr5/chum5-xml")
@@ -444,6 +473,29 @@ internal sealed class WorkspaceContinuationCandidateEvaluator(
                 }
             }
         }
+    }
+
+    // Reused by restore's review and final store fence while the explicit owner
+    // lease is held. This captures current authority, never local replay history.
+    internal static bool TryCaptureSr6Authority(WorkspaceStoredDocument workspace, OwnerScope owner,
+        ISr6WorkspaceContinuationValidator? validator, out string? digest)
+    {
+        digest = null;
+        WorkspaceDocument document = workspace.Document;
+        if (validator is null || document.Format != WorkspaceDocumentFormat.NativeXml
+            || document.SchemaVersion != 1 || document.RulesetId != "sr6"
+            || document.PayloadKind is not ("workspace" or "sr6/chum6-xml")
+            || document.AuxiliaryState.Sr6CreationFinalizationArchive is null
+            || !validator.TryValidate(workspace, owner, out var authorityDigest)
+            || !CharacterCreationFoundationDraftLedgerIntegrity.IsCanonicalDigest(authorityDigest))
+            return false;
+        digest = CharacterCreationFoundationDraftLedgerIntegrity.ComputeCanonicalDigest(new
+        {
+            Contract = "chummer.sr6-continuation-authority/v1",
+            Owner = owner,
+            AuthorityDigest = authorityDigest
+        });
+        return true;
     }
 
     private static bool HasActiveDrafts(WorkspaceDocumentAuxiliaryState state) =>

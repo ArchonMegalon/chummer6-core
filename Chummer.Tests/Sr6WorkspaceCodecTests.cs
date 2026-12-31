@@ -164,17 +164,34 @@ public partial class Sr6WorkspaceCodecTests
             WorkspaceDownloadReceipt download = codec.BuildDownload(id, persisted, WorkspaceDocumentFormat.NativeXml);
             Assert.AreEqual(RulesetDefaults.Sr6, download.RulesetId);
             StringAssert.EndsWith(download.FileName, ".chum6");
-            // The metadata writer can declare UTF-16. Verify that XML readers
-            // can consume the actual bytes, then compare without dropping the declaration.
-            byte[] bytes = Convert.FromBase64String(download.ContentBase64);
-            using var stream = new MemoryStream(bytes);
+            byte[] downloadedBytes = Convert.FromBase64String(download.ContentBase64);
+            Assert.IsGreaterThan(2, downloadedBytes.Length);
+            Assert.AreEqual((byte)0xFF, downloadedBytes[0]);
+            Assert.AreEqual((byte)0xFE, downloadedBytes[1]);
+            using var stream = new MemoryStream(downloadedBytes, writable: false);
             Assert.AreEqual("character", System.Xml.Linq.XDocument.Load(stream).Root!.Name.LocalName);
+            stream.Position = 0;
+            using (var xmlReader = System.Xml.XmlReader.Create(stream, new System.Xml.XmlReaderSettings
+            {
+                DtdProcessing = System.Xml.DtdProcessing.Prohibit,
+                XmlResolver = null
+            }))
+            {
+                var document = System.Xml.Linq.XDocument.Load(xmlReader);
+                Assert.AreEqual("utf-16", document.Declaration!.Encoding);
+                Assert.AreEqual("character", document.Root!.Name.LocalName);
+                Assert.AreEqual("SR6", document.Root.Element("gameedition")!.Value);
+                Assert.AreEqual(method, document.Root.Element("buildmethod")!.Value);
+            }
             stream.Position = 0;
             using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
             string downloaded = reader.ReadToEnd();
+            Assert.AreEqual(Encoding.Unicode.CodePage, reader.CurrentEncoding.CodePage);
             Assert.AreEqual(renamed.Payload, downloaded);
-            Assert.IsTrue(codec.Validate(codec.WrapImport(RulesetDefaults.Sr6,
-                new WorkspaceImportDocument(downloaded, RulesetDefaults.Sr6))).IsValid);
+            WorkspacePayloadEnvelope reimported = codec.WrapImport(RulesetDefaults.Sr6,
+                new WorkspaceImportDocument(downloaded, RulesetDefaults.Sr6));
+            Assert.AreEqual(persisted, reimported);
+            Assert.IsTrue(codec.Validate(reimported).IsValid);
         }
         finally
         {
@@ -234,6 +251,129 @@ public partial class Sr6WorkspaceCodecTests
     }
 
     [TestMethod]
+    public void Legacy_sr6_output_projects_sections_and_metadata_without_rewriting_the_payload_kind()
+    {
+        var codec = CreateCodec();
+        string xml = CanonicalXml.Replace("<character>", "<character><gameedition>SR6</gameedition>", StringComparison.Ordinal)
+            .Replace("</character>", """
+                <sr6creation stage="finalized"><passiveattributes /><derived>
+                  <stat id="physical-monitor"><value>10</value></stat>
+                </derived></sr6creation></character>
+                """, StringComparison.Ordinal);
+        var legacy = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, 1, "workspace", xml);
+        var canonical = legacy with { PayloadKind = Sr6WorkspaceCodec.Sr6PayloadKind };
+
+        Assert.AreEqual(codec.ParseSummary(canonical), codec.ParseSummary(legacy));
+        Assert.AreEqual(codec.ParseSection("profile", canonical), codec.ParseSection("profile", legacy));
+        var derived = (Sr6SheetDerivedSection)codec.ParseSection("sheetderived", legacy);
+        Assert.IsNull(derived.UnavailableReason);
+        Assert.AreEqual(10, derived.PhysicalMonitor);
+        DataExportBundle bundle = codec.BuildExportBundle(legacy);
+        Assert.AreEqual("Switchback", bundle.Profile?.Alias);
+        Assert.AreEqual(11m, bundle.Progress?.Karma);
+        Assert.AreEqual(10, bundle.Sr6Derived?.PhysicalMonitor);
+        Assert.IsNotNull(bundle.Weapons);
+        Assert.IsNotNull(bundle.Armors);
+        WorkspaceDownloadReceipt download = codec.BuildDownload(new("legacy-sr6"), legacy, WorkspaceDocumentFormat.NativeXml);
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(xml), Convert.FromBase64String(download.ContentBase64));
+        Assert.AreEqual("workspace", legacy.PayloadKind);
+        Assert.AreEqual(xml, legacy.Payload);
+
+        WorkspacePayloadEnvelope renamed = codec.UpdateMetadata(legacy, new("Renamed", "Same runner", "Notes"));
+        Assert.AreEqual("workspace", renamed.PayloadKind);
+        Assert.AreEqual("Renamed", ((CharacterProfileSection)codec.ParseSection("profile", renamed)).Name);
+    }
+
+    [TestMethod]
+    [DataRow("sr5", 1, "sr6/chum6-xml")]
+    [DataRow("sr5", 1, "workspace")]
+    [DataRow("sr4", 1, "workspace")]
+    [DataRow("sr6", 1, "sr4/chum4-xml")]
+    [DataRow("sr6", 0, "sr6/chum6-xml")]
+    [DataRow("sr6", 2, "sr6/chum6-xml")]
+    [DataRow("sr6", 0, "workspace")]
+    [DataRow("sr6", 2, "workspace")]
+    public void Foreign_envelopes_cannot_be_projected_or_exported_as_sr6(string edition, int version, string kind)
+    {
+        var codec = CreateCodec();
+        string xml = CanonicalXml.Replace("<character>", "<character><gameedition>SR6</gameedition>", StringComparison.Ordinal);
+        var envelope = new WorkspacePayloadEnvelope(edition, version, kind, xml);
+        foreach (string section in new[] { "build-lab", "skills", "qualities", "weapons", "armors" })
+            Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.ParseSection(section, envelope));
+        AssertNoOutput(codec, envelope);
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("<gameedition />")]
+    [DataRow("<gameedition>unknown</gameedition>")]
+    [DataRow("<gameedition>SR5</gameedition>")]
+    [DataRow("<gameedition>SR6</gameedition><edition>SR5</edition>")]
+    [DataRow("<gameedition>SR6</gameedition><gameedition>SR6</gameedition>")]
+    [DataRow("<gameedition><edition>SR6</edition></gameedition>")]
+    [DataRow("<!-- <gameedition>SR6</gameedition> --><notes><edition>SR6</edition></notes>")]
+    public void Legacy_kind_requires_unambiguous_structural_sr6_edition(string fields)
+    {
+        var codec = CreateCodec();
+        string xml = CanonicalXml.Replace("<character>", "<character>" + fields, StringComparison.Ordinal);
+        var envelope = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, 1, "workspace", xml);
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.ParseSection("profile", envelope));
+        Assert.IsNotNull(((Sr6SheetDerivedSection)codec.ParseSection("sheetderived", envelope)).UnavailableReason);
+        AssertNoOutput(codec, envelope);
+    }
+
+    [TestMethod]
+    [DataRow("<gameedition>SR6</gameedition>")]
+    [DataRow("<workspace><character><gameedition>SR6</gameedition></character></workspace>")]
+    [DataRow("<character xmlns=\"urn:foreign\"><gameedition>SR6</gameedition></character>")]
+    [DataRow("<character><gameedition>SR6</gameedition>")]
+    [DataRow("<character><gameedition>SR6</gameedition></character><character />")]
+    [DataRow("<!DOCTYPE character><character><gameedition>SR6</gameedition></character>")]
+    [DataRow("{\"gameedition\":\"SR6\"}")]
+    public void Legacy_output_requires_a_complete_native_character_document(string payload)
+    {
+        var codec = CreateCodec();
+        var envelope = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, 1, "workspace", payload);
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.ParseSection("profile", envelope));
+        Assert.IsNotNull(((Sr6SheetDerivedSection)codec.ParseSection("sheetderived", envelope)).UnavailableReason);
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.BuildDownload(new("legacy-sr6"), envelope,
+            WorkspaceDocumentFormat.NativeXml));
+    }
+
+    [TestMethod]
+    [DataRow("<gameedition>SR5</gameedition>")]
+    [DataRow("<gameedition>SR6</gameedition><edition>SR4</edition>")]
+    [DataRow("<gameedition>SR6</gameedition><gameedition>SR6</gameedition>")]
+    public void Invalid_native_edition_is_rejected_before_optional_export_sections(string fields)
+    {
+        var codec = CreateCodec();
+        var xml = CanonicalXml.Replace("<character>", "<character>" + fields, StringComparison.Ordinal);
+        var envelope = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, 1, Sr6WorkspaceCodec.Sr6PayloadKind, xml);
+        AssertNoOutput(codec, envelope);
+    }
+
+    private static void AssertNoOutput(Sr6WorkspaceCodec codec, WorkspacePayloadEnvelope envelope)
+    {
+        DataExportBundle bundle = codec.BuildExportBundle(envelope);
+        Assert.IsNull(bundle.Profile);
+        Assert.IsNull(bundle.Progress);
+        Assert.IsNull(bundle.Attributes);
+        Assert.IsNull(bundle.Skills);
+        Assert.IsNull(bundle.Inventory);
+        Assert.IsNull(bundle.Qualities);
+        Assert.IsNull(bundle.Contacts);
+        Assert.IsNull(bundle.Lifestyles);
+        Assert.IsNull(bundle.Weapons);
+        Assert.IsNull(bundle.Armors);
+        Assert.IsNull(bundle.Sr6Derived);
+        Assert.IsNull(bundle.NativeWorkspace);
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.BuildDownload(
+            new CharacterWorkspaceId("mismatched-sr6"), envelope, WorkspaceDocumentFormat.NativeXml));
+        Assert.ThrowsExactly<InvalidOperationException>(() => codec.BuildDownload(
+            new CharacterWorkspaceId("mismatched-sr6"), envelope, WorkspaceDocumentFormat.Json));
+    }
+
+    [TestMethod]
     public void Sr6_attribute_projection_rejects_an_explicit_sr5_character()
     {
         string sr5 = File.ReadAllText(FindTestFilePath("BLUE.chum5"));
@@ -242,7 +382,7 @@ public partial class Sr6WorkspaceCodecTests
     }
 
     [TestMethod]
-    public void Parse_section_projects_typed_shared_sections_for_representative_workbench_families()
+    public void Parse_section_projects_typed_shared_sections_for_representative_workbench_families_with_explicit_attribute_totals()
     {
         const string overviewXml = """
             <character>
@@ -307,10 +447,133 @@ public partial class Sr6WorkspaceCodecTests
         Assert.IsGreaterThanOrEqualTo(0, pets!.Count);
         Assert.IsGreaterThanOrEqualTo(0m, karmaSummary!.Karma);
         Assert.IsGreaterThanOrEqualTo(0, conditionMonitor!.PhysicalTrack);
-        Assert.AreEqual(17, spellDefense!.Count);
+        // This fixture has no persisted SR6 effective-attribute projection.
+        Assert.AreEqual(0, spellDefense!.Count);
         Assert.IsGreaterThan(0, lifestyles!.Count);
         Assert.IsGreaterThan(0, improvements!.Count);
         Assert.IsGreaterThanOrEqualTo(0, calendar!.Count);
+    }
+
+    [TestMethod]
+    public void Parse_section_projects_typed_shared_sections_for_representative_workbench_families()
+    {
+        // Native field shapes are covered by Sr6CreationCharacterProjectionTests and
+        // Sr6SkillQualityOutputTests; none of this XML is relabeled from an SR5 save.
+        const string nativeXml = """
+            <character>
+              <gameedition>SR6</gameedition><name>Native Runner</name><alias>Switchback</alias>
+              <metatype>Human</metatype><buildmethod>Priority</buildmethod>
+              <createdversion>test</createdversion><appversion>test</appversion><created>false</created>
+              <karma>11</karma><nuyen>2750</nuyen>
+              <attributes><attribute><name>BOD</name><base>2</base><karma>1</karma>
+                <totalvalue>3</totalvalue><metatypemin>1</metatypemin><metatypemax>6</metatypemax>
+                <metatypeaugmax>10</metatypeaugmax></attribute></attributes>
+              <newskills><skills><skill><name>Athletics</name><base>1</base><karma>1</karma>
+                <specs><spec><name>Climbing</name><sr6dicebonus>2</sr6dicebonus></spec></specs>
+              </skill></skills></newskills>
+              <qualities><quality><name>Dependents</name><sr6id>dependents-2</sr6id>
+                <sr6karmacost>-8</sr6karmacost></quality></qualities>
+              <armors><armor><name>Lined Coat</name><sr6id>lined-coat</sr6id><qty>2</qty>
+                <equipped>false</equipped><sr6totalcost>1800</sr6totalcost></armor></armors>
+              <contacts><contact><name>Café</name><role>Fixer</role><type>Contact</type>
+                <connection>1</connection><loyalty>1</loyalty><sr6gmreviewrequired>true</sr6gmreviewrequired>
+              </contact></contacts>
+              <physicalcm>10</physicalcm><physicalcmfilled>2</physicalcmfilled><physicalcmoverflow>0</physicalcmoverflow>
+              <stuncm>9</stuncm><stuncmfilled>1</stuncmfilled>
+              <lifestyles><lifestyle><name>Low</name><baselifestyle>Low</baselifestyle>
+                <cost>2000</cost><months>1</months></lifestyle></lifestyles>
+              <calendar><entry><date>2080-01-02</date><name>Meet Café</name>
+                <notes>Bring the dossier</notes></entry></calendar>
+            </character>
+            """;
+        Sr6WorkspaceCodec codec = CreateCodec();
+        WorkspacePayloadEnvelope envelope = codec.WrapImport(RulesetDefaults.Sr6,
+            new WorkspaceImportDocument(nativeXml, RulesetDefaults.Sr6));
+        Assert.IsTrue(codec.Validate(envelope).IsValid);
+
+        var attributes = (CharacterAttributesSection)codec.ParseSection("attributes", envelope);
+        Assert.AreEqual(1, attributes.Count);
+        Assert.AreEqual("BOD", attributes.Attributes[0].Name);
+        Assert.AreEqual(2, attributes.Attributes[0].BaseValue);
+        Assert.AreEqual(1, attributes.Attributes[0].KarmaValue);
+        Assert.AreEqual(3, attributes.Attributes[0].TotalValue);
+        Assert.IsFalse(attributes.Attributes[0].CanCareerUpgrade);
+
+        var skills = (CharacterSkillsSection)codec.ParseSection("skills", envelope);
+        Assert.AreEqual(1, skills.Count);
+        Assert.AreEqual("Athletics", skills.Skills[0].Name);
+        Assert.AreEqual(2, skills.Skills[0].Sr6!.Rating);
+        Assert.AreEqual(new CharacterSr6SkillSpecialization("Climbing", 2), skills.Skills[0].Sr6!.Specializations[0]);
+
+        var inventory = (CharacterInventorySection)codec.ParseSection("inventory", envelope);
+        Assert.AreEqual(1, inventory.ArmorCount);
+        CollectionAssert.AreEqual(new[] { "Lined Coat" }, new List<string>(inventory.ArmorNames));
+        var qualities = (CharacterQualitiesSection)codec.ParseSection("qualities", envelope);
+        Assert.AreEqual(1, qualities.Count);
+        Assert.AreEqual("Dependents", qualities.Qualities[0].Name);
+        Assert.AreEqual("dependents-2", qualities.Qualities[0].Sr6!.Id);
+        Assert.AreEqual(-8, qualities.Qualities[0].Sr6!.KarmaCost);
+        Assert.AreEqual(0, qualities.Qualities[0].BP);
+        Assert.IsNull(qualities.Qualities[0].LevelSemantics);
+
+        var contacts = (CharacterContactsSection)codec.ParseSection("contacts", envelope);
+        Assert.AreEqual(1, contacts.Count);
+        Assert.AreEqual("Café", contacts.Contacts[0].Name);
+        Assert.AreEqual("Fixer", contacts.Contacts[0].Role);
+        var relationships = (CharacterContactsSection)codec.ParseSection("relationships", envelope);
+        Assert.AreEqual(1, relationships.Count);
+        Assert.AreEqual("Café", relationships.Contacts[0].Name);
+        Assert.AreEqual("Fixer", relationships.Contacts[0].Role);
+        Assert.AreEqual(0, ((CharacterContactsSection)codec.ParseSection("enemies", envelope)).Count);
+        Assert.AreEqual(0, ((CharacterContactsSection)codec.ParseSection("pets", envelope)).Count);
+
+        var karmaSummary = (CharacterProgressSection)codec.ParseSection("karmasummary", envelope);
+        Assert.AreEqual(11m, karmaSummary.Karma);
+        Assert.AreEqual(2750m, karmaSummary.Nuyen);
+        var conditionMonitor = (CharacterConditionMonitorSection)codec.ParseSection("conditionmonitor", envelope);
+        Assert.AreEqual(10, conditionMonitor.PhysicalTrack);
+        Assert.AreEqual(2, conditionMonitor.PhysicalFilled);
+        Assert.AreEqual(0, conditionMonitor.PhysicalOverflow);
+        Assert.AreEqual(9, conditionMonitor.StunTrack);
+        Assert.AreEqual(1, conditionMonitor.StunFilled);
+        var lifestyles = (CharacterLifestylesSection)codec.ParseSection("lifestyles", envelope);
+        Assert.AreEqual(1, lifestyles.Count);
+        Assert.AreEqual("Low", lifestyles.Lifestyles[0].Name);
+        Assert.AreEqual(2000m, lifestyles.Lifestyles[0].Cost);
+        Assert.AreEqual(1, lifestyles.Lifestyles[0].Months);
+        Assert.AreEqual(0, ((CharacterImprovementsSection)codec.ParseSection("improvements", envelope)).Count);
+        var calendar = (CharacterCalendarSection)codec.ParseSection("calendar", envelope);
+        Assert.AreEqual(1, calendar.Count);
+        Assert.AreEqual(new CharacterCalendarEntrySummary("2080-01-02", "Meet Café", "Bring the dossier"), calendar.Entries[0]);
+
+        var buildLab = (BuildLabConceptIntakeProjection)codec.ParseSection("build-lab", envelope);
+        Assert.AreEqual(RulesetDefaults.Sr6, buildLab.RulesetId);
+        Assert.AreEqual("Priority", buildLab.BuildMethod);
+        Assert.AreEqual("Switchback", buildLab.IntakeFields[0].Value);
+        Assert.AreEqual(nativeXml, envelope.Payload);
+        // These are stored SR6 values, not computed spell defenses or improvement effects.
+        // The 17 SR5 spell-defense metrics remain covered by SharedWorkbenchSectionTests.
+    }
+
+    [TestMethod]
+    [DataRow("BLUE.chum5")]
+    [DataRow("Draught.chum5")]
+    [DataRow("Mittens Chargen.chum5")]
+    public void Sr5_workbench_files_cannot_be_projected_as_sr6(string fileName)
+    {
+        string xml = File.ReadAllText(FindTestFilePath(fileName));
+        Assert.AreEqual("SR5", System.Xml.Linq.XDocument.Parse(xml).Root!.Element("gameedition")!.Value);
+        Sr6WorkspaceCodec codec = CreateCodec();
+        WorkspacePayloadEnvelope envelope = new(RulesetDefaults.Sr6, Sr6WorkspaceCodec.SchemaVersion,
+            Sr6WorkspaceCodec.Sr6PayloadKind, xml);
+        foreach (string section in new[]
+        {
+            "build-lab", "profile", "progress", "attributes", "attributedetails", "skills", "inventory",
+            "qualities", "contacts", "relationships", "enemies", "pets", "karmasummary", "conditionmonitor",
+            "spelldefense", "lifestyles", "improvements", "calendar", "weapons", "armors"
+        })
+            Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.ParseSection(section, envelope), fileName + ": " + section);
+        Assert.AreEqual(xml, envelope.Payload);
     }
 
     [TestMethod]
@@ -327,6 +590,97 @@ public partial class Sr6WorkspaceCodecTests
         Assert.AreEqual("ws-sr6.chum6", receipt.FileName);
         Assert.AreEqual(RulesetDefaults.Sr6, receipt.RulesetId);
         Assert.AreEqual(CanonicalXml, Encoding.UTF8.GetString(Convert.FromBase64String(receipt.ContentBase64)));
+    }
+
+    [TestMethod]
+    public void Spell_defense_preserves_sr5_compatibility_metrics_without_projecting_them_as_sr6()
+    {
+        string sr5 = File.ReadAllText(FindTestFilePath("BLUE.chum5"));
+        var document = new CharacterDocument(sr5)
+        {
+            ProjectionRulesetId = RulesetDefaults.Sr5
+        };
+        var queries = new XmlCharacterSectionQueries(new CharacterSectionService());
+        var spellDefense = queries.ParseSection("spelldefense", document) as CharacterSpellDefenseSection;
+        Assert.IsNotNull(spellDefense);
+        Assert.AreEqual(17, spellDefense!.Count);
+
+        var envelope = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, Sr6WorkspaceCodec.SchemaVersion,
+            Sr6WorkspaceCodec.Sr6PayloadKind, sr5);
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => CreateCodec().ParseSection("spelldefense", envelope));
+        Assert.AreEqual(sr5, envelope.Payload);
+    }
+
+    [DataTestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Build_download_repairs_json_label_without_reprojecting_saved_xml(bool utf16)
+    {
+        string xml = "<?xml version=\"1.0\" encoding=\"" + (utf16 ? "utf-16" : "utf-8") + "\"?>\n"
+            + CanonicalXml.Replace("<character>", "<character><gameedition>SR6</gameedition>", StringComparison.Ordinal)
+                .Replace("</character>", "<!-- caller: folder/Case Sensitive.json -->\n"
+                    + "<notes>Café &amp; preserved whitespace  </notes></character>", StringComparison.Ordinal);
+        var envelope = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, Sr6WorkspaceCodec.SchemaVersion,
+            Sr6WorkspaceCodec.Sr6PayloadKind, xml);
+        var original = envelope with { };
+        var codec = CreateCodec();
+        Assert.IsTrue(codec.Validate(envelope).IsValid);
+        var id = new CharacterWorkspaceId("json-labelled-sr6");
+        WorkspaceDownloadReceipt native = codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.NativeXml);
+        WorkspaceDownloadReceipt repaired = codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.Json);
+
+        Assert.AreEqual(id, repaired.Id);
+        Assert.AreEqual(WorkspaceDocumentFormat.NativeXml, repaired.Format);
+        Assert.AreEqual("json-labelled-sr6.chum6", repaired.FileName);
+        Assert.AreEqual(RulesetDefaults.Sr6, repaired.RulesetId);
+        Assert.AreEqual(xml.Length, repaired.DocumentLength);
+        Assert.AreEqual(native.ContentBase64, repaired.ContentBase64);
+        Encoding encoding = utf16 ? Encoding.Unicode : new UTF8Encoding(false, true);
+        byte[] preamble = encoding.GetPreamble();
+        byte[] content = encoding.GetBytes(xml);
+        byte[] expected = new byte[preamble.Length + content.Length];
+        preamble.CopyTo(expected, 0);
+        content.CopyTo(expected, preamble.Length);
+        byte[] bytes = Convert.FromBase64String(repaired.ContentBase64);
+        CollectionAssert.AreEqual(expected, bytes);
+        using var stream = new MemoryStream(bytes, writable: false);
+        Assert.AreEqual("character", System.Xml.Linq.XDocument.Load(stream).Root!.Name.LocalName);
+        stream.Position = 0;
+        using var reader = new StreamReader(stream, new UTF8Encoding(false, true), detectEncodingFromByteOrderMarks: true);
+        Assert.AreEqual(xml, reader.ReadToEnd());
+        Assert.AreEqual(encoding.CodePage, reader.CurrentEncoding.CodePage);
+        Assert.AreEqual(original, envelope);
+    }
+
+    [DataTestMethod]
+    [DataRow("SR6", 1, "sr6/chum6-xml")]
+    [DataRow("sr6", 1, "workspace")]
+    public void Build_download_json_label_repair_requires_exact_canonical_envelope(string rulesetId, int version, string kind)
+    {
+        string xml = CanonicalXml.Replace("<character>", "<character><gameedition>SR6</gameedition>", StringComparison.Ordinal);
+        var envelope = new WorkspacePayloadEnvelope(rulesetId, version, kind, xml);
+        var original = envelope with { };
+        var codec = CreateCodec();
+        var id = new CharacterWorkspaceId("native-compatible-sr6");
+        WorkspaceDownloadReceipt native = codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.NativeXml);
+        CollectionAssert.AreEqual(Encoding.UTF8.GetBytes(xml), Convert.FromBase64String(native.ContentBase64));
+        Assert.ThrowsExactly<InvalidOperationException>(() => codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.Json));
+        Assert.AreEqual(original, envelope);
+    }
+
+    [DataTestMethod]
+    [DataRow("{\"game\":\"shadowrun6\",\"name\":\"Caller JSON\"}")]
+    [DataRow("[]")]
+    public void Build_download_rejects_raw_json_instead_of_reimporting_it(string payload)
+    {
+        var envelope = new WorkspacePayloadEnvelope(RulesetDefaults.Sr6, Sr6WorkspaceCodec.SchemaVersion,
+            Sr6WorkspaceCodec.Sr6PayloadKind, payload);
+        var original = envelope with { };
+        var codec = CreateCodec();
+        var id = new CharacterWorkspaceId("raw-json-sr6");
+        Assert.ThrowsExactly<InvalidOperationException>(() => codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.Json));
+        Assert.ThrowsExactly<System.Xml.XmlException>(() => codec.BuildDownload(id, envelope, WorkspaceDocumentFormat.NativeXml));
+        Assert.AreEqual(original, envelope);
     }
 
     private static string FindTestFilePath(string fileName)

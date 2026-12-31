@@ -13,7 +13,13 @@ public sealed class XmlCharacterOverviewQueries : ICharacterOverviewQueries, ICh
     }
 
     public CharacterOverviewProjection ParseOverview(CharacterDocument document)
-        => _characterSectionService.ParseOverview(document.Content);
+    {
+        if (_characterSectionService is ICharacterEditionSectionQueries queries)
+            return queries.ParseOverview(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseOverview(document.Content);
+    }
 
     public CharacterProfileSection ParseProfile(CharacterDocument document) => _characterSectionService.ParseProfile(document.Content);
 
@@ -35,7 +41,21 @@ public sealed class XmlCharacterOverviewQueries : ICharacterOverviewQueries, ICh
 
     public CharacterAwakeningSection ParseAwakening(CharacterDocument document) => _characterSectionService.ParseAwakening(document.Content);
 
-    public CharacterSpellDefenseSection ParseSpellDefense(CharacterDocument document) => _characterSectionService.ParseSpellDefense(document.Content);
+    public CharacterSpellDefenseSection ParseSpellDefense(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterSpellDefenseQueries queries)
+            return queries.ParseSpellDefense(document);
 
-    public CharacterSkillsSection ParseSkills(CharacterDocument document) => _characterSectionService.ParseSkills(document.Content);
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseSpellDefense(document.Content);
+    }
+
+    public CharacterSkillsSection ParseSkills(CharacterDocument document)
+    {
+        if (_characterSectionService is ICharacterEditionSectionQueries queries)
+            return queries.ParseSkills(document);
+
+        CharacterEditionSectionQueryGuard.RequireUnboundProjection(document);
+        return _characterSectionService.ParseSkills(document.Content);
+    }
 }

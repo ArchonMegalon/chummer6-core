@@ -15,6 +15,8 @@ internal static class Sr6CreationSpellProfiles
     private sealed record Statistics(string Category, int Page, string Type, string Range,
         string Duration, int Drain, string? Damage = null, string? Combat = null, string? Element = null);
 
+    private static readonly IReadOnlyList<Sr6CreationSpellOption> CanonicalOptions = Sr6CreationSpellRules.Catalog();
+
     // Source codes: B/BF/BF(F) -> T/LOS/LOS(A), A/S/P -> S/I/P,
     // K/B damage -> P/S. L denotes source ZB and deliberately remains blocked:
     // a generic sustained spell would lose the required maximum-duration rule.
@@ -96,11 +98,17 @@ internal static class Sr6CreationSpellProfiles
         ["spell-analyze-truth"] = new("detection", 145, "M", "T", "S", 3),
     };
 
-    internal static IReadOnlyList<XElement> Materialize(Sr6CreationSpellOption option, out bool complete)
+    internal static Sr6CreationSpellCompletionOption Completion(Sr6CreationSpellOption option)
     {
-        var canonical = Sr6CreationSpellRules.Catalog().SingleOrDefault(row => row.Id == option.Id);
+        string? missing = Validate(option, out _);
+        return new(option, missing is null, missing);
+    }
+
+    private static string? Validate(Sr6CreationSpellOption option, out Statistics? stats)
+    {
+        var canonical = CanonicalOptions.SingleOrDefault(row => row.Id == option.Id);
         string? missing = null;
-        Statistics? stats = null;
+        stats = null;
         if (canonical is null || canonical != option)
             missing = "canonical-spell-identity";
         else if (option.Kind != "spell")
@@ -121,6 +129,12 @@ internal static class Sr6CreationSpellProfiles
             || (stats.Element is not null && (stats.Combat != "indirect" || stats.Damage != "P")))
             missing = "invalid-runtime-profile";
 
+        return missing;
+    }
+
+    internal static IReadOnlyList<XElement> Materialize(Sr6CreationSpellOption option, out bool complete)
+    {
+        string? missing = Validate(option, out var stats);
         complete = missing is null;
         var profile = new XElement("sr6spellprofile", new XAttribute("schema", "1"),
             new XAttribute("scope", "base-formula-statistics"),

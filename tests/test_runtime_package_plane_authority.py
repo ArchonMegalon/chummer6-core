@@ -66,8 +66,8 @@ class RuntimePackageLockTests(unittest.TestCase):
                       (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text())
 
     def test_next_wave_candidate_is_bound_to_locally_validated_semantic_commit(self) -> None:
-        self.assertEqual("bb549f7f1fe45eb1fd06621f9d5f456da4eba99c", runtime.SOURCE_COMMIT)
-        self.assertEqual("0.0.0-packageplane.candidate.v20261230.327.shbb549f7f1fe45", runtime.PACKAGE_VERSION)
+        self.assertEqual("90fa7f66681ac46e3406ea807cb3957f5838bf4a", runtime.SOURCE_COMMIT)
+        self.assertEqual("0.0.0-packageplane.candidate.v20261231.328.sh90fa7f66681ac", runtime.PACKAGE_VERSION)
 
     def test_career_magic_intake_is_in_runtime_and_required_consumer_tests(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text()
@@ -410,11 +410,61 @@ class RuntimePackageLockTests(unittest.TestCase):
             with self.subTest(member=member):
                 runtime._run(("git", "cat-file", "-e", f"{runtime.SOURCE_COMMIT}:{member}"), cwd=REPO_ROOT)
 
+    def test_isolated_consumer_partitions_the_whole_selection_and_waits_for_both_results(self) -> None:
+        script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(encoding="utf-8")
+        start = script.index("local_owner_filter=")
+        block = script[start:script.index("# Execute the actual owner/store regressions", start)]
+        self.assertEqual(1, block.count('dotnet build "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"'))
+        fixture = r"""
+set -eu
+temporary_root=$1
+consumer_root="$temporary_root/consumer/chummer6-core"
+mkdir -p "$consumer_root/Chummer.Tests"
+common_properties=()
+dotnet() {
+  if [[ $1 == build ]]; then
+    mkdir -p "$consumer_root/Chummer.Tests/bin/Release/net10.0"
+    echo original > "$consumer_root/Chummer.Tests/bin/Release/net10.0/Chummer.Tests.dll"
+    return
+  fi
+  [[ $1 == test && $3 == --filter && $(cat "$2") == original ]]
+  echo modified > "$2"
+  local role=${TMPDIR%/tmp}
+  printf '%s\n' "$4" "$PWD" "$HOME" "$DOTNET_CLI_HOME" > "$role/observed"
+  [[ $* == *RunConfiguration.TreatNoTestsAsError=true* ]]
+  if [[ $role != "$temporary_root/test-$missing" ]]; then
+    echo result > "$role/results/consumer.trx"
+  fi
+  [[ $role != "$temporary_root/test-$fail" ]] || return 23
+}
+"""
+        for fail, missing, expected in (("", "", 0), ("remaining", "", 23),
+                                        ("finalization", "", 23), ("", "remaining", 1)):
+            with self.subTest(fail=fail, missing=missing), tempfile.TemporaryDirectory() as work:
+                result = subprocess.run(
+                    ["bash", "-s", "--", work], input=fixture + block, text=True,
+                    env={**os.environ, "fail": fail, "missing": missing},
+                    capture_output=True, timeout=30,
+                )
+                self.assertEqual(expected, result.returncode, result.stderr)
+                groups = [(Path(work) / f"test-{name}/observed").read_text().splitlines()
+                          for name in ("finalization", "remaining")]
+                left, right = groups
+                suffix = "&FullyQualifiedName~.CharacterCreationFinalizationServiceTests."
+                self.assertTrue(left[0].endswith(suffix))
+                self.assertEqual(left[0].replace(suffix, suffix.replace("~", "!~")), right[0])
+                # Keep the entire OR expression parenthesized in each half.
+                self.assertTrue(left[0].startswith("(FullyQualifiedName~Import_with_local_single_user_scope"))
+                self.assertTrue(left[0].endswith("FullyQualifiedName~WorkspaceLocalHistoryStoreTests)" + suffix))
+                self.assertEqual(4, len(left))
+                for first, second in zip(left[1:], right[1:], strict=True):
+                    self.assertNotEqual(first, second)
+
     def test_isolated_lane_executes_source_input_regressions(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(encoding="utf-8")
         self.assertIn("\nsource_input_filter='FullyQualifiedName~FileSystemCharacterSourceDataResolverTests|FullyQualifiedName~CareerCatalog1158'\n", script)
-        invocation = script.split('dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1].split('\n\n', 1)[0]
-        self.assertIn('--filter "$local_owner_filter|$finalization_filter|$prerequisite_filter|$source_input_filter|', invocation)
+        invocation = script.split('dotnet build "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1].split('\n\n', 1)[0]
+        self.assertIn('consumer_selection="$local_owner_filter|$finalization_filter|$prerequisite_filter|$source_input_filter|', invocation)
 
     def test_private_runtime_members_are_bound_to_runtime_source(self) -> None:
         expected = {
@@ -456,7 +506,7 @@ class RuntimePackageLockTests(unittest.TestCase):
     def test_isolated_lane_executes_both_private_runtime_regression_classes(self) -> None:
         script = (REPO_ROOT / "scripts/ai/verify-no-siblings-package-plane.sh").read_text(encoding="utf-8")
         self.assertIn("\nprivate_runtime_filter='FullyQualifiedName~PrivateWorkspaceRuleRuntimeTests|FullyQualifiedName~RequestOwnerContextLifetimeTests'\n", script)
-        invocation = script.split('dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1].split('\n\n', 1)[0]
+        invocation = script.split('dotnet build "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1].split('\n\n', 1)[0]
         self.assertIn('$source_input_filter|$private_runtime_filter|$career_magic_filter|FullyQualifiedName~WorkspaceContinuation', invocation)
         self.assertIn('--no-restore', invocation)
 
@@ -552,9 +602,9 @@ class RuntimePackageLockTests(unittest.TestCase):
                     f"=> service.{operation}(owner, request);", probe)
         self.assertIn("finalization_filter='FullyQualifiedName~CharacterCreationFinalizationServiceTests|"
                       "FullyQualifiedName~OwnerBoundCharacterCreationFinalizationServiceTests'", script)
-        isolated_test = script.split('dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1]
+        isolated_test = script.split('dotnet build "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1]
         isolated_test = isolated_test.split("# Execute the actual owner/store regressions", 1)[0]
-        self.assertIn('--filter "$local_owner_filter|$finalization_filter|', isolated_test)
+        self.assertIn('consumer_selection="$local_owner_filter|$finalization_filter|', isolated_test)
         self.assertIn("--logger 'console;verbosity=normal'", isolated_test)
         self.assertNotIn("--no-build", isolated_test)
         project = runtime._run(("git", "show", f"{runtime.SOURCE_COMMIT}:Chummer.Tests/Chummer.CreationFinalization.Tests.csproj"), cwd=REPO_ROOT)
@@ -566,9 +616,9 @@ class RuntimePackageLockTests(unittest.TestCase):
                       "FullyQualifiedName~OwnerBoundCharacterCreationPrerequisiteServiceTests|"
                       "FullyQualifiedName~CharacterCreationPrerequisiteDigestTests|"
                       "FullyQualifiedName~CharacterCreationPriorityRacialTests'", script)
-        isolated_test = script.split('dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1]
+        isolated_test = script.split('dotnet build "$consumer_root/Chummer.Tests/Chummer.Tests.csproj"', 1)[1]
         isolated_test = isolated_test.split("# Execute the actual owner/store regressions", 1)[0]
-        self.assertIn('--filter "$local_owner_filter|$finalization_filter|$prerequisite_filter|', isolated_test)
+        self.assertIn('consumer_selection="$local_owner_filter|$finalization_filter|$prerequisite_filter|', isolated_test)
         self.assertNotIn("--no-build", isolated_test)
         project = runtime._run(("git", "show", f"{runtime.SOURCE_COMMIT}:Chummer.Tests/Chummer.CreationFinalization.Tests.csproj"), cwd=REPO_ROOT)
         for name in ("CharacterCreationPrerequisiteServiceTests", "OwnerBoundCharacterCreationPrerequisiteServiceTests",

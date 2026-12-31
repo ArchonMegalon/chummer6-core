@@ -9,6 +9,8 @@ public static class Sr6CreationComplexFormRules
 {
     public const string SourceAnchor = "sr6_core_de_2024:p180-185,189-191,201";
 
+    /// <summary>Draft options with computed, nonserialized completion guidance.
+    /// A completion blocker never removes an option or prevents a valid draft save.</summary>
     public static IReadOnlyList<Sr6CreationComplexFormOption> Catalog()
     {
         var rows = new List<Sr6CreationComplexFormOption>
@@ -56,6 +58,14 @@ public static class Sr6CreationComplexFormRules
                      ("targeting", "Zielerfassung", "weapon-model") })
             rows.Add(new("emulate-autosoft-" + id, "Emulieren: " + name, "sr6_core_de_2024:p189,201", subject));
         return rows.AsReadOnly();
+    }
+
+    /// <summary>Unknown identities never imply runtime support. This is completion
+    /// guidance only; Evaluate still owns talent, subject and budget admission.</summary>
+    public static string? GetCompletionBlocker(string? catalogId)
+    {
+        var option = Catalog().SingleOrDefault(row => string.Equals(row.Id, catalogId, StringComparison.Ordinal));
+        return option is null ? Sr6CreationComplexFormBlockers.RuntimeStats : option.CompletionBlocker;
     }
 
     public static CharacterCreationFoundationResult<Sr6CreationComplexFormPreview> Evaluate(

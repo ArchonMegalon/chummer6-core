@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Contracts.Characters;
 using Chummer.Infrastructure.Workspaces;
@@ -8,6 +10,227 @@ namespace Chummer.Tests;
 
 public sealed partial class Sr6CreationFoundationTests
 {
+    [TestMethod]
+    public void Complex_form_completion_guidance_preserves_historical_catalog_bytes_and_authority()
+    {
+        var catalog = Sr6CreationComplexFormRules.Catalog();
+        Assert.HasCount(71, catalog);
+        var historical = catalog.Select(HistoricalComplexFormOption).ToArray();
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(historical), JsonSerializer.SerializeToUtf8Bytes(catalog));
+        Assert.AreEqual(Sr6CreationFoundationIntegrity.Digest(historical), Sr6CreationFoundationIntegrity.Digest(catalog));
+        foreach (var option in catalog)
+        {
+            Assert.IsFalse(option.RuntimeStatsAvailable, option.Id);
+            Assert.AreEqual("complex-form-runtime-stats", option.CompletionBlocker, option.Id);
+            Assert.AreEqual(option.CompletionBlocker, Sr6CreationComplexFormRules.GetCompletionBlocker(option.Id));
+            var restored = JsonSerializer.Deserialize<Sr6CreationComplexFormOption>(JsonSerializer.Serialize(option))!;
+            Assert.AreEqual(option, restored);
+            Assert.IsFalse(restored.RuntimeStatsAvailable, option.Id);
+        }
+        Assert.AreEqual("sr6_core_de_2024:p189", catalog.Single(row => row.Id == "editor").SourceAnchorId);
+        Assert.AreEqual("sr6_core_de_2024:p189,201", catalog.Single(row => row.Id == "emulate-autosoft-targeting").SourceAnchorId);
+    }
+
+    [TestMethod]
+    [DataRow("Priority")]
+    [DataRow("SumtoTen")]
+    [DataRow("PointBuy")]
+    public void Complex_form_completion_guidance_preserves_historical_selection_and_preview_digests(string method)
+    {
+        using var fixture = new Fixture(method);
+        var foundation = fixture.Preview(FormSeed(method));
+        var selection = new Sr6CreationComplexFormSelection([new("emulate-autosoft-targeting", "Ares Alpha"), new("editor")]);
+        Assert.IsTrue(Sr6CreationFoundationIntegrity.TryFreezeComplexForms(selection, out var frozen));
+        var preview = Sr6CreationComplexFormRules.Evaluate(foundation, selection).Value!;
+        Assert.IsNotNull(preview);
+        string historicalAuthority = Sr6CreationFoundationIntegrity.Digest(new
+        {
+            Schema = "chummer.sr6.creation-complex-forms.v1", Sr6CreationComplexFormRules.SourceAnchor,
+            Sr6CreationFoundationRules.CoreSourceSha256,
+            Catalog = Sr6CreationComplexFormRules.Catalog().Select(HistoricalComplexFormOption).ToArray(),
+            TalentAuthority = foundation.TalentAllocation!.AuthorityDigest, Selection = frozen,
+            cost = preview.CharacterPointCost, free = preview.FreeSlotsUsed
+        });
+        Assert.AreEqual(historicalAuthority, preview.AuthorityDigest);
+        var historical = new
+        {
+            Forms = preview.Forms.Select(row => new
+            {
+                Choice = new { row.Choice.CatalogId, row.Choice.Subject }, row.SourceName,
+                row.SourceAnchorId, row.SubjectNeedsGmReview
+            }).ToArray(),
+            preview.Limit, preview.SlotsRemaining, preview.FreeSlotsUsed, preview.CharacterPointCost,
+            preview.AuthorityDigest, preview.SourceAnchorIds
+        };
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(historical), JsonSerializer.SerializeToUtf8Bytes(preview));
+        Assert.AreEqual(Sr6CreationFoundationIntegrity.Digest(historical), Sr6CreationFoundationIntegrity.Digest(preview));
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("")]
+    [DataRow("Editor")]
+    [DataRow("editor\n")]
+    [DataRow("sr5-form")]
+    [DataRow("unadmitted-future-form")]
+    [DataRow("emulate-arbitrary-program")]
+    public void Complex_form_completion_unknown_ids_and_injected_flags_fail_closed(string? id)
+    {
+        var option = new Sr6CreationComplexFormOption(id!, "Editor", "sr6_core_de_2024:p189");
+        Assert.IsFalse(option.RuntimeStatsAvailable);
+        Assert.AreEqual("complex-form-runtime-stats", Sr6CreationComplexFormRules.GetCompletionBlocker(id));
+        var preview = ComplexFormCompletionPreview(new Sr6CreationComplexFormValue(new(id!), option.SourceName, option.SourceAnchorId, false));
+        Assert.AreEqual(option.CompletionBlocker, Sr6CreationComplexFormProfiles.GetCompletionBlocker(preview));
+        string injected = JsonSerializer.Serialize(option).TrimEnd('}') + ",\"RuntimeStatsAvailable\":true,\"CompletionBlocker\":null}";
+        var restored = JsonSerializer.Deserialize<Sr6CreationComplexFormOption>(injected)!;
+        Assert.IsFalse(restored.RuntimeStatsAvailable);
+        Assert.AreEqual("complex-form-runtime-stats", restored.CompletionBlocker);
+    }
+
+    [TestMethod]
+    public void Complex_form_completion_distinguishes_absent_empty_and_malformed_selections()
+    {
+        Assert.IsNull(Sr6CreationComplexFormProfiles.GetCompletionBlocker(null));
+        Assert.IsNull(Sr6CreationComplexFormProfiles.GetCompletionBlocker(ComplexFormCompletionPreview()));
+        foreach (var preview in new[]
+        {
+            ComplexFormCompletionPreview() with { Forms = null! },
+            ComplexFormCompletionPreview((Sr6CreationComplexFormValue)null!),
+            ComplexFormCompletionPreview(new Sr6CreationComplexFormValue(null!, "Editor", "sr6_core_de_2024:p189", false)),
+            ComplexFormCompletionPreview(new Sr6CreationComplexFormValue(new("editor"), "Editor", "sr6_core_de_2024:p189", false))
+        })
+            Assert.AreEqual("complex-form-runtime-stats", Sr6CreationComplexFormProfiles.GetCompletionBlocker(preview));
+    }
+
+    [TestMethod]
+    public void Complex_form_completion_absent_selection_still_requires_mandatory_review()
+    {
+        using var fixture = new Fixture();
+        var selection = ComplexFormCompletionSelection("Priority") with { ComplexForms = null };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        var review = fixture.Service.ReviewFinalization(fixture.Stamp, fixture.Binding).Value!;
+        Assert.IsFalse(review.CanFinalize);
+        CollectionAssert.AreEqual(new[] { "forms" }, review.Blockers.ToArray());
+        selection = selection with { ComplexForms = new([]) };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        var ready = fixture.Service.ReviewFinalization(fixture.Stamp, fixture.Binding).Value!;
+        Assert.IsTrue(ready.CanFinalize, string.Join(",", ready.Blockers));
+    }
+
+    [TestMethod]
+    public void Complex_form_completion_matches_cold_projector_and_finalization_for_every_catalog_option()
+    {
+        using var fixture = new Fixture();
+        foreach (var batch in Sr6CreationComplexFormRules.Catalog().Chunk(8))
+        {
+            var selection = ComplexFormCompletionSelection("Priority") with
+            {
+                ComplexForms = new(batch.Select(row => new Sr6CreationComplexFormChoice(row.Id,
+                    row.SubjectKind is null ? null : "GM-reviewed model")).ToArray())
+            };
+            Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+            var cold = new Sr6CreationFoundationService(new FileWorkspaceStore(fixture.Directory), fixture.Owner);
+            var state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+            var projection = cold.ProjectCharacter(fixture.Stamp, state.Binding).Value!;
+            string? blocker = Sr6CreationComplexFormProfiles.GetCompletionBlocker(state.Selection!.ComplexForms);
+            Assert.AreEqual("complex-form-runtime-stats", blocker);
+            CollectionAssert.Contains(projection.IncompleteDomains.ToArray(), blocker);
+            var review = cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!;
+            CollectionAssert.AreEqual(new[] { blocker }, review.Blockers.ToArray());
+            Assert.IsFalse(review.CanFinalize);
+            var forms = XDocument.Parse(projection.Document.Content).Root!.Element("complexforms")!.Elements().ToArray();
+            Assert.AreEqual(batch.Length, forms.Length);
+            foreach (var option in batch)
+            {
+                var form = forms.Single(row => row.Element("sr6id")!.Value == option.Id);
+                Assert.AreEqual(option.SourceAnchorId, form.Element("source")!.Value);
+                Assert.AreEqual(option.SourceName, form.Element("name")!.Value);
+                Assert.AreEqual(option.SubjectKind is not null, (bool)form.Element("sr6gmreviewrequired")!);
+                CollectionAssert.AreEqual(new[] { "guid", "sr6id", "name", "extra", "source", "sr6gmreviewrequired" },
+                    form.Elements().Select(row => row.Name.LocalName).ToArray());
+                Assert.AreEqual(option.CompletionBlocker, blocker);
+            }
+        }
+    }
+
+    [TestMethod]
+    [DataRow("Priority")]
+    [DataRow("SumtoTen")]
+    [DataRow("PointBuy")]
+    public void Complex_form_completion_keeps_editor_blocked_and_draft_save_edit_remove_and_receipts_intact(string method)
+    {
+        using var fixture = new Fixture(method);
+        var selection = ComplexFormCompletionSelection(method) with { ComplexForms = new([new("editor")]) };
+        var request = fixture.Request(selection);
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, request).Value);
+        var saved = fixture.Store.Get(fixture.Id).Value!;
+        byte[] savedBytes = JsonSerializer.SerializeToUtf8Bytes(saved);
+        string savedDigest = Sr6CreationFoundationIntegrity.Digest(saved);
+        var review = fixture.Service.ReviewFinalization(fixture.Stamp, fixture.Binding).Value!;
+        CollectionAssert.AreEqual(new[] { "complex-form-runtime-stats" }, review.Blockers.ToArray());
+        Assert.IsFalse(review.CanFinalize);
+        byte[] reviewBytes = JsonSerializer.SerializeToUtf8Bytes(review);
+        var blocked = fixture.Service.ConfirmFinalization(fixture.Stamp,
+            new(review.Binding, review.ReviewDigest, Guid.NewGuid(), true, true));
+        Assert.IsNull(blocked.Value);
+        CollectionAssert.Contains(blocked.Blockers.ToArray(), "complex-form-runtime-stats");
+
+        var cold = new Sr6CreationFoundationService(new FileWorkspaceStore(fixture.Directory), fixture.Owner);
+        var state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+        Assert.AreEqual(request.PreviewDigest, state.Selection!.PreviewDigest);
+        Assert.IsTrue(cold.Confirm(fixture.Stamp, request).Value!.Replayed);
+        Assert.IsFalse(state.ComplexFormOptions!.Single(row => row.Id == "editor").RuntimeStatsAvailable);
+        CollectionAssert.AreEqual(savedBytes, JsonSerializer.SerializeToUtf8Bytes(fixture.Store.Get(fixture.Id).Value!));
+        Assert.AreEqual(savedDigest, Sr6CreationFoundationIntegrity.Digest(fixture.Store.Get(fixture.Id).Value!));
+        CollectionAssert.AreEqual(reviewBytes, JsonSerializer.SerializeToUtf8Bytes(cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!));
+
+        selection = selection with { ComplexForms = new([new("emulate-autosoft-targeting", "Ares Alpha")]) };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        selection = selection with { ComplexForms = new([new("emulate-autosoft-targeting", "HK-227")]) };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+        var edited = state.Selection!.ComplexForms!.Forms.Single();
+        Assert.AreEqual("HK-227", edited.Choice.Subject);
+        Assert.IsTrue(edited.SubjectNeedsGmReview);
+        CollectionAssert.AreEqual(new[] { "complex-form-runtime-stats" },
+            cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!.Blockers.ToArray());
+
+        selection = selection with { ComplexForms = new([]) };
+        Assert.IsNotNull(fixture.Service.Confirm(fixture.Stamp, fixture.Request(selection)).Value);
+        state = cold.Load(fixture.Stamp, fixture.Id).Value!;
+        Assert.HasCount(0, state.Selection!.ComplexForms!.Forms);
+        Assert.IsNull(Sr6CreationComplexFormProfiles.GetCompletionBlocker(state.Selection.ComplexForms));
+        var ready = cold.ReviewFinalization(fixture.Stamp, state.Binding).Value!;
+        Assert.IsTrue(ready.CanFinalize, string.Join(",", ready.Blockers));
+        var finish = new Sr6CreationFinalizationRequest(ready.Binding, ready.ReviewDigest, Guid.NewGuid(), true, true);
+        var result = cold.ConfirmFinalization(fixture.Stamp, finish);
+        Assert.IsNotNull(result.Value, string.Join(",", result.Blockers));
+        var receipt = result.Value.Receipt;
+        byte[] receiptBytes = JsonSerializer.SerializeToUtf8Bytes(receipt);
+        CollectionAssert.AreEqual(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            receipt.Command, receipt.ContentRevision, receipt.SavedRevision, receipt.DocumentDigest, receipt.ReceiptDigest
+        }), receiptBytes);
+        _ = Sr6CreationComplexFormRules.Catalog();
+        var reopened = new Sr6CreationFoundationService(new FileWorkspaceStore(fixture.Directory), fixture.Owner);
+        CollectionAssert.AreEqual(receiptBytes, JsonSerializer.SerializeToUtf8Bytes(reopened.LoadFinalization(fixture.Stamp, fixture.Id).Value!));
+        Assert.IsTrue(reopened.ConfirmFinalization(fixture.Stamp, finish).Value!.Replayed);
+        Assert.AreEqual(ready.Document.Content, fixture.Store.Get(fixture.Id).Value!.Document.Content);
+    }
+
+    private static object HistoricalComplexFormOption(Sr6CreationComplexFormOption option)
+        => new { option.Id, option.SourceName, option.SourceAnchorId, option.SubjectKind };
+
+    private static Sr6CreationComplexFormPreview ComplexFormCompletionPreview(params Sr6CreationComplexFormValue[] forms)
+        => new(forms, 0, 0, 0, 0, string.Empty, []);
+
+    private static Sr6CreationFoundationSelection ComplexFormCompletionSelection(string method)
+        => FormSeed(method) with
+        {
+            Skills = new([]), Karma = new([], [], 0), Knowledge = new("German", [], []),
+            Contacts = new([]), Gear = new([]), Lifestyle = new("street", 1), ComplexForms = new([])
+        };
+
     [TestMethod]
     [DataRow("Priority")]
     [DataRow("SumtoTen")]

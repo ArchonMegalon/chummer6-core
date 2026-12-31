@@ -130,6 +130,22 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
                 environment, current, cancellationToken), cancellationToken)
             ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
 
+    internal SessionPlayAuthority ResolveAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview, CancellationToken cancellationToken)
+        => _observations is IAmmunitionPreviewSource source
+            ? source.ReadAmmunitionPreview(owners, expected, lease, characterId, preview,
+                (workspace, sources, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, sources, true,
+                    environment, current, cancellationToken), cancellationToken)
+            : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+
+    internal SessionConditionTransferBinding ResolveContinuedAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview, CancellationToken cancellationToken)
+        => _observations is IAmmunitionPreviewSource source
+            ? source.ReadContinuedAmmunitionPreview(owners, expected, lease, characterId, preview,
+                (workspace, sources, environment, current) => ResolveObserved5262(expected.Owner, characterId, workspace, sources, true,
+                    environment, current, cancellationToken), cancellationToken)
+            : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
+
     public SessionPlayAuthority Resolve(OwnerScope owner, string characterId)
     {
         Identity(owner.NormalizedValue, "owner-required");
@@ -194,14 +210,14 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
         {
             var candidate = CharacterSheetDerivedQuery.ParseNativePlayBaseline(workspace, sources,
                 ammunitionDiagnostics5701, out weapons, out ammunition, sourceAdmission, retainedCondition5412,
-                out baselineSustaining, out baselineCasting);
+                out baselineSustaining, out baselineCasting, cancellationToken);
             if (candidate.UnavailableReason is null && candidate.PhysicalInitiative is not null && candidate.AiCondition is null)
                 nativeBaseline = candidate;
             else ammunitionDiagnostics5701.Clear(); // Preserve the established unavailable/AI projection below.
         }
         cancellationToken.ThrowIfCancellationRequested();
         var derived = nativeBaseline ?? CharacterSheetDerivedQuery.ParsePlayAmmunition5701(workspace, sources, ammunitionDiagnostics5701,
-            out weapons, out ammunition, importedCurrent5699);
+            out weapons, out ammunition, importedCurrent5699, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var trackers = new List<TrackerDefinition>();
         int? edge = Attribute(derived, "EDG");
@@ -240,12 +256,12 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             // source projection, then replay all wounds against it. This detached XML never reaches a store.
             var neutralImported = importedCurrent5699 is null ? null
                 : CharacterSheetDerivedQuery.ParseImportedCareer5688(importedCurrent5699,
-                    projectUninjured: true, retainOverflow5412: retainedCondition5412);
+                    projectUninjured: true, retainOverflow5412: retainedCondition5412, cancellationToken: cancellationToken);
             var neutral = nativeBaseline ?? (neutralImported is not null ? neutralImported.Sheet : retainedCondition5412
-                ? CharacterSheetDerivedQuery.ParsePlayInitialCondition5412(workspace, sources, out sustaining, out casting)
+                ? CharacterSheetDerivedQuery.ParsePlayInitialCondition5412(workspace, sources, out sustaining, out casting, cancellationToken)
                 : sourceAdmission
-                ? CharacterSheetDerivedQuery.ParsePlayCasting5296(workspace, sources, out sustaining, out casting)
-                : CharacterSheetDerivedQuery.ParseUninjured3659(workspace, sources));
+                ? CharacterSheetDerivedQuery.ParsePlayCasting5296(workspace, sources, out sustaining, out casting, cancellationToken)
+                : CharacterSheetDerivedQuery.ParseUninjured3659(workspace, sources, cancellationToken));
             Require(neutral.UnavailableReason is null && neutral.PhysicalInitiative is not null,
                 "uninjured-derived-authority-unavailable");
             if (neutralImported is not null)

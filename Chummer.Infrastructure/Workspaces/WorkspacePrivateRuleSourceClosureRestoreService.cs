@@ -157,7 +157,9 @@ internal sealed class PrivateCurrentRuleEnvironmentAdmission
             // An operation evaluates its own detached observation and validates
             // that observation's history. Do not replay an unused second copy
             // before it; direct/display evaluation still validates this copy.
-            current = current.WithValidatedCreationReceiptHistory(recovery);
+            // Even a read-only ammunition preview can enter a full historical
+            // replay here. Let the caller retire it before the owner lease drains.
+            current = current.WithValidatedCreationReceiptHistory(recovery, cancellationToken);
             if (currentRead is null)
             {
                 var result = CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(current, capture, queries, cancellationToken);

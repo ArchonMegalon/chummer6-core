@@ -128,20 +128,30 @@ public sealed class WorkspaceContinuationRestoreService
     private readonly IOwnerContextAccessor _owners;
     private readonly ICharacterSourceDataResolver _sources;
     private readonly ILifeModulesCatalogService _lifeModules;
+    private readonly ISr6WorkspaceContinuationValidator? _sr6Validator;
     private readonly WorkspaceContinuationCandidateEvaluator _evaluator;
     private readonly int _maximumBytes;
     private readonly TimeProvider _clock;
     private readonly TimeSpan _reviewLifetime;
     private readonly object _issuer = new();
 
+    // Keep the original constructor for clients compiled before SR6 import.
+    // A caller which does not supply a validator retains the SR5-only boundary.
+    public WorkspaceContinuationRestoreService(IWorkspaceStore store, IOwnerContextAccessor owners,
+        ICharacterSourceDataResolver sources, ICharacterFileQueries queries,
+        ILifeModulesCatalogService lifeModules, int maximumBytes, TimeProvider? clock, TimeSpan? reviewLifetime)
+        : this(store, owners, sources, queries, lifeModules, maximumBytes, clock, reviewLifetime, null) { }
+
     public WorkspaceContinuationRestoreService(IWorkspaceStore store, IOwnerContextAccessor owners,
         ICharacterSourceDataResolver sources, ICharacterFileQueries queries,
         ILifeModulesCatalogService lifeModules, int maximumBytes,
-        TimeProvider? clock = null, TimeSpan? reviewLifetime = null)
+        TimeProvider? clock = null, TimeSpan? reviewLifetime = null,
+        ISr6WorkspaceContinuationValidator? sr6Validator = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
         _store = store; _owners = owners; _sources = sources; _lifeModules = lifeModules;
-        _evaluator = new(owners, sources, queries, lifeModules); _maximumBytes = maximumBytes;
+        _sr6Validator = sr6Validator;
+        _evaluator = new(owners, sources, queries, lifeModules, sr6Validator: sr6Validator); _maximumBytes = maximumBytes;
         _clock = clock ?? TimeProvider.System;
         _reviewLifetime = reviewLifetime ?? TimeSpan.FromMinutes(5);
         if (_reviewLifetime <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(reviewLifetime));
@@ -191,13 +201,11 @@ public sealed class WorkspaceContinuationRestoreService
                 if (target.Target.Exists && candidate.Snapshot.Workspace.ContentRevision <= target.Target.ContentRevision)
                     return Denied("continuation-target-revision-conflict",
                         target with { Outcome = WorkspaceContinuationRestoreOutcome.Conflict });
-                if (!SourcesMatch(candidate.Snapshot.Workspace, evaluated.SourceDigest!))
+                if (!SourcesMatch(owner.Owner, candidate.Snapshot.Workspace, evaluated.SourceDigest!))
                     return Denied("continuation-sources-changed");
                 Guid operation = Guid.NewGuid();
-                string digest = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-                    new { Contract = "chummer.local-continuation-restore-admission/v1", Operation = operation,
-                        Owner = owner, Target = target.Target, Candidate = candidate.SnapshotDigest,
-                        Source = evaluated.SourceDigest })));
+                string digest = BuildAdmissionDigest(operation, owner, target.Target,
+                    candidate.SnapshotDigest, evaluated.SourceDigest!);
                 transferred = true;
                 return new(_issuer, owner, captured, operation, digest, candidate.SnapshotDigest,
                     evaluated.SourceDigest, expires, target, maximumBytes);
@@ -236,7 +244,7 @@ public sealed class WorkspaceContinuationRestoreService
                 return new(WorkspaceContinuationRestoreOutcome.Unavailable);
             using (lease)
             using (var admission = new WorkspaceContinuationRestoreAdmission(review, captured, review.MaximumBytes, lease,
-                       () => SourcesMatch(evaluated.Candidate.Snapshot.Workspace, review.SourceDigest!),
+                       () => SourcesMatch(review.Owner.Owner, evaluated.Candidate.Snapshot.Workspace, review.SourceDigest!),
                        _clock, cancellationToken, evaluated.Candidate.Snapshot.Workspace.ContentRevision,
                        evaluated.Candidate.Snapshot.Workspace.SavedRevision))
                 return capability.RestoreContinuation(admission);
@@ -261,13 +269,58 @@ public sealed class WorkspaceContinuationRestoreService
         using (lease) return capability.RecoverContinuationRestore(owner.Owner, id, operationId, admissionDigest);
     }
 
-    private bool SourcesMatch(WorkspaceDocumentSnapshot snapshot, string expectedDigest)
+    /// <summary>
+    /// Matches an already recovered local receipt to its exact reviewed existing predecessor.
+    /// This is structural proof matching, not owner admission or permission to restore again.
+    /// </summary>
+    public static bool MatchesReviewedPredecessor(OwnerContextStamp originalOwner,
+        WorkspaceContinuationRestoreTarget predecessor, WorkspaceContinuationRestoreReceipt receipt)
+    {
+        if (!originalOwner.IsValid
+            || originalOwner.Owner.UsesLocalSingleUserValue && !originalOwner.Owner.IsLocalSingleUser
+            || predecessor is null || receipt is null || !predecessor.Exists
+            || predecessor.OwnerId != originalOwner.Owner.NormalizedValue
+            || string.IsNullOrWhiteSpace(predecessor.WorkspaceId.Value)
+            || predecessor.WorkspaceId.Value.Any(character => !(char.IsLetterOrDigit(character) || character is '-' or '_'))
+            || !Guid.TryParseExact(predecessor.IncarnationId, "N", out var incarnation)
+            || incarnation == Guid.Empty || incarnation.ToString("N") != predecessor.IncarnationId
+            || predecessor.ContentRevision <= 0
+            || predecessor.SavedRevision < 0 || predecessor.SavedRevision > predecessor.ContentRevision
+            || !DelegatedGmCharacterEditLedgerValidator.IsSha256(predecessor.SnapshotDigest)
+            || predecessor.SlotGeneration is not null
+                && (!Guid.TryParseExact(predecessor.SlotGeneration, "N", out var generation)
+                    || generation == Guid.Empty || generation.ToString("N") != predecessor.SlotGeneration)
+            || receipt.IncarnationId == predecessor.IncarnationId
+            || receipt.ContentRevision <= predecessor.ContentRevision
+            || receipt.SnapshotDigest == predecessor.SnapshotDigest)
+            return false;
+
+        // Keep every ordinary durable receipt guard, including the canonical sha256:
+        // source digest, revision bounds and nondefault UTC timestamp.
+        var history = new WorkspaceLocalHistory(receipt.IncarnationId, receipt.ContentRevision, receipt.SnapshotDigest)
+            { LastRestore = receipt };
+        // Hash the original target verbatim; the successful restore rotates its live slot.
+        return history.IsValid(receipt.ContentRevision)
+            && receipt.AdmissionDigest == BuildAdmissionDigest(receipt.OperationId, originalOwner, predecessor,
+                receipt.SnapshotDigest, receipt.SourceDigest);
+    }
+
+    private static string BuildAdmissionDigest(Guid operation, OwnerContextStamp owner,
+        WorkspaceContinuationRestoreTarget target, string candidate, string source)
+        => Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
+            new { Contract = "chummer.local-continuation-restore-admission/v1", Operation = operation,
+                Owner = owner, Target = target, Candidate = candidate, Source = source })));
+
+    private bool SourcesMatch(OwnerScope owner, WorkspaceDocumentSnapshot snapshot, string expectedDigest)
     {
         try
         {
             var workspace = new WorkspaceStoredDocument(snapshot.Id, snapshot.Document,
                 snapshot.ContentRevision, snapshot.SavedRevision, snapshot.LastUpdatedUtc);
             WorkspaceDocument document = workspace.Document;
+            if (string.Equals(document.RulesetId, "sr6", StringComparison.Ordinal))
+                return WorkspaceContinuationCandidateEvaluator.TryCaptureSr6Authority(
+                    workspace, owner, _sr6Validator, out var authorityDigest) && authorityDigest == expectedDigest;
             ICharacterSourceDataContext? current = _sources.TryCreateContext(document.Content);
             return current is not null && WorkspaceContinuationSourceCapture.TryCapture(current, document.Content, _lifeModules,
                 out var observed, document.AuxiliaryState.CharacterCreationPrerequisiteDraft, workspace, _sources)

@@ -10,7 +10,7 @@ using static Chummer.Application.Session.SessionPlayEncoding;
 
 namespace Chummer.Infrastructure.Workspaces;
 
-public sealed class WorkspaceSessionPlaySource(IWorkspaceStore store, ICharacterSourceDataResolver sources) : ISessionPlayWorkspaceAuthoritySource
+public sealed class WorkspaceSessionPlaySource(IWorkspaceStore store, ICharacterSourceDataResolver sources) : ISessionPlayWorkspaceAuthoritySource, IAmmunitionPreviewSource
 {
     public ISessionPlayOperationAuthority1139? BeginOperation1139(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
@@ -72,6 +72,23 @@ public sealed class WorkspaceSessionPlaySource(IWorkspaceStore store, ICharacter
         CancellationToken cancellationToken)
         => store is FileWorkspaceStore files ? files.ReadSessionPlayCurrent5699(owners, expected, lease, new(characterId), sources, project, cancellationToken)
             : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+
+    SessionPlayAuthority IAmmunitionPreviewSource.ReadAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken)
+        => store is FileWorkspaceStore files
+            ? files.ReadSessionPlayCurrent5699(owners, expected, lease, new(characterId), sources, project, cancellationToken, preview)
+            : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+
+    SessionConditionTransferBinding IAmmunitionPreviewSource.ReadContinuedAmmunitionPreview(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId, WorkspaceAmmunitionPreviewRead preview,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken)
+        => store is FileWorkspaceStore files
+            ? files.ReadSessionContinuationCurrent5699(owners, expected, lease, new(characterId), sources, project,
+                cancellationToken: cancellationToken, preview: preview)
+            : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
 
     public SessionConditionTransferBinding ReadContinuationCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
@@ -408,9 +425,10 @@ public sealed partial class FileWorkspaceStore
     internal SessionPlayAuthority ReadSessionPlayCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id, ICharacterSourceDataResolver unboundSources,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, WorkspaceAmmunitionPreviewRead? preview = null)
         => ReadSessionObservation5485(owners, expected, lease, id, unboundSources,
-            (saved, sources, environment, _, context) => project(saved, sources, environment, context), cancellationToken: cancellationToken);
+            (saved, sources, environment, _, context) => project(saved, sources, environment, context),
+            cancellationToken: cancellationToken, preview: preview);
 
     internal SessionConditionTransferBinding ReadSessionContinuation5485(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id, ICharacterSourceDataResolver unboundSources,
@@ -421,7 +439,7 @@ public sealed partial class FileWorkspaceStore
     internal SessionConditionTransferBinding ReadSessionContinuationCurrent5699(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id, ICharacterSourceDataResolver unboundSources,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
-        bool recoveryDisplay = false, CancellationToken cancellationToken = default)
+        bool recoveryDisplay = false, CancellationToken cancellationToken = default, WorkspaceAmmunitionPreviewRead? preview = null)
         => ReadSessionObservation5485(owners, expected, lease, id, unboundSources, (saved, sources, environment, slot, context) =>
         {
             Conflict(saved.LocalHistory is not null && saved.ContentRevision == saved.SavedRevision
@@ -435,7 +453,7 @@ public sealed partial class FileWorkspaceStore
             if (binding.Authority.AiCondition10904 is not null) SessionAiConditionTransfer10984.ValidateAuthority(binding.Authority);
             else SessionPlayInitialConditionSource5412.Validate(binding.Authority);
             return binding with { PlayCheckpoint5712 = SessionAmmunitionSettlementRules5712.Identity(saved.Document.AuxiliaryState.SessionPlaySettlement5712) };
-        }, cancellationToken: cancellationToken);
+        }, cancellationToken: cancellationToken, preview: preview);
 
     internal SessionCalendarContinuation ReadCalendarContinuation(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id, SessionPlayAuthority beforeAuthority, ICharacterSourceDataResolver unboundSources,
@@ -530,7 +548,8 @@ public sealed partial class FileWorkspaceStore
     private TResult ReadSessionObservation5485<TResult>(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id, ICharacterSourceDataResolver unboundSources,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, string?, CharacterCurrentRuleEnvironmentContext?, TResult> project,
-        bool includeCurrentContext = false, PlayOperationRead1139? playOperation = null, CancellationToken cancellationToken = default)
+        bool includeCurrentContext = false, PlayOperationRead1139? playOperation = null, CancellationToken cancellationToken = default,
+        WorkspaceAmmunitionPreviewRead? preview = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         void CheckOwner() => SessionPlayEncoding.Conflict(expected.IsValid && owners.Capture() == expected && lease.Stamp == expected, "session-owner-lease-changed");
@@ -555,12 +574,14 @@ public sealed partial class FileWorkspaceStore
             // only an explicit durable operation may retain private issued evidence.
             cancellationToken.ThrowIfCancellationRequested();
             sessionRead = BeginSessionPlayReadScope(owners, expected, lease, id, path, record, playOperation, cancellationToken);
+            if (preview is not null && (sessionRead is null || playOperation is not null))
+                throw new SessionPlayException(SessionPlayFailures.Conflict("session-equipment-changed"));
             GearCurrentEnvironment? environment;
             var read = sessionRead is null
                 ? ReadGearWorkspaceCoreUnderLease(expected.Owner, id, path, owners, lease, expected,
                     deferFreeSpriteReadObservation: false, out _, out environment,
                     completeReadObservation: true, cancellationToken: cancellationToken, playOperation: playOperation)
-                : sessionRead.Read(out environment, cancellationToken);
+                : sessionRead.Read(out environment, cancellationToken, preview);
             current = environment;
             cancellationToken.ThrowIfCancellationRequested();
             if (!read.Success || read.Value is not { } saved || HasPendingGearEquipment(saved))
@@ -585,12 +606,21 @@ public sealed partial class FileWorkspaceStore
                     throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-unavailable"));
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // Taking a calculation consumes the ticket but must not defeat
+            // retirement of its issuing frame while this lease is in flight.
+            void CheckPreviewDisplay()
+            {
+                if (preview is EquipmentCalculation { IsDisplayCurrent: false })
+                    throw new SessionPlayException(SessionPlayFailures.Conflict("session-equipment-changed"));
+            }
+            CheckPreviewDisplay();
             var result = project(saved, resolver, environmentDigest, ReadContinuationSlotUnderLease(path), context);
             cancellationToken.ThrowIfCancellationRequested();
             if (context is not null && !context.VerifyRetainedArchive())
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-changed"));
             current?.ValidateCompleteReadObservation(cancellationToken); CheckOwner();
             cancellationToken.ThrowIfCancellationRequested();
+            CheckPreviewDisplay();
             if (playOperation is not null && sessionRead is not null && current is not null)
             {
                 // Transfer only a fully admitted read using the closed immutable query

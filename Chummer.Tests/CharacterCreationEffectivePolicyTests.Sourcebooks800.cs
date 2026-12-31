@@ -174,6 +174,8 @@ public sealed partial class CharacterCreationEffectivePolicyTests
     {
         string disabledId = string.Empty;
         string exceptionalId = string.Empty;
+        string disabledNodeDigest = string.Empty;
+        string exceptionalNodeDigest = string.Empty;
         using var context = Ready800.Create(includeGearReview: true, qualityName: "Ambidextrous", prepareSource: root =>
         {
             SelectBooks800(root, "core");
@@ -188,6 +190,14 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             exceptional.SetElementValue("source", "RG");
             exceptional.SetElementValue("ignoresourcedisabled", "True");
             document.Save(path);
+            // The inventory reads the saved XML through an XmlReader that retains
+            // indentation. Hash those rows independently with a standalone writer.
+            var saved = XDocument.Load(path, LoadOptions.PreserveWhitespace);
+            var savedSkills = saved.Root!.Element("skills")!.Elements("skill");
+            string Digest(string id) => CharacterCreationFinalizationDigest.Compute(
+                savedSkills.Single(row => row.Element("id")!.Value == id).ToString(SaveOptions.DisableFormatting));
+            disabledNodeDigest = Digest(disabledId);
+            exceptionalNodeDigest = Digest(exceptionalId);
         });
         var prepared = PrepareSourcebooks800(context);
         var request = SourcebookRequest800(prepared.Inputs);
@@ -206,8 +216,10 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         var projection = capture!.CreateExecutionResolution()!.ConsumeSourcebookSelection(prepared.Inputs, request)!;
         var skills = projection.Scopes.Single(scope => scope.Identity.Scope == "skills").Decisions;
         Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.BuiltIn && row.Eligible));
-        Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.IgnoreDisabled && row.SourceBook == "RG" && row.Eligible));
-        Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.Required && row.SourceBook == "RG" && !row.Eligible));
+        Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.IgnoreDisabled
+            && row.SourceBook == "RG" && row.Eligible && row.SourceNodeDigest == exceptionalNodeDigest));
+        Assert.IsTrue(skills.Any(row => row.Rule == CharacterCreationSourcebookSelectionProjection.SourceRule.Required
+            && row.SourceBook == "RG" && !row.Eligible && row.SourceNodeDigest == disabledNodeDigest));
         Assert.IsFalse(prepared.Inputs.Skills.Authority.ActiveSkills.Any(row => row.SourceSkillId == disabledId));
         Assert.AreEqual(exceptionalSkill.SourceNodeDigest,
             prepared.Inputs.Skills.Authority.ActiveSkills.Single(row => row.SourceSkillId == exceptionalId).SourceNodeDigest);

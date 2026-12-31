@@ -3,6 +3,14 @@ using Chummer.Contracts.Session;
 
 namespace Chummer.Application.Characters;
 
+// Only this private compiled graph can open a read shared between transfer
+// and stock comparison. A public operation factory may observe different data
+// at each open and must keep the original two independent operations.
+internal interface ICharacterCreationCompiledGraphResolver :
+    ICharacterSourceDataResolver, ICharacterSourceDataResolverOperationScopeFactory
+{
+}
+
 // Only the concrete retained Creation resolver's synchronous scopes implement
 // this seam. Public adapters and imported current-environment reads cannot opt in.
 internal interface ICharacterCreationRetainedSheetScope8573

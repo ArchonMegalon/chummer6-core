@@ -13,6 +13,8 @@ public static partial class CharacterCreationLoadoutRules
     public const int MaximumSourceNodeLength = 65_536;
     public const int MaximumBasketLines = 128;
     public const int MaximumQuantityPerLine = 20;
+    private const string SourceNodeSchema = "chummer.sr5.creation-loadout.source-node.v1";
+    private const string SourceCategorySchema = "chummer.sr5.creation-loadout.source-category.v1";
     private const int MaximumSelectedOptions = MaximumBasketLines * 2;
     private static readonly string[] s_RequiredTextFields = ["name", "category", "source", "page"];
 
@@ -36,11 +38,9 @@ public static partial class CharacterCreationLoadoutRules
 
     public static string Compute<T>(T value) => CharacterCreationFinalizationDigest.Compute(value);
     public static string ComputeSourceNodeDigest(string xml)
-        => CharacterCreationFinalizationDigest.ComputeSourceXmlEnvelope(
-            "chummer.sr5.creation-loadout.source-node.v1", xml);
+        => CharacterCreationFinalizationDigest.ComputeSourceXmlEnvelope(SourceNodeSchema, xml);
     public static string ComputeSourceCategoryDigest(string xml)
-        => CharacterCreationFinalizationDigest.ComputeSourceXmlEnvelope(
-            "chummer.sr5.creation-loadout.source-category.v1", xml);
+        => CharacterCreationFinalizationDigest.ComputeSourceXmlEnvelope(SourceCategorySchema, xml);
     public static string ComputeOptionDigest(CharacterCreationLoadoutCatalogOption value)
         => Compute(value with { OptionDigest = string.Empty });
     public static string ComputeLineDigest(CharacterCreationLoadoutLine value)
@@ -65,7 +65,8 @@ public static partial class CharacterCreationLoadoutRules
     public static bool IsValidOption(CharacterCreationLoadoutCatalogOption? option)
         => IsValidOption(option, null);
 
-    private static bool IsValidOption(CharacterCreationLoadoutCatalogOption? option, XmlReaderSettings? readerSettings)
+    private static bool IsValidOption(CharacterCreationLoadoutCatalogOption? option, XmlReaderSettings? readerSettings,
+        CharacterCreationFinalizationDigest.LoadoutDigestWriter? digests = null)
     {
         if (option is null || option.Kind is not (CharacterCreationLoadoutKinds.Weapon or CharacterCreationLoadoutKinds.Armor)
             || option.SourceId == Guid.Empty || option.OptionId != $"{option.Kind}:{option.SourceId:D}"
@@ -77,8 +78,10 @@ public static partial class CharacterCreationLoadoutRules
             || option.IsSelectable != (option.Blockers.Count == 0)
             || option.SourceAnchorIds is not { Count: > 0 } || option.SourceAnchorIds.Any(string.IsNullOrWhiteSpace)
             || !Digest(option.SourceNodeDigest) || !Digest(option.SourceCategoryDigest) || !Digest(option.OptionDigest)
-            || !Equal(option.SourceNodeDigest, ComputeSourceNodeDigest(option.SourceNodeXml))
-            || !Equal(option.SourceCategoryDigest, ComputeSourceCategoryDigest(option.SourceCategoryXml))
+            || !Equal(option.SourceNodeDigest,
+                digests?.Envelope(SourceNodeSchema, option.SourceNodeXml) ?? ComputeSourceNodeDigest(option.SourceNodeXml))
+            || !Equal(option.SourceCategoryDigest,
+                digests?.Envelope(SourceCategorySchema, option.SourceCategoryXml) ?? ComputeSourceCategoryDigest(option.SourceCategoryXml))
             || !TryReadNode(option.SourceNodeXml, option.Kind, out XElement? source, readerSettings)
             || !Guid.TryParse(Scalar(source!, "id"), out Guid sourceId) || sourceId != option.SourceId
             || Scalar(source!, "name") != option.Name || Scalar(source!, "category") != option.Category
@@ -91,7 +94,7 @@ public static partial class CharacterCreationLoadoutRules
             return false;
         return (!option.IsSelectable || option.PricingIsExact && option.AvailabilityIsExact
                 && IsParsedSourceProjectable(option.Kind, source!, option.SourceCategoryXml, readerSettings))
-               && Equal(option.OptionDigest, ComputeOptionDigest(option));
+               && Equal(option.OptionDigest, digests?.Option(option) ?? ComputeOptionDigest(option));
     }
 
     public static bool IsValidLine(CharacterCreationLoadoutLine? line)
@@ -265,6 +268,7 @@ public static partial class CharacterCreationLoadoutRules
         => new(source.Weapons.ToArray(), source.Armor.ToArray());
     private static bool ValidOptions(IReadOnlyList<CharacterCreationLoadoutCatalogOption> options, int maxAvailability)
     {
+        using var digests = new CharacterCreationFinalizationDigest.LoadoutDigestWriter();
         XmlReaderSettings? readerSettings = null;
         int index = 0;
         foreach (var option in options)
@@ -277,7 +281,7 @@ public static partial class CharacterCreationLoadoutRules
                 readerSettings = new XmlReaderSettings
                 { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
                     MaxCharactersInDocument = MaximumSourceNodeLength, NameTable = new NameTable() };
-            if (!IsValidOption(option, readerSettings) || option.IsSelectable && option.Availability > maxAvailability)
+            if (!IsValidOption(option, readerSettings, digests) || option.IsSelectable && option.Availability > maxAvailability)
                 return false;
         }
         return options.Select(option => option.OptionId).Distinct(StringComparer.Ordinal).Count() == options.Count;
@@ -311,13 +315,7 @@ public static partial class CharacterCreationLoadoutRules
             || s_RequiredTextFields.Any(field => string.IsNullOrWhiteSpace(Scalar(source, field)))
             || !TryReadFixedCost(Scalar(source, "cost"), out _)
             || !TryReadAvailability(Scalar(source, "avail"), out _, out _)
-            || source.Elements().GroupBy(element => element.Name).Any(group => group.Count() != 1)
-            || source.Elements().Any(element => element.Name.NamespaceName.Length != 0
-                || !s_CommonFields.Contains(element.Name.LocalName)
-                    && !(kind == CharacterCreationLoadoutKinds.Weapon ? s_WeaponFields : s_ArmorFields).Contains(element.Name.LocalName))
-            || source.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))
-            || source.Elements().Any(element => element.Name.LocalName != "accessorymounts"
-                && (element.HasElements || element.HasAttributes && element.Name.LocalName != "range"))
+            || !HasValidSourceFields(source, kind)
             || Scalar(source, "rating") is not ("" or "0")
             || source.Element("notesColor") is { } notesColor
                 && !Regex.IsMatch(notesColor.Value, "^#[0-9A-Fa-f]{6}$", RegexOptions.CultureInvariant)
@@ -354,6 +352,27 @@ public static partial class CharacterCreationLoadoutRules
             && !mounts.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value))
             && mounts.Elements().All(mount => mount.Name == "mount" && !mount.HasAttributes && !mount.HasElements
                 && !string.IsNullOrWhiteSpace(mount.Value) && !mount.Value.Contains('/'));
+    }
+
+    // One pass over this row only. Nested mounts and range attributes still
+    // have their own grammar checks after the common field checks.
+    private static bool HasValidSourceFields(XElement source, string kind)
+    {
+        var specific = kind == CharacterCreationLoadoutKinds.Weapon ? s_WeaponFields : s_ArmorFields;
+        var seen = new HashSet<XName>();
+        foreach (var node in source.Nodes())
+        {
+            if (node is XText text && !string.IsNullOrWhiteSpace(text.Value)) return false;
+            if (node is not XElement element) continue;
+            var name = element.Name;
+            if (name.NamespaceName.Length != 0 || !seen.Add(name)
+                || !s_CommonFields.Contains(name.LocalName) && !specific.Contains(name.LocalName))
+                return false;
+            if (name.LocalName != "accessorymounts"
+                && (element.HasElements || element.HasAttributes && name.LocalName != "range"))
+                return false;
+        }
+        return true;
     }
 
     private static bool IsPlainBladeSource(XElement source, XElement category)
@@ -430,8 +449,17 @@ public static partial class CharacterCreationLoadoutRules
         catch (XmlException) { return false; }
     }
 
-    private static string Scalar(XElement source, string name)
-        => source.Elements(name).ToArray() is [var value] && !value.HasElements ? value.Value : string.Empty;
+    private static string Scalar(XElement source, XName name)
+    {
+        // Blocked catalog rows also use this reader before a projectability
+        // check. Reject a second matching sibling without building an array.
+        var value = source.Element(name);
+        if (value is null || value.HasElements) return string.Empty;
+        for (var node = value.NextNode; node is not null; node = node.NextNode)
+            if (node is XElement sibling && sibling.Name == name) return string.Empty;
+        return value.Value;
+    }
+
     private static bool Integer(string value) => int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
     private static bool NonnegativeInteger(string value)
         => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int number) && number >= 0;

@@ -18,7 +18,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 namespace Chummer.Tests;
 
 [TestClass]
-public sealed class Sr6CareerAttributeAdvancementTests
+public sealed partial class Sr6CareerAttributeAdvancementTests
 {
     [TestMethod]
     [DataRow(0)]
@@ -382,7 +382,7 @@ public sealed class Sr6CareerAttributeAdvancementTests
     }
 
     [TestMethod]
-    public void Receipt_backup_restore_and_import_overwrite_paths_fail_closed()
+    public void Receipt_backup_and_continuation_preserve_history_and_receipt_free_imports_fail_closed()
     {
         using var f = new Fixture(5);
         var prior = f.Read();
@@ -392,8 +392,8 @@ public sealed class Sr6CareerAttributeAdvancementTests
         // Existing-ID imports cannot replace a protected record with receipt-free XML.
         Assert.AreEqual(WorkspaceOperationOutcome.Conflict, f.Store.CreateWorkspaceDocument(f.Id,
             new WorkspaceDocument(prior.Document.Content, RulesetDefaults.Sr6)).Outcome);
-        Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, f.Store.ReadContinuation(f.Id).Outcome);
-        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Unavailable,
+        Assert.IsTrue(f.Store.ReadContinuation(f.Id).Success);
+        Assert.AreEqual(WorkspaceContinuationRestoreOutcome.Available,
             f.Store.InspectRestoreTarget(OwnerScope.LocalSingleUser, f.Id).Outcome);
         CollectionAssert.AreEqual(before, File.ReadAllBytes(f.RecordPath));
         // A byte-preserving file backup keeps the fence and durable operation ID.

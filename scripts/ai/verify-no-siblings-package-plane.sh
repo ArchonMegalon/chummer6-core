@@ -13,8 +13,8 @@ inventory_name="chummer-owner-contracts.inventory.json"
 candidate_inventory_name="chummer-core-candidate-engine-contract.inventory.json"
 candidate_runtime_inventory_name="chummer-core-candidate-gm-edit-runtime.inventory.json"
 runtime_inventory_name="chummer-core-runtime-packages.inventory.json"
-candidate_version="0.0.0-packageplane.candidate.v20261230.327.shbb549f7f1fe45"
-runtime_source_commit="bb549f7f1fe45eb1fd06621f9d5f456da4eba99c"
+candidate_version="0.0.0-packageplane.candidate.v20261231.328.sh90fa7f66681ac"
+runtime_source_commit="90fa7f66681ac46e3406ea807cb3957f5838bf4a"
 candidate_id="Chummer.Engine.Contracts"
 candidate_runtime_id="Chummer.Engine.GmCharacterEdits"
 candidate_repository="https://github.com/ArchonMegalon/chummer6-core.git"
@@ -879,15 +879,47 @@ prerequisite_filter='FullyQualifiedName~CharacterCreationPrerequisiteServiceTest
 source_input_filter='FullyQualifiedName~FileSystemCharacterSourceDataResolverTests|FullyQualifiedName~CareerCatalog1158'
 private_runtime_filter='FullyQualifiedName~PrivateWorkspaceRuleRuntimeTests|FullyQualifiedName~RequestOwnerContextLifetimeTests'
 career_magic_filter='FullyQualifiedName~CharacterAdeptPowerPointRulesTests|FullyQualifiedName~WorkspaceCharacterCareerPowerTests|FullyQualifiedName~CharacterCareerInitiationTests'
-dotnet test "$consumer_root/Chummer.Tests/Chummer.Tests.csproj" \
+# Build once. The finalization class alone took over half an hour in the
+# serial consumer run. Keep both MSTest hosts serial internally and give
+# them independent writable checkout, result, home and temporary directories.
+dotnet build "$consumer_root/Chummer.Tests/Chummer.Tests.csproj" \
   --configuration Release \
   --framework net10.0 \
   --no-restore \
   --nologo \
   -m:1 \
-  --filter "$local_owner_filter|$finalization_filter|$prerequisite_filter|$source_input_filter|$private_runtime_filter|$career_magic_filter|FullyQualifiedName~WorkspaceContinuation|FullyQualifiedName~WorkspaceImported|FullyQualifiedName~WorkspaceLocalHistoryStoreTests" \
-  --logger 'console;verbosity=normal' \
   "${common_properties[@]}"
+consumer_selection="$local_owner_filter|$finalization_filter|$prerequisite_filter|$source_input_filter|$private_runtime_filter|$career_magic_filter|FullyQualifiedName~WorkspaceContinuation|FullyQualifiedName~WorkspaceImported|FullyQualifiedName~WorkspaceLocalHistoryStoreTests"
+finalization_class='.CharacterCreationFinalizationServiceTests.'
+finalization_root="$temporary_root/finalization/chummer6-core"
+mkdir -p "$temporary_root/finalization"
+cp -Rp "$consumer_root" "$finalization_root"
+run_consumer_tests() (
+  set -e
+  local root=$1 name=$2 predicate=$3
+  local work="$temporary_root/test-$name"
+  export TMPDIR="$work/tmp" HOME="$work/home" DOTNET_CLI_HOME="$work/cli"
+  mkdir -p "$TMPDIR" "$HOME" "$DOTNET_CLI_HOME" "$work/results"
+  cd "$root/Chummer.Tests"
+  dotnet test "$PWD/bin/Release/net10.0/Chummer.Tests.dll" \
+    --filter "($consumer_selection)&FullyQualifiedName$predicate$finalization_class" \
+    --logger 'console;verbosity=normal' \
+    --logger 'trx;LogFileName=consumer.trx' \
+    --results-directory "$work/results" \
+    -- RunConfiguration.TreatNoTestsAsError=true
+  test -s "$work/results/consumer.trx"
+)
+# Partition the whole union, including matches shared by multiple filters.
+run_consumer_tests "$finalization_root" finalization '~' &
+finalization_pid=$!
+run_consumer_tests "$consumer_root" remaining '!~' &
+remaining_pid=$!
+consumer_exit=0
+wait "$finalization_pid" || consumer_exit=$?
+wait "$remaining_pid" || consumer_exit=$?
+if (( consumer_exit != 0 )); then
+  exit "$consumer_exit"
+fi
 
 # Execute the actual owner/store regressions in the same isolated checkout.
 # These are managed source tests, separate from the package-only API probe.

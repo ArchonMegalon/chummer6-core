@@ -23,6 +23,15 @@ public static partial class CharacterCreationCompletionTransaction
 
         internal bool HasProjection => !retired && data is not null;
 
+        // Only the detached comparison inputs and projection survive between
+        // reads. Cancellation clears the borrower's private bytes independently.
+        internal CompletionArchiveDisplayObservation CopyForPreview()
+        {
+            if (retired || data is not { } stored) throw Refuse();
+            var inputs = stored.Inputs with { Sources = (byte[])stored.Inputs.Sources.Clone() };
+            return new(queries, owner, id) { data = new(inputs, stored.ProjectionJson) };
+        }
+
         internal CompletionArchiveDisplayObservation(ICharacterFileQueries queries, OwnerScope owner, CharacterWorkspaceId id)
             => (this.queries, this.owner, this.id) = (queries, owner, id);
 

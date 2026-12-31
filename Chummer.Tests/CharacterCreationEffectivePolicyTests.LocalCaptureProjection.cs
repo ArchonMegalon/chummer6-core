@@ -16,6 +16,156 @@ namespace Chummer.Tests;
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
     [TestMethod]
+    [DataRow("preview")]
+    [DataRow("continued-preview")]
+    [DataRow("source-drift")]
+    [DataRow("display-cancel")]
+    [DataRow("display-drift")]
+    [DataRow("display-retire")]
+    [DataRow("other-store")]
+    [DataRow("disposed")]
+    public void Play_equipment_lends_only_one_calculation_to_a_fresh_preview_read(string scenario)
+    {
+        using var context = DisplayReceiptHistoryContext4975(false);
+        var writes = new ArchiveWrites4807(context, () => { });
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries, writes);
+        var prepared = CompleteDisplayReceiptHistory4975(context, store, writes, false);
+        var owners = prepared.Owners;
+        RetainLeasedProjection(context, owners, context.Queries);
+        var committed = PersistedBytes925(context);
+        var source = new WorkspaceSessionPlaySource(store, context.Resolver);
+        var marker = new SessionPlayAuthority(
+            new(owners.Current.NormalizedValue,
+                new(context.WorkspaceId.Value, "completed", "sr5", "test-runtime"), "source", "authority"),
+            [], null!, false, [], []);
+        int replays = 0, validations = 0, projections = 0;
+        using var stop = new CancellationTokenSource();
+        using var listener = CompletionReadbackListener5035(() => true, () => replays++, () => validations++, _ =>
+        {
+            if (scenario == "display-cancel" && validations == 3) stop.Cancel();
+        });
+        WorkspaceAmmunitionPreviewRead? next = null;
+        using (var observation = BeginDisplayReceiptHistory4975(context, store, owners))
+        {
+            var display = observation as IWorkspacePlayEquipmentObservation;
+            Assert.IsNotNull(display);
+            Assert.IsTrue(DisplayLease4975(owners, lease =>
+                display.ObservePlayOpening(owners, owners.Capture(), lease, context.WorkspaceId, () =>
+                    ReferenceEquals(marker, source.ReadInitial(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                        (_, _, _, _) => marker)), CancellationToken.None)));
+            var result = DisplayLease4975(owners, lease => display.GetWeaponsForPreview(lease, out next));
+            Assert.IsTrue(result.Success, result.Error);
+            Assert.AreEqual(context.WorkspaceId, result.Value!.Snapshot.Id);
+            Assert.IsFalse(DisplayLease4975(owners, lease => display.GetWeaponsSnapshot(lease)).Success);
+        }
+        Assert.IsNotNull(next);
+        using var offer = next;
+        using var issuer = scenario.StartsWith("display-", StringComparison.Ordinal) ? offer.OpenDisplay() : null;
+        using var preview = issuer?.BeginRead() ?? offer;
+        Assert.AreEqual(0, owners.ActiveLeases);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(2, validations);
+        SessionPlayAuthority Read(IAmmunitionPreviewSource reader, bool continued = false,
+            WorkspaceAmmunitionPreviewRead? attempt = null, CancellationToken token = default) => DisplayLease4975(owners, lease =>
+        {
+            SessionPlayAuthority Project(WorkspaceStoredDocument saved, ICharacterSourceDataResolver sources,
+                string? environment, CharacterCurrentRuleEnvironmentContext? current)
+            {
+                projections++;
+                if (scenario == "display-retire") issuer!.Dispose();
+                Assert.AreEqual(context.WorkspaceId, saved.Id);
+                Assert.IsFalse(string.IsNullOrEmpty(environment));
+                return marker;
+            }
+
+            if (!continued)
+                return reader.ReadAmmunitionPreview(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                    attempt ?? preview, Project, token);
+
+            var binding = reader.ReadContinuedAmmunitionPreview(owners, owners.Capture(), lease, context.WorkspaceId.Value,
+                attempt ?? preview, Project, token);
+            Assert.AreEqual(binding.ContentRevision, binding.SavedRevision);
+            Assert.IsFalse(string.IsNullOrEmpty(binding.IncarnationId));
+            Assert.IsFalse(string.IsNullOrEmpty(binding.SlotGeneration));
+            Assert.IsFalse(string.IsNullOrEmpty(binding.OwnerAuthorityDigest));
+            Assert.IsNull(binding.PlayCheckpoint5712);
+            return binding.Authority;
+        });
+
+        if (issuer is not null)
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() => offer.OpenDisplay());
+            Assert.ThrowsExactly<InvalidOperationException>(() => preview.OpenDisplay());
+            Assert.ThrowsExactly<InvalidOperationException>(() => issuer.BeginRead());
+            if (scenario == "display-cancel")
+            {
+                var error = Assert.ThrowsExactly<OperationCanceledException>(() => Read(source, token: stop.Token));
+                Assert.AreEqual(stop.Token, error.CancellationToken);
+                Assert.AreEqual(0, projections);
+                Assert.AreEqual(0, owners.ActiveLeases);
+            }
+            else if (scenario == "display-retire")
+            {
+                var error = Assert.ThrowsExactly<SessionPlayException>(() => Read(source, continued: true));
+                Assert.AreEqual("session-equipment-changed", error.Failure.Code);
+                Assert.ThrowsExactly<InvalidOperationException>(() => issuer.BeginRead());
+            }
+            else Assert.AreSame(marker, Read(source));
+            preview.Dispose();
+        }
+        var valid = scenario is "preview" or "continued-preview" or "display-cancel";
+        if (valid)
+        {
+            using var fresh = issuer?.BeginRead();
+            Assert.AreSame(marker, Read(source, continued: scenario != "preview", attempt: fresh));
+            Assert.AreEqual(issuer is null ? 3 : 4, validations, "The preview must independently validate current state.");
+            if (fresh is not null) Assert.ThrowsExactly<InvalidOperationException>(() => Read(source, attempt: fresh));
+        }
+        else if (scenario is "source-drift" or "display-drift")
+        {
+            var path = LeasedProjectionSource(context, prepared, current: false);
+            var original = File.ReadAllBytes(path);
+            var stamp = File.GetLastWriteTimeUtc(path);
+            try
+            {
+                var altered = original.ToArray();
+                altered[^1] ^= 1;
+                File.WriteAllBytes(path, altered);
+                File.SetLastWriteTimeUtc(path, stamp);
+                using var fresh = issuer?.BeginRead();
+                var rejected = Assert.ThrowsExactly<SessionPlayException>(() => Read(source, attempt: fresh));
+                Assert.AreEqual("session-current-source-admission-unavailable", rejected.Failure.Code);
+            }
+            finally
+            {
+                File.WriteAllBytes(path, original);
+                File.SetLastWriteTimeUtc(path, stamp);
+            }
+        }
+        else if (scenario == "other-store")
+        {
+            var other = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+            Assert.ThrowsExactly<InvalidOperationException>(() => Read(new WorkspaceSessionPlaySource(other, context.Resolver)));
+        }
+        else preview.Dispose();
+
+        Assert.ThrowsExactly<InvalidOperationException>(() => Read(source));
+        Assert.ThrowsExactly<InvalidOperationException>(() => Read(source, continued: true));
+        if (issuer is not null && scenario != "display-retire")
+        {
+            using var pending = issuer.BeginRead();
+            issuer.Dispose();
+            Assert.ThrowsExactly<InvalidOperationException>(() => issuer.BeginRead());
+            Assert.ThrowsExactly<InvalidOperationException>(() => Read(source, attempt: pending));
+        }
+        Assert.AreEqual(valid || scenario is "display-drift" or "display-retire" ? 1 : 0, projections);
+        Assert.AreEqual(1, replays);
+        Assert.AreEqual(0, owners.ActiveLeases);
+        AssertPersistedBytes925(context, committed);
+        writes.AssertSingleSaveAttempt(prepared);
+    }
+
+    [TestMethod]
     [DataRow("equipment")]
     [DataRow("source")]
     [DataRow("refused")]

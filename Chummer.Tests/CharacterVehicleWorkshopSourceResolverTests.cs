@@ -13,6 +13,93 @@ public sealed class CharacterVehicleWorkshopSourceResolverTests
     private const string FullHouseProfileId = "67e25032-2a4e-42ca-97fa-69f7f608236c";
 
     [TestMethod]
+    [DataRow("source")]
+    [DataRow("id")]
+    [DataRow("name")]
+    public void Scalar_identity_reads_keep_exact_names_and_observe_live_source_mutations(string field)
+    {
+        XElement vehicle = XElement.Parse("""
+            <vehicle><id>11111111-1111-4111-8111-111111111111</id><name>Factory Vehicle</name>
+            <page>1</page><source>SR5</source><accel>1</accel><armor>1</armor><avail>0</avail><body>4</body>
+            <category>Cars</category><cost>1000</cost><handling>1</handling><pilot>1</pilot><sensor>1</sensor>
+            <speed>1</speed><seats>1</seats></vehicle>
+            """, LoadOptions.PreserveWhitespace);
+        XElement scalar = vehicle.Element(field)!;
+        string original = scalar.Value;
+        XElement lookalike = new(XName.Get(field, "urn:lookalike"), "ignored");
+        vehicle.AddFirst(lookalike, new XText("\n"), new XComment("before the exact field"));
+        string digest = new('a', 64);
+        int observations = 0;
+        Action? onSource = null;
+
+        bool Project(out CharacterVehicleWorkshopCatalog catalog)
+        {
+            observations = 0;
+            return CharacterVehicleWorkshopCatalogProjector.TryProject(
+                "profile", digest, digest, digest, digest, digest, false,
+                false, 1m, false, 1m, [vehicle], [], [], [], book =>
+                {
+                    Assert.AreEqual("SR5", book);
+                    observations++;
+                    onSource?.Invoke();
+                    return true;
+                }, out catalog);
+        }
+
+        void RefusesIdentity()
+        {
+            Assert.IsFalse(Project(out _));
+            Assert.AreEqual(field == "source" ? 0 : 1, observations);
+        }
+
+        Assert.IsTrue(Project(out var namespaced));
+        Assert.AreEqual(1, observations);
+        var chassis = namespaced.Chassis.Single();
+        Assert.AreEqual(Guid.Parse("11111111-1111-4111-8111-111111111111"), chassis.SourceId.Value);
+        Assert.AreEqual("Factory Vehicle", chassis.Name);
+        Assert.AreEqual("SR5", chassis.SourceBook);
+        Assert.AreEqual(1000m, chassis.Cost);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Unsupported, chassis.ProjectionStatus);
+
+        scalar.Remove();
+        RefusesIdentity(); // A namespaced lookalike cannot supply the missing scalar.
+        vehicle.Add(scalar);
+        lookalike.Remove();
+        Assert.IsTrue(Project(out var exact));
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Exact, exact.Chassis.Single().ProjectionStatus);
+
+        XElement duplicate = new(scalar);
+        vehicle.Add(new XComment("between matching fields"), new XText("\n"),
+            new XProcessingInstruction("test", "scalar"), duplicate);
+        RefusesIdentity();
+        duplicate.Remove();
+
+        scalar.SetAttributeValue("unexpected", "1");
+        RefusesIdentity();
+        scalar.RemoveAttributes();
+        scalar.Add(new XElement("nested"));
+        RefusesIdentity();
+        scalar.Value = " " + original;
+        RefusesIdentity();
+        scalar.Value = original;
+
+        onSource = () =>
+        {
+            vehicle.Element("name")!.Value = "Changed Vehicle";
+            vehicle.Element("cost")!.Value = "123.50";
+        };
+        Assert.IsTrue(Project(out var changed));
+        Assert.AreEqual(1, observations);
+        Assert.AreEqual("Changed Vehicle", changed.Chassis.Single().Name);
+        Assert.AreEqual(123.50m, changed.Chassis.Single().Cost);
+        Assert.AreEqual(CharacterVehicleWorkshopProjectionStatus.Exact, changed.Chassis.Single().ProjectionStatus);
+
+        onSource = () => vehicle.Add(new XElement("name", "Late Duplicate"));
+        Assert.IsFalse(Project(out _));
+        Assert.AreEqual(1, observations);
+    }
+
+    [TestMethod]
     public void Factory_source_digests_preserve_fresh_xml_across_writer_buffer_reuse()
     {
         XElement vehicle = XElement.Parse("""
