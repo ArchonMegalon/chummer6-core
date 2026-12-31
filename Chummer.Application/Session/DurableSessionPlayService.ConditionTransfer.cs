@@ -16,6 +16,49 @@ public sealed partial class DurableSessionPlayService
         Conflict(operations.All(o => o.Result is not null && o.Intent.OperationId != operationId)
             && tx.ReadConditionTransfers().All(t => t.Intent.Review.OperationId != operationId), "original-operation-needs-inspection");
         var current = canonicalStore.Read(owner, characterId);
+        return BuildConditionTransferReview(tx, owner, characterId, operationId, origin, operations, current);
+    }));
+
+    // A caller can retain its review before Core has published any intent. Inspect
+    // both stores under their ordinary lock order. Never initialize a missing
+    // origin, settle an edge or submit another transfer on this path.
+    public SessionApiResult<SessionConditionTransferAbsence> InspectUnpublishedConditionTransfer(
+        OwnerScope owner, string characterId, SessionConditionTransferReview review,
+        ISessionConditionTransferInspection canonicalStore) => Guard(() => store.Inspect(owner, characterId, reader =>
+    {
+        SessionConditionTransferRules.ValidateReview(review, owner, characterId);
+        Conflict(reader is not null && reader.CanExcludePendingPublications, "condition-transfer-journal-unavailable");
+        var origin = reader!.ReadOrigin();
+        Conflict(origin is not null && origin.OverlayId == review.OverlayId && Digest(origin) == review.OriginDigest,
+            "condition-transfer-origin-changed");
+        var operations = reader.ReadOperations();
+        string id = review.OperationId;
+        Conflict(operations.All(o => o.Result is not null && o.Intent.OperationId != id)
+            && reader.ReadConditionTransfers().All(t => t.Receipt is not null && t.Intent.Review.OperationId != id)
+            && reader.ReadNaturalRecoveries().All(r => r.IsTerminal && r.Intent.Command.Request.OperationId.ToString("D") != id)
+            && reader.ReadFocusContinuations7490().All(f => f.Receipt is not null
+                && f.Intent.ExpectedReceipt.Command.Request.OperationId.ToString("D") != id)
+            && reader.ReadCalendarContinuations().All(c => c.Receipt.OperationId.ToString() != id),
+            "original-operation-needs-inspection");
+
+        var current = canonicalStore.InspectUnpublished(owner, characterId, id);
+        // A restart changes the transient owner lease. The store has checked
+        // today's lease. Compare all durable state and the entire replay against
+        // the original review, including the saved and live ammunition bindings.
+        var observed = BuildConditionTransferReview(reader, owner, characterId, id, origin!, operations, current);
+        var comparable = observed with {
+            Canonical = observed.Canonical with { OwnerAuthorityDigest = review.Canonical.OwnerAuthorityDigest },
+            Digest = ""
+        };
+        Conflict(Digest(comparable) == review.Digest && reader.CanExcludePendingPublications,
+            "condition-transfer-review-changed");
+        return new SessionConditionTransferAbsence(id, review.Digest);
+    }));
+
+    private SessionConditionTransferReview BuildConditionTransferReview(ISessionPlayReader tx, OwnerScope owner,
+        string characterId, string operationId, SessionPlayOrigin origin,
+        IReadOnlyList<SessionPlayStoredOperation> operations, SessionConditionTransferBinding current)
+    {
         ValidateAuthority(current.Authority, owner, characterId);
         Conflict(MatchesOrigin5082(origin.Authority, ValidateContinuation(tx, current.Authority, current)), "canonical-base-or-runtime-changed");
         var snapshot = Replay(tx, origin, History(operations),
@@ -28,7 +71,7 @@ public sealed partial class DurableSessionPlayService
             Ammunition = snapshot.Play.AiCondition10904 is null ? SessionAmmunitionSettlementRules5712.Review(tx, current.Authority.Ammunition, snapshot.Play.Ammunition) : null
         };
         return review with { Digest = Digest(review) };
-    }));
+    }
 
     public SessionApiResult<SessionConditionTransferReceipt> TransferCondition(OwnerScope owner, string characterId,
         SessionConditionTransferReview review, bool explicitlyConfirmed, ISessionConditionTransferStore canonicalStore)

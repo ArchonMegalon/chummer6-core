@@ -70,8 +70,13 @@ public static class SessionConditionTransferRules
         if (continuation is not null)
         {
             DurableSessionPlayService.ValidateSettlement5712(continuation, intent);
-            continuation = SessionAmmunitionSettlementRules5712.PreserveImportedHistory(continuation, saved.Document.AuxiliaryState.SessionPlaySettlement5712);
-            DurableSessionPlayService.ValidateSettlement5712(continuation, intent);
+            // The first checkpoint has no prior history to merge. Replaying
+            // that same continuation again would validate the same object twice.
+            if (saved.Document.AuxiliaryState.SessionPlaySettlement5712 is { } prior)
+            {
+                continuation = SessionAmmunitionSettlementRules5712.PreserveImportedHistory(continuation, prior);
+                DurableSessionPlayService.ValidateSettlement5712(continuation, intent);
+            }
         }
         var c = review.Condition?.Current;
         using var reader = XmlReader.Create(new StringReader(saved.Document.Content), new XmlReaderSettings {

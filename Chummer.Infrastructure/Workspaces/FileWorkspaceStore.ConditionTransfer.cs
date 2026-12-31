@@ -4,6 +4,7 @@ using Chummer.Application.Owners;
 using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Session;
 using Chummer.Contracts.Workspaces;
@@ -105,15 +106,50 @@ public sealed partial class FileWorkspaceStore
         return result;
     }
 
+    private FileStream OpenConditionInspection(string path)
+    {
+        // Do not create a lock, promote a temporary or clean up possible evidence.
+        string lockPath = Path.GetFullPath(path + LockFileSuffix);
+        EnsurePathContained(_stateDirectory, lockPath, "Condition inspection lock");
+        ThrowIfLinkOrReparsePoint(lockPath, "Condition inspection lock");
+        return new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.None);
+    }
+
+    private void CheckUnpublishedCondition(string path, OwnerScope owner, WorkspaceStoredDocument saved, string id)
+    {
+        var archive = ReadConditionOriginals5472(path, owner.NormalizedValue, saved.Id, strictInspection: true);
+        var receipts = saved.Document.AuxiliaryState.SessionConditionTransfers ?? [];
+        var incarnation = saved.LocalHistory?.IncarnationId;
+        // A reservation can predate journal publication. An earlier unretired
+        // reservation must also correspond to an actual saved checkpoint.
+        SessionPlayEncoding.Conflict(!string.IsNullOrEmpty(incarnation)
+            && archive.Retired.All(x => x.IncarnationId != incarnation)
+            && receipts.All(r => r.Intent.Review.OperationId != id)
+            && archive.Entries.All(e => e.Receipt.Intent.Review.OperationId != id
+                && (e.Committed || e.Receipt.Intent.Review.Canonical.IncarnationId == incarnation
+                    && saved.CanReplayReceipt(e.Receipt.RecordedRevision)
+                    && receipts.Any(r => r.Digest == e.Receipt.Digest))),
+            "condition-transfer-original-needs-inspection");
+    }
+
     internal SessionConditionTransferBinding ReadConditionTransfer5460(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, CharacterWorkspaceId id,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
-        SessionConditionTransferCanonicalReceipt? committed = null, bool inspectActiveRecovery = false)
+        SessionConditionTransferCanonicalReceipt? committed = null, bool inspectActiveRecovery = false,
+        string? unpublishedOperation = null)
     {
         CheckConditionOwner(owners, expected, lease);
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
+        using IDisposable operation = unpublishedOperation is null
+            ? AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false)
+            : OpenConditionInspection(path);
+        if (unpublishedOperation is not null)
+        {
+            SessionPlayEncoding.Conflict(committed is null && !inspectActiveRecovery, "condition-transfer-inspection-required");
+            ThrowIfLinkOrReparsePoint(path + LockFileSuffix, "Condition inspection lock");
+            RequireRecoveryPublicationAbsent(path);
+        }
         if (committed is not null)
             SessionPlayEncoding.Conflict(SessionPlayEncoding.Digest(LookupConditionOriginalUnderLease(path, id, expected.Owner.NormalizedValue, committed.Intent.Review.OperationId))
                 == SessionPlayEncoding.Digest(committed), "condition-transfer-original-divergence");
@@ -143,7 +179,14 @@ public sealed partial class FileWorkspaceStore
                 && saved.Document.AuxiliaryState.SessionConditionTransfers?.LastOrDefault()?.Digest == committed.Digest,
                 "condition-transfer-committed-state-changed");
         var binding = ConditionBinding(path, saved, current, SessionPlayEncoding.Digest(expected), project, inspectActiveRecovery);
-        current.ValidateReadObservation(); CheckConditionOwner(owners, expected, lease); return binding;
+        current.ValidateReadObservation();
+        if (unpublishedOperation is not null)
+        {
+            CheckUnpublishedCondition(path, expected.Owner, saved, unpublishedOperation);
+            RequireRecoveryPublicationAbsent(path);
+        }
+        CheckConditionOwner(owners, expected, lease);
+        return binding;
     }
 
     internal SessionConditionTransferCanonicalReceipt CommitConditionTransfer5460(IOwnerContextLeaseAccessor owners,

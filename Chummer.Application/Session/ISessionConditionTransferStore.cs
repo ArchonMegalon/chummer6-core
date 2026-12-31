@@ -13,6 +13,15 @@ public interface ISessionConditionTransferStore
     SessionPlayAuthority ReadCommittedAuthority(OwnerScope owner, string characterId, SessionConditionTransferCanonicalReceipt receipt);
 }
 
+/// <summary>Optional strict inspection. A missing lookup receipt is never an absence proof.</summary>
+public interface ISessionConditionTransferInspection
+{
+    SessionConditionTransferBinding InspectUnpublished(OwnerScope owner, string characterId, string operationId);
+}
+
+/// <summary>Read-only observation of one exact unpublished review. Never an authorization to commit.</summary>
+public sealed record SessionConditionTransferAbsence(string OperationId, string ReviewDigest);
+
 /// <summary>Issued only by the domain after live replay/CAS under the journal lease. Not a caller-built command.</summary>
 public sealed class SessionConditionTransferCommit
 {

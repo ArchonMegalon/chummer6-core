@@ -21,12 +21,20 @@ public sealed partial class FileWorkspaceStore
         IReadOnlyList<ConditionOriginal5472> Entries, IReadOnlyList<ConditionRetired5472> Retired, string Digest);
     private static ConditionOriginalArchive5472 SealConditionOriginals5472(ConditionOriginalArchive5472 archive)
         => archive with { Digest = SessionPlayEncoding.Digest(archive with { Digest = "" }) };
-    private ConditionOriginalArchive5472 ReadConditionOriginals5472(string path, string owner, CharacterWorkspaceId id)
+    private ConditionOriginalArchive5472 ReadConditionOriginals5472(string path, string owner, CharacterWorkspaceId id,
+        bool strictInspection = false)
     {
         string archivePath = path + ConditionOriginalSuffix5472;
-        EnsurePathContained(_stateDirectory, archivePath, "Condition originals"); ThrowIfLinkOrReparsePoint(archivePath, "Condition originals");
-        if (!File.Exists(archivePath)) return SealConditionOriginals5472(new(1, owner, id.Value, [], [], ""));
-        using var stream = File.OpenRead(archivePath);
+        EnsurePathContained(_stateDirectory, archivePath, "Condition originals");
+        ThrowIfLinkOrReparsePoint(archivePath, "Condition originals");
+        ConditionOriginalArchive5472 Empty() => SealConditionOriginals5472(new(1, owner, id.Value, [], [], ""));
+        // File.Exists can also be false for an inaccessible file or a directory.
+        // On absence inspection, only a missing file is an empty archive.
+        if (!strictInspection && !File.Exists(archivePath)) return Empty();
+        FileStream opened;
+        try { opened = File.OpenRead(archivePath); }
+        catch (FileNotFoundException) when (strictInspection) { return Empty(); }
+        using var stream = opened;
         if (stream.Length > 64 * 1024 * 1024) throw new IOException("condition_original_capacity");
         var archive = JsonSerializer.Deserialize<ConditionOriginalArchive5472>(stream, SessionPlayEncoding.Json);
         if (archive is not { Schema: 1, Entries: not null, Retired: not null } || archive.OwnerId != owner || archive.CharacterId != id.Value

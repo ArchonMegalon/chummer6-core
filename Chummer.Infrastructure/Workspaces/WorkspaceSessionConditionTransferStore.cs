@@ -9,7 +9,7 @@ namespace Chummer.Infrastructure.Workspaces;
 /// <summary>One synchronous owner lease; the caller holds the journal before entering this adapter.</summary>
 public sealed class WorkspaceSessionConditionTransferStore(FileWorkspaceStore store,
     WorkspaceSessionPlayAuthorityResolver resolver, IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
-    IOwnerContextLease lease) : ISessionConditionTransferStore
+    IOwnerContextLease lease) : ISessionConditionTransferStore, ISessionConditionTransferInspection
 {
     private void Check(OwnerScope owner) => SessionPlayEncoding.Conflict(expected.IsValid && owner == expected.Owner
         && owners.Capture() == expected && lease.Stamp == expected, "session-owner-lease-changed");
@@ -20,6 +20,13 @@ public sealed class WorkspaceSessionConditionTransferStore(FileWorkspaceStore st
 
     public SessionConditionTransferBinding Read(OwnerScope owner, string characterId)
     { Check(owner); return store.ReadConditionTransfer5460(owners, expected, lease, new(characterId), Project); }
+    public SessionConditionTransferBinding InspectUnpublished(OwnerScope owner, string characterId, string operationId)
+    {
+        Check(owner);
+        SessionPlayEncoding.Identity(operationId, "operation-id-required");
+        return store.ReadConditionTransfer5460(owners, expected, lease, new(characterId), Project,
+            unpublishedOperation: operationId);
+    }
     // Display-only authority observation: active recovery still blocks Read/Commit transfers.
     public SessionConditionTransferBinding InspectCurrent(OwnerScope owner, string characterId)
     { Check(owner); return store.ReadConditionTransfer5460(owners, expected, lease, new(characterId), Project,
