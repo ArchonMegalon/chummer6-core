@@ -18,11 +18,13 @@ public sealed partial class FileWorkspaceStore
     internal sealed class InitialNativePlayProjection1414(FileWorkspaceStore store,
         IOwnerContextLeaseAccessor owners, OwnerContextStamp expected, IOwnerContextLease lease,
         CharacterWorkspaceId id,
-        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken = default)
     {
         private readonly int thread = Environment.CurrentManagedThreadId;
         private bool attempted;
         internal SessionPlayAuthority? Result { get; private set; }
+        internal void ThrowIfCancellationRequested() => cancellationToken.ThrowIfCancellationRequested();
 
         internal void ReadBack(WorkspaceContinuationRestoreReceipt receipt, RestoreSemanticOperation3287 semantics)
         {
@@ -95,10 +97,12 @@ public sealed partial class FileWorkspaceStore
                     || context.SemanticsFingerprint != environment.ExecutionProfileFingerprint || !context.VerifyRetainedArchive())
                     throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-unavailable"));
             }
+            ThrowIfCancellationRequested();
             var result = project(saved, resolver, environmentDigest, context);
             if (context is not null && !context.VerifyRetainedArchive())
                 throw new SessionPlayException(SessionPlayFailures.Unavailable("session-imported-current-context-changed"));
             Fence(validateSemantics: true);
+            ThrowIfCancellationRequested();
             if (display is not null) completed!.OfferToPlay(display, saved, record);
             Result = result;
         }

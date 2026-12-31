@@ -137,7 +137,7 @@ public sealed partial class DurableSessionPlayService
             Conflict(reader.ReadOperations().Count == 0 && reader.ReadConditionTransfers().Count == 0
                 && reader.ReadNaturalRecoveries().Count == 0 && reader.ReadFocusContinuations7490().Count == 0
                 && reader.ReadCalendarContinuations().Count == 0, "journal-origin-missing");
-            return authority.ResolveInitial(owner, characterId);
+            return authority.ResolveInitial(owner, characterId, cancellationToken);
         }
         if (observe is null && reader.ReadConditionTransfers().Count == 0 && reader.ReadNaturalRecoveries().Count == 0
             && reader.ReadFocusContinuations7490().Count == 0 && reader.ReadCalendarContinuations().Count == 0)

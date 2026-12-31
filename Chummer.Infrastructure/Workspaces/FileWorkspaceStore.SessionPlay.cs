@@ -28,7 +28,14 @@ public sealed class WorkspaceSessionPlaySource(IWorkspaceStore store, ICharacter
     public SessionPlayAuthority ReadInitial(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
+        => ReadInitial(owners, expected, lease, characterId, project, CancellationToken.None);
+
+    public SessionPlayAuthority ReadInitial(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (store is not FileWorkspaceStore files)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
         // Retention and its final projection synchronously reimport the same
@@ -37,8 +44,9 @@ public sealed class WorkspaceSessionPlaySource(IWorkspaceStore store, ICharacter
         using var inputs = Chummer.Infrastructure.Xml.RetainedCharacterRuleSourceInputs.BeginNativePlayInputPreparation(
             () => expected.IsValid && owners.Capture() == expected && lease.Stamp == expected);
         var initialRead = new FileWorkspaceStore.InitialNativePlayProjection1414(files, owners, expected, lease,
-            new(characterId), project);
+            new(characterId), project, cancellationToken);
         var initialCapture = files.RetainInitialNativePlaySources(owners, expected, lease, new(characterId), sources, initialRead);
+        cancellationToken.ThrowIfCancellationRequested();
         if (initialRead.Result is { } initialProjection) return initialProjection;
         return files.ReadSessionPlayCurrent5699(owners, expected, lease, new(characterId), sources,
             (saved, resolver, environment, current) =>
@@ -49,8 +57,9 @@ public sealed class WorkspaceSessionPlaySource(IWorkspaceStore store, ICharacter
                 Conflict(initialCapture is null || saved.LocalHistory?.LastRestore == initialCapture,
                     "session-initial-source-capture-readback-changed");
                 return project(saved, resolver, environment, current);
-            });
+            }, cancellationToken);
     }
+
     public SessionConditionTransferBinding ReadRecoveryCurrent(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
@@ -133,6 +142,7 @@ public sealed partial class FileWorkspaceStore
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
         InitialNativePlayObservation initial;
         var queries = _retainedCharacterQueries;
+        initialRead?.ThrowIfCancellationRequested();
         using var initialCompletion = new InitialNativePlayCompletion(this, owners, expected, lease, id, path);
         using (var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false))
         {
@@ -219,6 +229,7 @@ public sealed partial class FileWorkspaceStore
         InitialNativePlayProjection1414? initialRead, InitialNativePlayCompletion? initialCompletion = null)
     {
         CheckInitialPlayOwner(owners, expected, lease);
+        initialRead?.ThrowIfCancellationRequested();
         var owner = expected.Owner;
         var saved = initial.Saved;
         var previous = initial.Record;
@@ -233,10 +244,12 @@ public sealed partial class FileWorkspaceStore
         var storage = new WorkspaceContinuationSnapshot(owner.NormalizedValue,
             new(saved.Id, saved.Document, DateTimeOffset.UnixEpoch, saved.ContentRevision, saved.SavedRevision), []);
         var capture = CaptureInitialNativePlaySources(saved, sources, recovery);
+        initialRead?.ThrowIfCancellationRequested();
         RestoreSemanticOperation3287.Observation? observation;
         try { observation = semantics.ObserveNativeStorage(storage, capture, queries, recovery,
             initialCompletion is null ? null : initialCompletion.ValidateHistory); }
         finally { initialCompletion?.Dispose(); }
+        initialRead?.ThrowIfCancellationRequested();
         var canonical = observation is null
             ? CharacterCurrentRuleEnvironmentAdmission.AdmitCurrentEnvironment(
                 new WorkspaceStoredDocument(saved.Id, saved.Document, saved.ContentRevision, saved.SavedRevision,
@@ -281,6 +294,7 @@ public sealed partial class FileWorkspaceStore
                     candidate.Snapshot, (ICharacterCreationRuleSourceRecovery?)projection ?? candidateRecovery))
                 throw WorkspacePrivateRuleSourceClosure.Rejected();
         }
+        initialRead?.ThrowIfCancellationRequested();
         var fresh = CaptureInitialNativePlaySources(saved, sources, recovery, capture.CompatibilityProfile);
         if (!PrivateCurrentRuleEnvironmentAdmission.TryAdmit(storage, fresh, environment, queries, default,
                 out _, out rejected, null, semantics, RestoreSemanticRole3287.StoredNewWorkspace, recovery))
@@ -292,6 +306,9 @@ public sealed partial class FileWorkspaceStore
             Operation = operationId, Owner = expected, Target = observed.Result.Target,
             observed.RecordDigest, Binding = candidate.Binding });
         var expires = TimeProvider.System.GetUtcNow() + TimeSpan.FromMinutes(5);
+        // The screen can retire during preparation. Once publication starts,
+        // finish the write and any receipt recovery before honoring cancellation.
+        initialRead?.ThrowIfCancellationRequested();
         semantics.BeginPublicationWindow(expires);
         // The durable schema intentionally uses the existing activation receipt.
         // It preserves character/source, portable and authenticated history bytes;
@@ -321,6 +338,7 @@ public sealed partial class FileWorkspaceStore
             NativeSessionPlayInitialization.CaptureFailureCode(result));
         // Only a definite commit may lend its still-owned semantic observation to
         // its immediate readback. Recovery, later previews and confirmation stay fresh.
+        initialRead?.ThrowIfCancellationRequested();
         if (!recoveredWrite) initialRead?.ReadBack(result.Receipt!, semantics);
         return result.Receipt!;
     }

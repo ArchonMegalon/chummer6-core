@@ -19,6 +19,10 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
 {
     public SessionPlayAuthority ResolveInitialWithOwnerLease(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
+        => ResolveInitialWithOwnerLease(owners, expected, lease, characterId, CancellationToken.None);
+
+    public SessionPlayAuthority ResolveInitialWithOwnerLease(IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
         => _observations?.ReadInitial(owners, expected, lease, characterId, (saved, sources, environment, current) =>
         {
             Conflict(saved.ContentRevision > 0 && saved.ContentRevision == saved.SavedRevision
@@ -34,10 +38,11 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
                 _ = Integer(root, "stuncmfilled");
                 SessionPlayInitialConditionSource5412.ValidateScalars(root);
             }
-            var result = ResolveObserved5262(expected.Owner, characterId, saved, sources, true, environment, current);
+            var result = ResolveObserved5262(expected.Owner, characterId, saved, sources, true, environment, current, cancellationToken);
             if (result.AiCondition10904 is null) SessionPlayInitialConditionSource5412.Validate(result);
             return result;
-        }) ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+        }, cancellationToken) ?? throw new SessionPlayException(SessionPlayFailures.Unavailable("session-current-source-store-unavailable"));
+
     public SessionConditionTransferBinding ResolveRecoveryCurrentWithOwnerLease(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
         => _observations?.ReadRecoveryCurrent(owners, expected, lease, characterId,
@@ -147,14 +152,23 @@ public sealed class WorkspaceSessionPlayAuthorityResolver : ISessionPlayAuthorit
             : throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
 
     public SessionPlayAuthority Resolve(OwnerScope owner, string characterId)
+        => Resolve(owner, characterId, CancellationToken.None);
+
+    public SessionPlayAuthority ResolveInitial(OwnerScope owner, string characterId, CancellationToken cancellationToken)
+        => Resolve(owner, characterId, cancellationToken);
+
+    public SessionPlayAuthority Resolve(OwnerScope owner, string characterId, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Identity(owner.NormalizedValue, "owner-required");
         Require(!owner.UsesLocalSingleUserValue || owner.IsLocalSingleUser, "trusted-local-owner-required");
         Identity(characterId, "character-required");
         var read = _workspaces.GetWorkspaceObservation(owner, new CharacterWorkspaceId(characterId));
         var workspace = read.Success ? read.Value : null;
         if (workspace is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
-        return ResolveObserved5262(owner, characterId, workspace, _sources, false);
+        var result = ResolveObserved5262(owner, characterId, workspace, _sources, false, null, null, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
     }
 
     public SessionPlayAuthority ResolveObserved5262(OwnerScope owner, string characterId, WorkspaceStoredDocument workspace,

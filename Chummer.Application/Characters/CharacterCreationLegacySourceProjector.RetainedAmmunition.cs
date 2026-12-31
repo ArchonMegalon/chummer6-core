@@ -194,11 +194,52 @@ public static partial class CharacterCreationLegacySourceProjector
         if (!context.TryResolveCreationLoadoutAuthority(out var loadout)
             || !TryReadRetainedCareerAmmunition(item, loadout, out _)) return item;
         string type = ReadOptionalScalar(source!, "ammoforweapontype")!;
-        var witnesses = loadout.Options.Where(option => IsCareerAmmunitionCategory(option, type))
+        return item with { Ammunition = new(loadout.AuthorityDigest, CareerAmmunitionWitnesses(loadout, type)) };
+    }
+
+    private static IReadOnlyList<CharacterCreationLoadoutCatalogOption> CareerAmmunitionWitnesses(
+        CharacterCreationLoadoutAuthority loadout, string type)
+        => Array.AsReadOnly(loadout.Options.Where(option => IsCareerAmmunitionCategory(option, type))
             .GroupBy(option => option.Category, StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
-            .Select(group => group.OrderBy(option => option.SourceId).First()).ToArray();
-        return item with { Ammunition = new(loadout.AuthorityDigest, Array.AsReadOnly(witnesses)) };
+            .Select(group => group.OrderBy(option => option.SourceId).First()).ToArray());
+
+    // Scoped to one catalog enumeration. Only the private, validated loadout can
+    // share category witnesses. A public resolver can change its lists on any call.
+    internal sealed class CareerAmmunitionCatalog
+    {
+        private CharacterCreationLoadoutSourceProjector.ValidatedCatalog? current;
+        private readonly Dictionary<string, IReadOnlyList<CharacterCreationLoadoutCatalogOption>> byType =
+            new(StringComparer.Ordinal);
+
+        internal CharacterCareerGearPurchaseSource Bind(
+            CharacterCareerGearPurchaseSource item, ICharacterSourceDataContext context)
+        {
+            if (context is not IRangedLoadoutSource source) return BindCareerAmmunitionSource(item, context);
+
+            item = item with { Ammunition = null };
+            if (!TryReadCareerGearSourceShape(item, out var xml, out _)
+                || string.IsNullOrEmpty(ReadOptionalScalar(xml!, "ammoforweapontype"))) return item;
+
+            // Repeat current-source admission for EVERY row, including a cache hit.
+            // Neither the item's digest nor a previous admission proves freshness.
+            var catalog = source.ResolveRangedCatalog();
+            if (catalog is null || catalog.Authority.RulesetId != "sr5"
+                || catalog.Authority.ProfileDigest != item.ProfileDigest
+                || !TryReadRetainedCareerAmmunitionSourceShape(item, out _, out var type)) return item;
+            if (!ReferenceEquals(current, catalog))
+            {
+                byType.Clear();
+                current = catalog;
+            }
+            if (!byType.TryGetValue(type, out var witnesses))
+            {
+                witnesses = CareerAmmunitionWitnesses(catalog.Authority, type);
+                if (witnesses.Count == 0) return item;
+                byType.Add(type, witnesses);
+            }
+            return item with { Ammunition = new(catalog.Authority.AuthorityDigest, witnesses) };
+        }
     }
 
     internal static string CareerAmmunitionDigest(CharacterCareerGearPurchaseSource authority)

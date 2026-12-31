@@ -106,7 +106,108 @@ public sealed class CharacterCareerGearCatalogValidationTests
         Assert.IsNull(args[4]);
     }
 
-    private sealed class GearCatalogResolver(IReadOnlyList<CharacterCareerGearPurchaseSource> sources,
+    [TestMethod]
+    public void Ammunition_witnesses_are_reused_only_for_the_same_admitted_weapon_catalog()
+    {
+        var proof = WeaponCatalog();
+        var context = new WeaponCatalogResolver(proof) { Loadout = proof.Authority };
+        var source = RegularAmmo(proof.Authority.ProfileDigest);
+        var projection = new CharacterCreationLegacySourceProjector.CareerAmmunitionCatalog();
+        var first = projection.Bind(source, context);
+        var next = projection.Bind(source, context);
+        Assert.IsNotNull(first.Ammunition);
+        Assert.AreEqual("Light Pistols", first.Ammunition!.CategoryWitnesses.Single().Category);
+        Assert.AreSame(first.Ammunition.CategoryWitnesses, next.Ammunition!.CategoryWitnesses);
+        Assert.AreEqual(2, context.Observations);
+        Assert.AreEqual(CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(
+                CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context)),
+            CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(first));
+
+        Assert.IsNull(projection.Bind(first with { ProfileDigest = CharacterCreationLoadoutRules.Compute("other") },
+            context).Ammunition);
+        Assert.IsNull(projection.Bind(first with { SourceXml = first.SourceXml.Replace(">gun<", ">invalid<") },
+            context).Ammunition);
+        context.Current = null;
+        Assert.IsNull(projection.Bind(first, context).Ammunition);
+        context.Current = WeaponCatalog();
+        var replacement = projection.Bind(first, context);
+        Assert.AreEqual(proof.Authority.AuthorityDigest, replacement.Ammunition!.WeaponAuthorityDigest);
+        Assert.AreNotSame(first.Ammunition.CategoryWitnesses, replacement.Ammunition.CategoryWitnesses);
+    }
+
+    [TestMethod]
+    public void Public_loadout_lists_are_checked_again_even_when_the_resolver_reuses_the_authority()
+    {
+        var proof = WeaponCatalog();
+        var rows = proof.Authority.Options.ToArray();
+        var context = new GearCatalogResolver([]) { Loadout = proof.Authority with { Options = rows } };
+        var projection = new CharacterCreationLegacySourceProjector.CareerAmmunitionCatalog();
+        var first = projection.Bind(RegularAmmo(proof.Authority.ProfileDigest), context);
+        Assert.IsNotNull(first.Ammunition);
+        rows[0] = rows[0] with { Category = "different" };
+        Assert.IsNull(projection.Bind(first, context).Ammunition);
+    }
+
+    [TestMethod]
+    public void Gear_catalog_reobserves_each_ammunition_row_and_rejects_lost_weapon_authority()
+    {
+        var proof = WeaponCatalog();
+        var source = RegularAmmo(proof.Authority.ProfileDigest);
+        Guid second = Guid.Parse("96bfda25-960d-493d-970e-33a90ecb3653");
+        var context = new WeaponCatalogResolver(proof,
+            [source, source with { SourceId = second, SourceXml = source.SourceXml.Replace(SourceId.ToString(), second.ToString()) }]);
+        var document = new WorkspaceDocument("<character><created>True</created><nuyen>1000</nuyen></character>", "sr5");
+        var saved = new WorkspaceStoredDocument(new("catalog-ammunition"), document, 1, 1, DateTimeOffset.UnixEpoch);
+        var digest = CharacterCareerGearPurchaseTransaction.Hash("catalog-ammunition");
+        Assert.IsTrue(CharacterCareerGearPurchaseTransaction.TryReadCatalog(OwnerScope.LocalSingleUser,
+            saved, context, digest, out var catalog, out var error, CancellationToken.None), error);
+        Assert.AreEqual(4, context.Observations);
+        Assert.AreEqual(2, catalog!.Rows.Count);
+        Assert.IsTrue(catalog.Rows.All(row => row.Supported));
+
+        context.RefuseAfter = 6; // Allow both initial rows, then refuse the second source observation.
+        Assert.IsFalse(CharacterCareerGearPurchaseTransaction.TryReadCatalog(OwnerScope.LocalSingleUser,
+            saved, context, digest, out catalog, out error, CancellationToken.None));
+        Assert.AreEqual("gear_source_changed", error);
+        Assert.IsNull(catalog);
+        Assert.AreEqual(8, context.Observations);
+    }
+
+    private static CharacterCareerGearPurchaseSource RegularAmmo(string digest)
+        => new(SourceId, "Ammo: Regular Ammo", "SR5",
+            $"<gear><id>{SourceId}</id><name>Ammo: Regular Ammo</name><category>Ammunition</category>"
+            + "<rating>0</rating><source>SR5</source><page>434</page><avail>2R</avail><cost>20</cost>"
+            + "<costfor>10</costfor><ammoforweapontype>gun</ammoforweapontype></gear>", digest, digest, digest);
+
+    private static CharacterCreationLoadoutSourceProjector.ValidatedCatalog WeaponCatalog()
+    {
+        string digest = CharacterCreationLoadoutRules.Compute("catalog-weapon");
+        var template = new CharacterCreationLoadoutAuthority(CharacterCreationLoadoutSchemas.AuthorityV1,
+            "sr5", "fixture-profile", 12, 128, 20, [], ["weapons.xml"], [], true,
+            digest, digest, digest, digest, string.Empty);
+        var weapon = XElement.Parse("""
+            <weapon><id>676660a2-3320-4b4a-acaf-f645f2ba6cd7</id><name>Colt America L36</name>
+            <category>Light Pistols</category><type>Ranged</type><conceal>-2</conceal><accuracy>7</accuracy>
+            <reach>0</reach><damage>7P</damage><ap>-</ap><mode>SA</mode><rc>0</rc><ammo>11(c)</ammo>
+            <avail>4R</avail><cost>320</cost><source>SR5</source><page>425</page></weapon>
+            """);
+        var category = new XElement("category", new XAttribute("type", "gun"), "Light Pistols");
+        Assert.IsTrue(CharacterCreationLoadoutSourceProjector.TryCreateValidatedAuthority(template,
+            [(CharacterCreationLoadoutKinds.Weapon, weapon, category, true)], out _, out var catalog));
+        return catalog!;
+    }
+
+    private sealed class WeaponCatalogResolver(CharacterCreationLoadoutSourceProjector.ValidatedCatalog proof,
+        IReadOnlyList<CharacterCareerGearPurchaseSource>? rows = null) : GearCatalogResolver(rows ?? []), IRangedLoadoutSource
+    {
+        public CharacterCreationLoadoutSourceProjector.ValidatedCatalog? Current { get; set; } = proof;
+        public int Observations { get; private set; }
+        public int RefuseAfter { get; set; } = int.MaxValue;
+        public CharacterCreationLoadoutSourceProjector.ValidatedCatalog? ResolveRangedCatalog()
+            => ++Observations > RefuseAfter ? null : Current;
+    }
+
+    private class GearCatalogResolver(IReadOnlyList<CharacterCareerGearPurchaseSource> sources,
         Action? onSecondRead = null, Action? onFirstRead = null, bool available = true) : ICharacterSourceDataResolver, ICharacterSourceDataContext
     {
         public int Reads { get; private set; }
@@ -126,6 +227,14 @@ public sealed class CharacterCareerGearCatalogValidationTests
             else if (Reads == 2) onSecondRead?.Invoke();
             result = sources;
             return available;
+        }
+
+        public CharacterCreationLoadoutAuthority? Loadout { get; init; }
+
+        public bool TryResolveCreationLoadoutAuthority(out CharacterCreationLoadoutAuthority authority)
+        {
+            authority = Loadout ?? CharacterCreationLoadoutAuthority.Unavailable;
+            return Loadout is not null;
         }
 
         public bool TryResolveCyberwareGradeDeviceRating(string gradeName, string improvementSource, out int deviceRating)

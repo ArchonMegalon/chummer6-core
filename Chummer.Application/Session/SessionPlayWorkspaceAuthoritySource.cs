@@ -28,6 +28,16 @@ public interface ISessionPlayWorkspaceAuthoritySource
         IOwnerContextLease lease, string characterId,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
         => ReadCurrent5699(owners, expected, lease, characterId, project);
+    SessionPlayAuthority ReadInitial(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
+        IOwnerContextLease lease, string characterId,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ReadInitial(owners, expected, lease, characterId, project);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
     SessionConditionTransferBinding ReadRecoveryCurrent(IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
         IOwnerContextLease lease, string characterId,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string?, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
@@ -147,13 +157,20 @@ public sealed partial class DurableSessionPlayService
         }
 
         public SessionPlayAuthority ResolveInitial(OwnerScope owner, string characterId)
+            => ResolveInitial(owner, characterId, CancellationToken.None);
+
+        public SessionPlayAuthority ResolveInitial(OwnerScope owner, string characterId, CancellationToken cancellationToken)
         {
             void Check() => Conflict(expected.IsValid && owner == expected.Owner
                 && owners.Capture() == expected && lease.Stamp == expected, "session-owner-lease-changed");
+            cancellationToken.ThrowIfCancellationRequested();
             Check();
-            var value = inner.ResolveInitialWithOwnerLease(owners, expected, lease, characterId);
-            Check(); return value;
+            var value = inner.ResolveInitialWithOwnerLease(owners, expected, lease, characterId, cancellationToken);
+            Check();
+            cancellationToken.ThrowIfCancellationRequested();
+            return value;
         }
+
         public SessionConditionTransferBinding ResolveRecoveryCurrent(OwnerScope owner, string characterId)
         {
             Conflict(expected.IsValid && owner == expected.Owner && owners.Capture() == expected && lease.Stamp == expected,

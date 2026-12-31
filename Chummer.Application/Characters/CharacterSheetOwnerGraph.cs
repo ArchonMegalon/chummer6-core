@@ -62,9 +62,10 @@ internal sealed partial class CharacterSheetOwnerGraph
         List<Func<bool>> checks, XElement metatype, XElement settings, Guid metatypeOwnerId,
         out CharacterSheetOwnerGraph? traitEvidence, CharacterCreationPriorityGrantAuthority3563? priorityGrants = null,
         CharacterFinalizedLifeModuleOwnership? finalizedModules = null,
-        IReadOnlyDictionary<Guid, bool>? modularMonitorOwners = null)
+        IReadOnlyDictionary<Guid, bool>? modularMonitorOwners = null, CancellationToken cancellationToken = default)
     {
         traitEvidence = null;
+        cancellationToken.ThrowIfCancellationRequested();
         var graph = new CharacterSheetOwnerGraph(root, context, checks, finalizedModules) { modularMonitorOwners = modularMonitorOwners };
         graph.stockDroneSettings11124 = new XElement(settings);
         graph.ObserveImportedArtificialIntelligence10863(metatype);
@@ -79,10 +80,11 @@ internal sealed partial class CharacterSheetOwnerGraph
             ("weapons", "Weapon", "weapon"), ("spells", "Spell", "spell"),
             ("vehicles", "Vehicle", "vehicle"), ("complexforms", "ComplexForm", "complexform"),
             ("critterpowers", "CritterPower", "critterpower") })
-            graph.ReadContainer(root, container, kind, entry, true, container, 0);
+            graph.ReadContainer(root, container, kind, entry, true, container, 0, cancellationToken);
         graph.ReadImportedMentors5715();
         graph.ReadNativeTradition3751();
         if (priorityGrants?.IsImported5693 == true) graph.ReadNativeSpirits5724();
+        cancellationToken.ThrowIfCancellationRequested();
         graph.ReadNativeLifestyles3751();
         graph.ReadRetainedFocusLinks6511();
         graph.ReadSavedCustomDrugInventory();
@@ -92,25 +94,35 @@ internal sealed partial class CharacterSheetOwnerGraph
             Need(Node(root, container)?.HasElements != true, "owner-domain-unconsumed", container);
         Need(Node(root, "metamagics")?.HasElements != true || graph.RetainedGrades5719 is not null,
             "owner-domain-unconsumed", "metamagics");
-        foreach (var node in root.Descendants().Where(n => Node(n, "sourceid") is not null
-            && !n.Ancestors().Any(a => a.Name.LocalName is "bonus" or "wirelessbonus" or "pairbonus" or "wirelesspairbonus")))
-            Need(graph.owners.Any(o => ReferenceEquals(o.Saved, node)) || graph.retainedVehicleMods10798.Contains(node)
+        // Each saved node must belong to this exact instance. Index by reference
+        // once per read rather than scanning every owner for each source ID.
+        cancellationToken.ThrowIfCancellationRequested();
+        var visited = new HashSet<XElement>(graph.owners.Select(o => o.Saved), ReferenceEqualityComparer.Instance);
+        foreach (var node in root.Descendants())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Node(node, "sourceid") is null || node.Ancestors().Any(a =>
+                a.Name.LocalName is "bonus" or "wirelessbonus" or "pairbonus" or "wirelesspairbonus")) continue;
+            Need(visited.Contains(node) || graph.retainedVehicleMods10798.Contains(node)
                 || graph.stockDroneEquipment11123.Contains(node) || graph.savedCustomDrugInventory.Contains(node)
                 || graph.savedMartialArts1604.Contains(node),
                 "unvisited-owner", node.Name.LocalName);
+        }
         graph.BindTraitWeapons();
         graph.BindMetatypeGrants(metatype, metatypeOwnerId);
         graph.BindQualityGrants();
         graph.BindMatrixOwners3474();
         // A deferred anatomy limit must not expose partial traits on compilation failure.
         if (!graph.RequiresQualityAnatomy) traitEvidence = graph;
-        graph.Compile(metatype, settings, priorityGrants);
+        graph.Compile(metatype, settings, priorityGrants, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         traitEvidence = graph;
         // Mounted ownership alone does not establish ammunition custody or
         // capacity. Execute the existing source-bound compiler after the full
         // graph is available, including its loaded-ammunition custody path.
         if (graph.stockDroneOwners11124.Values.Any(owner => owner.Kind == "Weapon"))
             _ = graph.CurrentStockDroneCapacity11124(root, out _);
+        cancellationToken.ThrowIfCancellationRequested();
         graph.ReadNativeSustaining5064(settings);
         return graph;
     }
@@ -340,8 +352,9 @@ internal sealed partial class CharacterSheetOwnerGraph
     }
 
     private void ReadContainer(XElement parent, string container, string kind, string entry,
-        bool parentEnabled, string path, int depth)
+        bool parentEnabled, string path, int depth, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var node = Node(parent, container);
         if (node is null) return;
         Need(depth < 16 && !node.HasAttributes && !node.Nodes().OfType<XText>().Any(t => !string.IsNullOrWhiteSpace(t.Value)),
@@ -349,6 +362,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         int position = 0;
         foreach (var row in kind == "Vehicle" ? ReadVehicleEntries10798(node, path) : node.Elements())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string at = path + "/" + (position++).ToString(CultureInfo.InvariantCulture);
             // Assigned drone programs have their own source/selection compiler;
             // they do not grant character improvements or a running program set.
@@ -370,7 +384,7 @@ internal sealed partial class CharacterSheetOwnerGraph
                 actualKind = "LifeModule";
                 source = module!;
             }
-            else source = ResolveSource(actualKind, sourceId, row, at);
+            else source = ResolveSource(actualKind, sourceId, row, at, cancellationToken);
             int rating = Int(row, "rating", actualKind is "Quality" or "LifeModule" or "Spell" ? 1 : 0);
             Need(rating >= 0, "negative-owner-rating", at);
             if (actualKind is "Cyberware" or "Bioware" or "Gear")
@@ -410,13 +424,13 @@ internal sealed partial class CharacterSheetOwnerGraph
             ValidateSourceShape(owner);
             if (actualKind == "Armor") ReadArmorMods10792(owner, depth + 1);
             if (actualKind is "Cyberware" or "Bioware") ReadWare(owner);
-            ReadContainer(row, "gears", "Gear", "gear", enabled, at + "/gears", depth + 1);
-            ReadContainer(row, "gear", "Gear", "gear", enabled, at + "/gear", depth + 1);
-            if (actualKind == "Gear") ReadContainer(row, "children", "Gear", "gear", enabled, at + "/children", depth + 1);
-            if (actualKind == "Weapon") ReadContainer(row, "accessories", "WeaponAccessory", "accessory", enabled, at + "/accessories", depth + 1);
-            if (actualKind == "Weapon") ReadContainer(row, "underbarrel", "Weapon", "weapon", enabled, at + "/underbarrel", depth + 1);
+            ReadContainer(row, "gears", "Gear", "gear", enabled, at + "/gears", depth + 1, cancellationToken);
+            ReadContainer(row, "gear", "Gear", "gear", enabled, at + "/gear", depth + 1, cancellationToken);
+            if (actualKind == "Gear") ReadContainer(row, "children", "Gear", "gear", enabled, at + "/children", depth + 1, cancellationToken);
+            if (actualKind == "Weapon") ReadContainer(row, "accessories", "WeaponAccessory", "accessory", enabled, at + "/accessories", depth + 1, cancellationToken);
+            if (actualKind == "Weapon") ReadContainer(row, "underbarrel", "Weapon", "weapon", enabled, at + "/underbarrel", depth + 1, cancellationToken);
             if (modularMonitorOwner)
-                ReadContainer(row, "children", "Cyberware", "cyberware", enabled, at + "/children", depth + 1);
+                ReadContainer(row, "children", "Cyberware", "cyberware", enabled, at + "/children", depth + 1, cancellationToken);
             // Child ware Essence/capacity and limb aggregation require their own typed projection.
             foreach (string children in new[] { "children", "cyberwares", "biowares", "armormods", "weapons", "mods", "enhancements" })
             {
@@ -428,14 +442,17 @@ internal sealed partial class CharacterSheetOwnerGraph
         }
     }
 
-    private XElement ResolveSource(string kind, Guid sourceId, XElement saved, string path)
+    private XElement ResolveSource(string kind, Guid sourceId, XElement saved, string path,
+        CancellationToken cancellationToken = default)
     {
         CharacterSheetOwnerSource? receipt = null;
         // Preserve old resolvers for the original quality-only API. Equipped authority
         // requires the production extension, not a caller-supplied source XML fallback.
         if (sources is null && kind == "Quality")
         {
-            Need(context.TryResolveCareerQualitySource(sourceId, out var quality) && quality is not null,
+            bool found = context.TryResolveCareerQualitySource(sourceId, out var quality);
+            cancellationToken.ThrowIfCancellationRequested();
+            Need(found && quality is not null,
                 "quality-source-unavailable", path);
             var q = quality!;
             sourceEvidence.Add(CharacterCreationFinalizationDigest.Compute(q));
@@ -446,11 +463,12 @@ internal sealed partial class CharacterSheetOwnerGraph
             return xml;
         }
         bool installed = installedSources1807.TryGetValue(saved, out var installation);
-        Need(sources is not null && (installed
+        bool resolved = sources is not null && (installed
             ? sources.TryResolveSheetInstalledSource(installation!.Parents, kind, sourceId.ToString("D"), out receipt)
                 && receipt == installation.Source
-            : sources.TryResolveSheetOwnerSource(kind, sourceId, out receipt))
-            && receipt is not null, "owner-source-disabled-missing-or-drifted", path);
+            : sources.TryResolveSheetOwnerSource(kind, sourceId, out receipt));
+        cancellationToken.ThrowIfCancellationRequested();
+        Need(resolved && receipt is not null, "owner-source-disabled-missing-or-drifted", path);
         var bound = receipt!;
         Need(new[] { bound.CatalogDigest, bound.CustomDataDigest, bound.ProfileDigest, bound.PolicyDigest }
             .All(CharacterCreationFinalizationDigest.IsCanonical), "source-receipt-digest", path);
@@ -597,12 +615,15 @@ internal sealed partial class CharacterSheetOwnerGraph
         ware.Add((owner, gradeSource));
     }
 
-    private void Compile(XElement metatype, XElement settings, CharacterCreationPriorityGrantAuthority3563? priorityGrants)
+    private void Compile(XElement metatype, XElement settings, CharacterCreationPriorityGrantAuthority3563? priorityGrants,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         BindSkillUnlockChoices3778(priorityGrants);
         var first = new HashSet<Guid>();
         foreach (var owner in owners)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (finalizedModules?.OwnsQuality(owner.Saved) == true)
             {
                 // The native sequence planner owns module instructions, dependent
@@ -637,8 +658,11 @@ internal sealed partial class CharacterSheetOwnerGraph
         Need(owners.Where(o => o.Kind == "MentorSpirit").All(o => selectedMentors5715.Contains(o.Id)),
             "mentor-selection-origin-unconsumed", "mentorspirits");
         foreach (var owner in owners)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             Need(boundChoices.Contains(owner.Id) || owner.Extra.Length == 0 || owner.Kind is "Gear" or "Weapon" or "Armor" or "Spell" or "WeaponAccessory",
                 "unbound-owner-choice", owner.Path);
+        }
         ValidateGrantedGear3474();
         foreach (var limit in Node(root, "limitmodifiers")?.Elements() ?? [])
             Need(Flag(limit, "candelete", true) || limitIds.Contains(Id(limit, "guid")), "unbound-owned-limit", "limitmodifiers");

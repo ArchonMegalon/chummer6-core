@@ -96,8 +96,14 @@ public sealed class OwnerScopedSessionService : ISessionService
             ?? SessionApiResult<SessionSyncReceipt>.Failed(SessionPlayFailures.Unavailable("durable-session-store-unregistered"));
 
     public SessionApiResult<SessionDashboardProjection> GetCharacterProjectionWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp owner, IOwnerContextLease lease, string characterId)
-        => _play?.WithOwnerLease(owners, owner, lease).GetCharacterProjection(owner.Owner, characterId)
+        => GetCharacterProjectionWithOwnerLease(owners, owner, lease, characterId, CancellationToken.None);
+
+    public SessionApiResult<SessionDashboardProjection> GetCharacterProjectionWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp owner, IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return _play?.WithOwnerLease(owners, owner, lease).GetCharacterProjection(owner.Owner, characterId, cancellationToken)
             ?? SessionApiResult<SessionDashboardProjection>.Failed(SessionPlayFailures.Unavailable("durable-session-store-unregistered"));
+    }
 
     public SessionApiResult<SessionOverlaySnapshot> ApplyCharacterPatchesWithOwnerLease(IOwnerContextLeaseAccessor owners, OwnerContextStamp owner, IOwnerContextLease lease, string characterId, SessionPatchRequest request)
         => _play?.WithOwnerLease(owners, owner, lease).ApplyCharacterPatches(owner.Owner, characterId, request)

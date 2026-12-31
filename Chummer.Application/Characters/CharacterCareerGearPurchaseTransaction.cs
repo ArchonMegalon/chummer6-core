@@ -231,11 +231,13 @@ public static class CharacterCareerGearPurchaseTransaction
         if (resolved.Count > 0 && resolved.Any(source => source.CatalogDigest != resolved[0].CatalogDigest
             || source.ProfileDigest != resolved[0].ProfileDigest || source.CustomDataDigest != resolved[0].CustomDataDigest))
         { error = "gear_catalog_source_identity_mismatch"; return false; }
+        // A second read must observe the sources again with a fresh projection.
+        var ammunitionCatalog = new CharacterCreationLegacySourceProjector.CareerAmmunitionCatalog();
         sources = Array.AsReadOnly(resolved.OrderBy(source => source.SourceId)
             .Select(source =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var ammunition = CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(source, context);
+                var ammunition = ammunitionCatalog.Bind(source, context);
                 var included = CharacterCreationLegacySourceProjector.BindCareerIncludedSource(ammunition, context);
                 return CharacterCreationLegacySourceProjector.BindCareerAutosoftSource(included, context, characterXml);
             }).ToArray());
