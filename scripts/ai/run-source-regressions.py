@@ -71,6 +71,10 @@ METHOD_ISOLATED_FIXTURES = frozenset({
 # These policy methods exceeded one VSTest session's time budget. Check each
 # original data row in its own session, preserving its declared MSTest identity.
 ROW_ISOLATED_METHODS = frozenset({
+    # Run 52795036402, shard 21, batch 2 hit 2700s while all eight
+    # independent equipment preview scenarios shared one VSTest host.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests."
+    "Play_equipment_lends_only_one_calculation_to_a_fresh_preview_read",
     # Run 52603552649, shard 8, batch 10 timed out after 2700s. Each
     # equipment scenario builds and persists its own completed runner.
     "Chummer.Tests.CharacterCreationEffectivePolicyTests."
@@ -563,6 +567,9 @@ def run_batches(batches, output, dotnet, seed, relative, workers,
 # For the three newly split matrices apportion the observed batch time
 # per original row, using 2700s as a lower bound for the timed-out batch.
 HOSTED_METHOD_SECONDS: dict[str, float] = {
+    # Placement estimate only. Round the interrupted batch's lower bound
+    # of 2700 / 8 seconds up to the next half minute per scenario.
+    "Chummer.Tests.CharacterCreationEffectivePolicyTests.Play_equipment_lends_only_one_calculation_to_a_fresh_preview_read": 360,
     # Run 52432804744. Previously unpriced single-method batches
     # (median start-to-pass at least six minutes, nearest 30 seconds).
     # Reserve one hour for the interrupted saved-metadata case. Its

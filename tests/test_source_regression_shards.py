@@ -342,7 +342,11 @@ class SourceShardTests(unittest.TestCase):
         method = 'CompletionReadback5035_post_rename_tamper_cannot_acknowledge_from_memory_or_replay'
         rename = [case(f'rename-{source}-{value}', fixture, method, f'{method} ("{source}",{value})')
                   for source in ('runner', 'retained') for value in (False, True)]
-        for cases in (previews, late_drift, store, parsers, rename,
+        method = 'Play_equipment_lends_only_one_calculation_to_a_fresh_preview_read'
+        equipment = [case(f'equipment-{scenario}', fixture, method, f'{method} ("{scenario}")')
+                     for scenario in ('preview', 'continued-preview', 'source-drift', 'display-cancel',
+                                      'display-drift', 'display-retire', 'other-store', 'disposed')]
+        for cases in (equipment, previews, late_drift, store, parsers, rename,
                       campaign, receipt, reserve, queued, loans, writes, transfers, evaluations,
                       callbacks, storage, archive, changed_inputs, initial_play, rigger):
             with self.subTest(method=cases[0]['fqn']):
