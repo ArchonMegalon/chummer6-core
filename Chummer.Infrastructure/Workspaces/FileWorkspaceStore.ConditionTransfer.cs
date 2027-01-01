@@ -235,7 +235,20 @@ public sealed partial class FileWorkspaceStore
         // before the condition projection consumes its creation grants.
         using (var projection = completionProjection.Bind(current.Record, after.Document, current.Recovery, default))
             after = after.WithValidatedCreationReceiptHistory((ICharacterCreationRuleSourceRecovery?)projection ?? current.Recovery);
-        var admitted = current.Execution.ReadmitProposedCurrentEnvironment(saved, current.Capture, _retainedCharacterQueries!, after);
+        // The current execution belongs to this leased transaction. Only native
+        // Priority ammunition changes with immutable queries may ask its concrete
+        // issuer to reauthenticate frozen BEFORE reports; AFTER remains fresh.
+        bool reuseBefore = intent.Review.Ammunition is { Operations.Count: > 0 }
+            && !string.Equals(saved.Document.Content, after.Document.Content, StringComparison.Ordinal)
+            && saved.Document.RulesetId == RulesetDefaults.Sr5
+            && _retainedCharacterQueries is XmlCharacterFileQueries { HasImmutableEvaluationQueries2764: true }
+            && CurrentCharacterRuleSourceSemantics.IsNativeExecutionProfile(
+                current.Execution.ExecutionProfile, current.Execution.ExecutionProfileFingerprint)
+            && System.Xml.Linq.XElement.Parse(saved.Document.Content).Element("buildmethod")?.Value
+                == CharacterCreationBuildMethods.Priority;
+        var admitted = reuseBefore
+            ? current.Execution.ReadmitProposedCurrentEnvironmentForTransaction(saved, current.Capture, _retainedCharacterQueries!, after)
+            : current.Execution.ReadmitProposedCurrentEnvironment(saved, current.Capture, _retainedCharacterQueries!, after);
         if (admitted.AfterCapture is not { } capture || admitted.AfterExecution is not { } execution || admitted.Blockers.Count != 0)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-after-admission-unavailable"));
         SessionPlayEncoding.Conflict(receipt.EnvironmentDigest == SessionPlayEncoding.Digest(new { capture.IntegrityDigest, capture.EffectivePolicyDigest,

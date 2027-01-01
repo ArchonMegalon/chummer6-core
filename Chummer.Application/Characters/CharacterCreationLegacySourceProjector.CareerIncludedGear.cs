@@ -12,13 +12,19 @@ public static partial class CharacterCreationLegacySourceProjector
         CharacterCareerGearPurchaseSource item, ICharacterSourceDataContext context)
     {
         item = item with { Included = null };
+        // DTDs are prohibited, so an unqualified gears child needs this literal prefix.
+        // A match is only a reason to parse, never evidence of a valid package.
+        if (context is not ICharacterSheetOwnerSourceContext owners
+            || item.SourceXml is not { Length: > 0 and <= CharacterCreationGearRules.MaximumSourceNodeLength }
+            || !item.SourceXml.Contains("<gears", StringComparison.Ordinal)) return item;
         var xml = ReadCareerIncludedXml(item.SourceXml);
-        if (xml?.Element("gears") is null || context is not ICharacterSheetOwnerSourceContext owners
+        if (xml?.Element("gears") is null
             || !owners.TryResolveSheetOwnerSource("Gear", item.SourceId, out var root) || root is null
             || root.Name != item.Name || root.SourceBook != item.SourceBook
             || root.CatalogDigest != item.CatalogDigest || root.ProfileDigest != item.ProfileDigest
-            || root.CustomDataDigest != item.CustomDataDigest
-            || !XNode.DeepEquals(ReadCareerIncludedXml(root.SourceXml), xml)) return item;
+            || root.CustomDataDigest != item.CustomDataDigest) return item;
+        var rootXml = root.SourceXml == item.SourceXml ? xml : ReadCareerIncludedXml(root.SourceXml);
+        if (!XNode.DeepEquals(rootXml, xml)) return item;
 
         var receipts = new Dictionary<Guid, CharacterSheetOwnerSource>();
         var rows = new List<XElement>();
@@ -30,7 +36,7 @@ public static partial class CharacterCreationLegacySourceProjector
                     .All(CharacterCreationFinalizationDigest.IsCanonical)
                 || receipt.CatalogDigest != root.CatalogDigest || receipt.ProfileDigest != root.ProfileDigest
                 || receipt.CustomDataDigest != root.CustomDataDigest || !visiting.Add(receipt.SourceId)) return false;
-            var row = ReadCareerIncludedXml(receipt.SourceXml);
+            var row = depth == 0 ? rootXml : ReadCareerIncludedXml(receipt.SourceXml);
             if (row is null || row.Name != "gear"
                 || !Guid.TryParse((string?)row.Element("id"), out var id) || id != receipt.SourceId
                 || (string?)row.Element("name") != receipt.Name || (string?)row.Element("source") != receipt.SourceBook)

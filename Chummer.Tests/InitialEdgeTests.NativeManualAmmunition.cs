@@ -315,6 +315,16 @@ public sealed partial class InitialEdgeTests
     public void Native_ammunition_checkpoint_recovers_a_lost_commit_result_in_fresh_stores_without_another_commit()
         => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, interruptAfterCommit: true);
 
+    [TestMethod]
+    [DataRow(CharacterCreationBuildMethods.Priority, null)]
+    [DataRow(CharacterCreationBuildMethods.SumToTen, null)]
+    [DataRow(CharacterCreationBuildMethods.Priority, "record")]
+    [DataRow(CharacterCreationBuildMethods.Priority, "current-source")]
+    public void Native_ammunition_second_transfer_reauthenticates_before_and_keeps_after_fresh(
+        string buildMethod, string? drift)
+        => VerifyNativeAmmunitionCheckpoint(buildMethod, interruptAfterCommit: false,
+            verifySecondTransfer: true, drift: drift);
+
     private sealed class CheckpointStoreProbe(ISessionConditionTransferStore store, bool allowFirstCommit)
         : ISessionConditionTransferStore
     {
@@ -343,7 +353,8 @@ public sealed partial class InitialEdgeTests
             => store.ReadCommittedAuthority(owner, id, receipt);
     }
 
-    private void VerifyNativeAmmunitionCheckpoint(string buildMethod, bool interruptAfterCommit)
+    private void VerifyNativeAmmunitionCheckpoint(string buildMethod, bool interruptAfterCommit,
+        bool verifySecondTransfer = false, string? drift = null)
     {
         using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
             includeGearReview: true, includeNonEmptyPurchases: false,
@@ -674,6 +685,115 @@ public sealed partial class InitialEdgeTests
             Assert.HasCount(1, transfers);
             Assert.IsNotNull(transfers.Single().Receipt);
             Assert.AreEqual(JsonSerializer.Serialize(transferred.Payload), JsonSerializer.Serialize(transfers.Single().Receipt));
+
+            if (verifySecondTransfer)
+            {
+                // Checkpointing updates the base version but does not reset
+                // the session sequence or remove its last committed event.
+                var previousEvent = reload.Events.Single();
+                var secondFrame = freshProjection.Payload.Overlay;
+                var secondReload = new SessionPatchRequest(secondFrame.OverlayId, secondFrame.BaseCharacterVersion,
+                    [new("native-manual-ammo-second-event", secondFrame.OverlayId, secondFrame.BaseCharacterVersion,
+                        "native-manual-ammo-second-device", stamp.Owner.NormalizedValue,
+                        previousEvent.Sequence + 1L, SessionPlayEventTypes.WeaponReload,
+                        new Dictionary<string, RulesetCapabilityValue>
+                        {
+                            ["weaponId"] = new("string", StringValue: weaponId.ToString("D")),
+                            ["gearId"] = new("string", StringValue: gearId.ToString("D")),
+                            ["feed"] = new("string", StringValue: feed.Id),
+                            ["rounds"] = new("integer", IntegerValue: 2),
+                            ["kind"] = new("string", StringValue: nameof(SessionPlayAmmoTransferKind.Reload)),
+                            ["revision"] = new("string", StringValue: freshFire.Revision),
+                            ["ammoRevision"] = new("string", StringValue: secondFrame.Play!.Ammunition!.Revision)
+                        }, new DateTimeOffset(2080, 1, 1, 0, 1, 0, TimeSpan.Zero),
+                        ParentEventId: previousEvent.EventId)])
+                { OperationId = "native-manual-ammo-second-reload" };
+                var secondPreview = freshPlay.PreviewCharacterAmmunition5701(stamp.Owner, saved.Id.Value, secondReload);
+                Assert.IsNull(secondPreview.Failure, secondPreview.Failure?.Code);
+                Assert.IsNotNull(secondPreview.Payload);
+                AssertManualAmmo(secondPreview.Payload.Before, 6);
+                AssertManualAmmo(secondPreview.Payload.After, 8);
+                var secondConfirmed = freshPlay.ConfirmCharacterAmmunition5701(
+                    stamp.Owner, saved.Id.Value, secondPreview.Payload, true);
+                Assert.IsNull(secondConfirmed.Failure, secondConfirmed.Failure?.Code);
+                Assert.IsNotNull(secondConfirmed.Payload);
+                AssertManualAmmo(secondConfirmed.Payload.Play!.Ammunition, 8);
+                var secondReview = freshPlay.ReviewConditionTransfer(stamp.Owner, saved.Id.Value,
+                    "native-manual-ammo-second-transfer", freshCanonical);
+                Assert.IsNull(secondReview.Failure, secondReview.Failure?.Code);
+                Assert.IsNotNull(secondReview.Payload);
+                CollectionAssert.AreEqual(canonicalAfterTransfer, File.ReadAllBytes(recordPath));
+
+                string changedPath = recordPath;
+                if (drift == "current-source")
+                {
+                    using var record = JsonDocument.Parse(canonicalAfterTransfer);
+                    string digest = record.RootElement.GetProperty("RetainedRuleSources")
+                        .GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+                    changedPath = Directory.EnumerateFiles(fixture.Directory, digest[7..] + ".bin",
+                        SearchOption.AllDirectories).Single(path =>
+                            Path.GetFileName(Path.GetDirectoryName(path)) == persisted.IncarnationId);
+                }
+                byte[] originalBytes = File.ReadAllBytes(changedPath);
+                DateTime originalTime = File.GetLastWriteTimeUtc(changedPath);
+                int mutations = 0, afterReadmission = 0;
+                CharacterCreationEffectivePolicyTests.ConditionTransferLoanEvaluations? evaluations = null;
+                using (evaluations = new(afterEvaluation: () =>
+                {
+                    // AFTER readmission is followed by the initial fresh BEFORE/
+                    // AFTER fence. Mutate as that last evaluation returns, after
+                    // the write admission has bound the original record bytes.
+                    if (drift is null || evaluations!.ReadmissionCount != 1 || mutations != 0
+                        || ++afterReadmission != 3) return;
+                    byte[] changed = drift == "record" ? [.. originalBytes, (byte)' '] : originalBytes.ToArray();
+                    if (drift == "current-source") changed[^1] ^= 1;
+                    File.WriteAllBytes(changedPath, changed);
+                    File.SetLastWriteTimeUtc(changedPath, originalTime);
+                    ++mutations;
+                }, countReadmission: true))
+                {
+                    var secondTransfer = freshPlay.TransferCondition(stamp.Owner, saved.Id.Value,
+                        secondReview.Payload, true, freshCanonical);
+                    Assert.AreEqual(buildMethod == CharacterCreationBuildMethods.Priority ? 1 : 2,
+                        evaluations.ReadmissionCount,
+                        "Priority reauthenticates frozen BEFORE and evaluates AFTER once; Sum-to-Ten retains both evaluations.");
+                    if (drift is not null)
+                    {
+                        Assert.AreEqual(1, mutations);
+                        Assert.IsNotNull(secondTransfer.Failure);
+                        Assert.IsNull(secondTransfer.Payload);
+                        byte[] expectedRecord = drift == "record"
+                            ? [.. canonicalAfterTransfer, (byte)' '] : canonicalAfterTransfer;
+                        CollectionAssert.AreEqual(expectedRecord, File.ReadAllBytes(recordPath),
+                            "A failed transfer must not replace the canonical record or append a receipt.");
+                        Assert.AreEqual(originalTime, File.GetLastWriteTimeUtc(changedPath));
+                        if (drift == "current-source")
+                            Assert.AreEqual(originalBytes.LongLength, new FileInfo(changedPath).Length);
+                        return;
+                    }
+                    Assert.IsNull(secondTransfer.Failure, secondTransfer.Failure?.Code);
+                    Assert.IsNotNull(secondTransfer.Payload);
+                    AssertManualAmmo(secondTransfer.Payload.ContinuedAuthority.Ammunition, 8);
+                    Assert.AreEqual(receipt.RecordedRevision + 1, secondTransfer.Payload.Canonical.RecordedRevision);
+                }
+                var finalStore = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+                var finalSource = new WorkspaceSessionPlaySource(finalStore, fixture.Resolver);
+                var finalResolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+                    new ReadbackProfiles1601(), fixture.Resolver, finalSource);
+                var finalCanonical = new WorkspaceSessionConditionTransferStore(finalStore, finalResolver, owners, stamp, lease!);
+                var finalBinding = finalCanonical.Read(stamp.Owner, saved.Id.Value);
+                Assert.AreEqual(receipt.RecordedRevision + 1, finalBinding.ContentRevision);
+                Assert.AreEqual(finalBinding.ContentRevision, finalBinding.SavedRevision);
+                AssertManualAmmo(finalBinding.Authority.Ammunition, 8);
+                var finalSaved = finalStore.WithCurrentRuleEnvironment(owners, stamp, saved.Id, (observed, _) => observed);
+                Assert.HasCount(2, finalSaved.Document.AuxiliaryState.SessionConditionTransfers!);
+                Assert.AreEqual(JsonSerializer.Serialize(receipt), JsonSerializer.Serialize(
+                    finalSaved.Document.AuxiliaryState.SessionConditionTransfers![0]));
+                var finalClip = XElement.Parse(finalSaved.Document.Content).Element("weapons")!
+                    .Elements("weapon").Single().Element("clips")!.Elements("clip").Single();
+                Assert.AreEqual("8", finalClip.Element("count")!.Value);
+                Assert.AreEqual(gearId.ToString("D"), finalClip.Element("id")!.Value);
+            }
         }
 
         void AssertManualAmmo(SessionPlayAmmunition? actual, int loadedRounds)

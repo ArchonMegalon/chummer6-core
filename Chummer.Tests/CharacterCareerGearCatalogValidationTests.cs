@@ -207,6 +207,86 @@ public sealed class CharacterCareerGearCatalogValidationTests
             => ++Observations > RefuseAfter ? null : Current;
     }
 
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("<!-- <gears> -->")]
+    [DataRow("<gearsExtra/>")]
+    [DataRow("<x:gears xmlns:x='urn:probe'/>")]
+    [DataRow("<gears>")]
+    public void Ordinary_or_invalid_gear_cannot_retain_supplied_included_authority(string fragment)
+    {
+        var owner = new PackageResolver();
+        var input = owner.Item(fragment);
+        var bound = CharacterCreationLegacySourceProjector.BindCareerIncludedSource(input, owner);
+        Assert.AreEqual(input with { Included = null }, bound);
+        Assert.AreEqual(0, owner.RootReads);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Career_package_binds_actual_child_and_rechecks_owner_even_for_identical_xml(bool changeOnRecheck)
+    {
+        var owner = new PackageResolver { ChangeOnRecheck = changeOnRecheck };
+        var input = owner.Item("<gears startcollapsed='true'><usegear><name>Spare</name>"
+            + "<category>Tools</category></usegear></gears>");
+        var bound = CharacterCreationLegacySourceProjector.BindCareerIncludedSource(input, owner);
+        Assert.AreEqual(2, owner.RootReads);
+        if (changeOnRecheck)
+        {
+            Assert.IsNull(bound.Included);
+            return;
+        }
+        Assert.IsNotNull(bound.Included);
+        Assert.AreEqual(owner.ChildId, bound.Included.Sources.Single().SourceId);
+    }
+
+    private sealed class PackageResolver() : GearCatalogResolver([]), ICharacterSheetOwnerSourceContext
+    {
+        private readonly string _digest = CharacterCreationLoadoutRules.Compute("included-gear");
+        private CharacterSheetOwnerSource? _root;
+        public Guid ChildId { get; } = Guid.Parse("27638cfc-72b6-4115-8f65-76fd60ed0bc3");
+        public int RootReads { get; private set; }
+        public bool ChangeOnRecheck { get; init; }
+
+        public CharacterCareerGearPurchaseSource Item(string fragment)
+        {
+            var xml = Source("100", "1").Replace("<rating>6", "<rating>0")
+                .Replace("</gear>", fragment + "</gear>");
+            _root = new("Gear", SourceId, "Catalog probe", "SR5", xml, _digest, _digest, _digest, _digest);
+            return new(SourceId, _root.Name, "SR5", xml, _digest, _digest, _digest)
+            {
+                Included = new([], _digest)
+            };
+        }
+
+        private CharacterSheetOwnerSource Child => new("Gear", ChildId, "Spare", "SR5",
+            Source("10", "1").Replace(SourceId.ToString(), ChildId.ToString()).Replace("Catalog probe", "Spare"),
+            _digest, _digest, _digest, _digest);
+
+        public bool TryResolveSheetOwnerSource(string kind, Guid sourceId, out CharacterSheetOwnerSource? source)
+        {
+            source = sourceId == ChildId ? Child : null;
+            if (sourceId == SourceId && _root is not null)
+            {
+                RootReads++;
+                source = ChangeOnRecheck && RootReads > 1
+                    ? _root with { PolicyDigest = CharacterCreationLoadoutRules.Compute("changed") }
+                    : _root;
+            }
+            return kind == "Gear" && source is not null;
+        }
+
+        public bool TryResolveSheetNamedSource(string kind, string identity, out CharacterSheetOwnerSource? source)
+        {
+            source = Child;
+            return kind == "Gear" && identity == source.Name;
+        }
+
+        public bool TryResolveSheetWareGrade(string kind, string name, out CharacterSheetOwnerSource? source)
+            => throw new NotSupportedException();
+    }
+
     private class GearCatalogResolver(IReadOnlyList<CharacterCareerGearPurchaseSource> sources,
         Action? onSecondRead = null, Action? onFirstRead = null, bool available = true) : ICharacterSourceDataResolver, ICharacterSourceDataContext
     {
