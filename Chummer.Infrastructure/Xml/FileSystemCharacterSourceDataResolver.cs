@@ -5482,20 +5482,22 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             // these bytes/inventories cannot change, nor can this context's frozen
             // catalog, character, selection or profile-derived fields. Repeating
             // those pure admission calculations adds no source observation.
-            // Public/live readers retain the original admission and copy path.
+            // Detached/live readers retain the original admission and copy path.
             // The internal caller still verifies its mutable current binding
             // before and after this query;
             // this shortcut issues no evaluation, owner or publication authority.
-            if (read == LoadoutRead.Retained && _sourceInputs.HasImmutableRetainedInputs7956)
+            if (read is LoadoutRead.Retained or LoadoutRead.Ranged
+                && _sourceInputs.HasImmutableRetainedInputs7956)
             {
-                CharacterCreationLoadoutAuthority? retained;
-                lock (_completionProjectionSync) { retained = _creationLoadoutAuthoritySnapshot?.Authority; }
+                CharacterCreationLoadoutSourceProjector.ValidatedCatalog? retained;
+                lock (_completionProjectionSync) { retained = _creationLoadoutAuthoritySnapshot; }
                 if (_sourceInputs.HasSourceDrift) return false;
                 if (retained is not null)
                 {
                     // Every nested collection was privately copied and wrapped
                     // read-only on storage. No caller can mutate this graph.
-                    authority = retained;
+                    authority = retained.Authority;
+                    catalog = retained;
                     return true;
                 }
             }

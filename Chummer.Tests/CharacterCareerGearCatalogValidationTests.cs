@@ -173,6 +173,84 @@ public sealed class CharacterCareerGearCatalogValidationTests
         Assert.AreEqual(8, context.Observations);
     }
 
+    [TestMethod]
+    [DataRow("")]
+    [DataRow("<!-- <ammoforweapontype>gun</ammoforweapontype> -->")]
+    [DataRow("<notes><![CDATA[<ammoforweapontype>gun</ammoforweapontype>]]></notes>")]
+    [DataRow("<ammoforweapontype>")]
+    [DataRow("<x:ammoforweapontype xmlns:x='urn:probe'>gun</x:ammoforweapontype>")]
+    [DataRow("<ammoforweapontype xmlns='urn:probe'>gun</ammoforweapontype>")]
+    [DataRow("<Ammoforweapontype>gun</Ammoforweapontype>")]
+    [DataRow("<ammoforweapontypeExtra>gun</ammoforweapontypeExtra>")]
+    [DataRow("<ammoforweapontype/>")]
+    [DataRow("<ammoforweapontype unsupported='true'>gun</ammoforweapontype>")]
+    public void Ordinary_or_deceptive_gear_discards_supplied_ammunition_on_both_binding_paths(string fragment)
+    {
+        AssertAmmunitionWitnessDiscarded(Source("100", "1").Replace("</gear>", fragment + "</gear>"));
+    }
+
+    [TestMethod]
+    public void Absent_invalid_or_unbounded_xml_discards_supplied_ammunition_on_both_binding_paths()
+    {
+        string ammunition = RegularAmmo("unused").SourceXml.Replace("Ammo: Regular Ammo", "Catalog probe");
+        foreach (string? xml in new string?[] { null, string.Empty, " ", "<gear>",
+            "<!DOCTYPE gear [<!ENTITY ammo 'gun'>]>" + ammunition.Replace(">gun<", ">&ammo;<"),
+            ammunition + new string(' ', CharacterCreationGearRules.MaximumSourceNodeLength) })
+            AssertAmmunitionWitnessDiscarded(xml);
+    }
+
+    private static void AssertAmmunitionWitnessDiscarded(string? xml)
+    {
+        var proof = WeaponCatalog();
+        var context = new WeaponCatalogResolver(proof) { Loadout = proof.Authority };
+        var input = new CharacterCareerGearPurchaseSource(SourceId, "Catalog probe", "SR5", xml!,
+            proof.Authority.ProfileDigest, proof.Authority.ProfileDigest, proof.Authority.ProfileDigest)
+        {
+            Ammunition = new(proof.Authority.AuthorityDigest, proof.Authority.Options)
+        };
+        var expected = input with { Ammunition = null };
+        var projection = new CharacterCreationLegacySourceProjector.CareerAmmunitionCatalog();
+        // Supply the witness again on verification, as an untrusted resolver can.
+        for (int observation = 0; observation < 2; observation++)
+        {
+            Assert.AreEqual(expected, CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(input, context));
+            Assert.AreEqual(expected, projection.Bind(input, context));
+        }
+        Assert.IsNotNull(input.Ammunition);
+        Assert.AreEqual(0, context.LoadoutReads);
+        Assert.AreEqual(0, context.Observations);
+    }
+
+    [TestMethod]
+    [DataRow("<ammoforweapontype>gun</ammoforweapontype>")]
+    [DataRow("<ammoforweapontype \n>gun</ammoforweapontype>")]
+    [DataRow("<ammoforweapontype>g&#117;n</ammoforweapontype>")]
+    public void Valid_ammunition_is_rebound_on_both_binding_paths(string metadata)
+    {
+        var proof = WeaponCatalog();
+        var context = new WeaponCatalogResolver(proof) { Loadout = proof.Authority };
+        var input = RegularAmmo(proof.Authority.ProfileDigest);
+        input = input with
+        {
+            SourceXml = input.SourceXml.Replace("<ammoforweapontype>gun</ammoforweapontype>", metadata),
+            Ammunition = new("untrusted", [])
+        };
+        var projection = new CharacterCreationLegacySourceProjector.CareerAmmunitionCatalog();
+        for (int observation = 0; observation < 2; observation++)
+        {
+            var standalone = CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(input, context);
+            var catalog = projection.Bind(input, context);
+            Assert.IsNotNull(standalone.Ammunition);
+            Assert.IsNotNull(catalog.Ammunition);
+            Assert.AreEqual(proof.Authority.AuthorityDigest, standalone.Ammunition!.WeaponAuthorityDigest);
+            Assert.AreEqual("Light Pistols", standalone.Ammunition.CategoryWitnesses.Single().Category);
+            Assert.AreEqual(CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(standalone),
+                CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(catalog));
+        }
+        Assert.AreEqual(2, context.LoadoutReads);
+        Assert.AreEqual(2, context.Observations);
+    }
+
     private static CharacterCareerGearPurchaseSource RegularAmmo(string digest)
         => new(SourceId, "Ammo: Regular Ammo", "SR5",
             $"<gear><id>{SourceId}</id><name>Ammo: Regular Ammo</name><category>Ammunition</category>"
@@ -310,9 +388,11 @@ public sealed class CharacterCareerGearCatalogValidationTests
         }
 
         public CharacterCreationLoadoutAuthority? Loadout { get; init; }
+        public int LoadoutReads { get; private set; }
 
         public bool TryResolveCreationLoadoutAuthority(out CharacterCreationLoadoutAuthority authority)
         {
+            LoadoutReads++;
             authority = Loadout ?? CharacterCreationLoadoutAuthority.Unavailable;
             return Loadout is not null;
         }
