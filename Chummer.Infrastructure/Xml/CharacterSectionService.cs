@@ -4011,7 +4011,7 @@ public sealed partial class CharacterSectionService : ICharacterSectionService, 
 
     private static decimal ParseDecimal(string value)
     {
-        return decimal.TryParse(value, out decimal parsed) ? parsed : 0m;
+        return decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsed) ? parsed : 0m;
     }
 
     private static string ReadSpiritName(XElement spirit)

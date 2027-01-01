@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Tools;
@@ -73,8 +74,8 @@ public sealed class DataExportService : IDataExportService
             string displayName = string.IsNullOrWhiteSpace(name) ? alias : name;
             string metatype = root?.Element("metatype")?.Value ?? string.Empty;
             string buildMethod = root?.Element("buildmethod")?.Value ?? string.Empty;
-            decimal karma = decimal.TryParse(root?.Element("karma")?.Value, out decimal parsedKarma) ? parsedKarma : 0m;
-            decimal nuyen = decimal.TryParse(root?.Element("nuyen")?.Value, out decimal parsedNuyen) ? parsedNuyen : 0m;
+            decimal karma = decimal.TryParse(root?.Element("karma")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsedKarma) ? parsedKarma : 0m;
+            decimal nuyen = decimal.TryParse(root?.Element("nuyen")?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsedNuyen) ? parsedNuyen : 0m;
             bool created = bool.TryParse(root?.Element("created")?.Value, out bool parsedCreated) && parsedCreated;
 
             return new CharacterFileSummary(

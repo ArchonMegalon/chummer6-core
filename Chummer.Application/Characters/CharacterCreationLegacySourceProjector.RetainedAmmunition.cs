@@ -189,13 +189,23 @@ public static partial class CharacterCreationLegacySourceProjector
     {
         // Caller-supplied witnesses cannot become live source authority.
         item = item with { Ammunition = null };
-        if (!TryReadCareerGearSourceShape(item, out var source, out _)
+        if (!MayContainCareerAmmunitionMetadata(item.SourceXml)
+            || !TryReadCareerGearSourceShape(item, out var source, out _)
             || string.IsNullOrEmpty(ReadOptionalScalar(source!, "ammoforweapontype"))) return item;
         if (!context.TryResolveCreationLoadoutAuthority(out var loadout)
             || !TryReadRetainedCareerAmmunition(item, loadout, out _)) return item;
         string type = ReadOptionalScalar(source!, "ammoforweapontype")!;
         return item with { Ammunition = new(loadout.AuthorityDigest, CareerAmmunitionWitnesses(loadout, type)) };
     }
+
+    // ReadOptionalScalar requires the exact unqualified, case-sensitive element
+    // name. TryReadCareerGearSourceShape rejects namespaces and prohibits DTDs,
+    // so accepted metadata must contain this literal opening prefix. This is
+    // only a negative filter: comments, near-matches and malformed XML still
+    // need the existing parser and every authority check when the prefix occurs.
+    private static bool MayContainCareerAmmunitionMetadata(string? xml)
+        => xml is { Length: > 0 and <= CharacterCreationGearRules.MaximumSourceNodeLength }
+            && xml.Contains("<ammoforweapontype", StringComparison.Ordinal);
 
     private static IReadOnlyList<CharacterCreationLoadoutCatalogOption> CareerAmmunitionWitnesses(
         CharacterCreationLoadoutAuthority loadout, string type)
@@ -218,7 +228,8 @@ public static partial class CharacterCreationLegacySourceProjector
             if (context is not IRangedLoadoutSource source) return BindCareerAmmunitionSource(item, context);
 
             item = item with { Ammunition = null };
-            if (!TryReadCareerGearSourceShape(item, out var xml, out _)
+            if (!MayContainCareerAmmunitionMetadata(item.SourceXml)
+                || !TryReadCareerGearSourceShape(item, out var xml, out _)
                 || string.IsNullOrEmpty(ReadOptionalScalar(xml!, "ammoforweapontype"))) return item;
 
             // Repeat current-source admission for EVERY row, including a cache hit.

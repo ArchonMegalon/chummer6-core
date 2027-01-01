@@ -1553,6 +1553,30 @@ public partial class WorkspaceServiceTests
     }
 
     [TestMethod]
+    public void Export_stops_before_building_sections_when_the_resolved_codec_rejects_the_payload()
+    {
+        InMemoryWorkspaceStore store = new();
+        CharacterWorkspaceId id = store.Create(new WorkspaceDocument(
+            PayloadEnvelope: new WorkspacePayloadEnvelope(
+                RulesetId: "sr6",
+                SchemaVersion: 0,
+                PayloadKind: string.Empty,
+                Payload: "<invalid-export/>"),
+            Format: WorkspaceDocumentFormat.NativeXml));
+        RecordingWorkspaceCodec codec = new();
+        WorkspaceService service = new(store, new RulesetWorkspaceCodecResolver([codec]), new WorkspaceImportRulesetDetector());
+
+        CommandResult<WorkspaceExportReceipt> result = service.Export(id);
+
+        Assert.IsFalse(result.Success);
+        Assert.AreEqual(WorkspaceOperationOutcome.Corrupt, result.OperationOutcome);
+        Assert.IsNull(result.Value);
+        Assert.IsNotNull(codec.LastValidationEnvelope);
+        Assert.AreEqual("<invalid-export/>", codec.LastValidationEnvelope.Payload);
+        Assert.IsNull(codec.LastExportEnvelope);
+    }
+
+    [TestMethod]
     public void Export_builds_receipt_from_ruleset_codec_sections()
     {
         InMemoryWorkspaceStore store = new();
@@ -1571,6 +1595,7 @@ public partial class WorkspaceServiceTests
         Assert.IsTrue(result.Success);
         Assert.IsNotNull(result.Value);
         Assert.IsNotNull(codec.LastExportEnvelope);
+        Assert.AreEqual(codec.LastExportEnvelope, codec.LastValidationEnvelope);
         Assert.AreEqual("sr6", codec.LastExportEnvelope.RulesetId);
         Assert.AreEqual(7, codec.LastExportEnvelope.SchemaVersion);
         Assert.AreEqual("sr6/custom-payload", codec.LastExportEnvelope.PayloadKind);
@@ -1665,6 +1690,8 @@ public partial class WorkspaceServiceTests
 
         Assert.IsTrue(result.Success);
         Assert.IsNotNull(result.Value?.Portability);
+        Assert.IsNotNull(codec.LastExportEnvelope);
+        Assert.AreEqual(codec.LastExportEnvelope, codec.LastValidationEnvelope);
         Assert.AreEqual(WorkspacePortabilityCompatibilityStates.CompatibleWithWarnings, result.Value.Portability.CompatibilityState);
         Assert.AreEqual(WorkspacePortabilityLossStates.BoundedLoss, result.Value.Portability.Loss?.State);
         CollectionAssert.AreEqual(new[] { "contacts" }, result.Value.Portability.Loss?.AffectedSections?.ToArray());
@@ -2039,6 +2066,8 @@ public partial class WorkspaceServiceTests
 
         public WorkspacePayloadEnvelope? LastExportEnvelope { get; private set; }
 
+        public WorkspacePayloadEnvelope? LastValidationEnvelope { get; private set; }
+
         public WorkspacePayloadEnvelope WrapImport(string rulesetId, WorkspaceImportDocument document)
         {
             return new WorkspacePayloadEnvelope(
@@ -2126,7 +2155,12 @@ public partial class WorkspaceServiceTests
 
         public CharacterValidationResult Validate(WorkspacePayloadEnvelope envelope)
         {
-            throw new NotSupportedException();
+            LastValidationEnvelope = envelope;
+            bool valid = envelope.RulesetId == RulesetId
+                && envelope.SchemaVersion == SchemaVersion
+                && envelope.PayloadKind == PayloadKind
+                && envelope.Payload == "<codec-export/>";
+            return new CharacterValidationResult(valid, []);
         }
 
         public WorkspacePayloadEnvelope UpdateMetadata(WorkspacePayloadEnvelope envelope, UpdateWorkspaceMetadata command)

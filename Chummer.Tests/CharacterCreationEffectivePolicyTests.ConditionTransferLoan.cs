@@ -747,11 +747,13 @@ public sealed partial class CharacterCreationEffectivePolicyTests
         }
     }
 
-    private sealed class ConditionTransferLoanEvaluations : IDisposable
+    internal sealed class ConditionTransferLoanEvaluations : IDisposable
     {
         private readonly ActivityListener listener;
         internal int Count { get; private set; }
-        internal ConditionTransferLoanEvaluations(Action? beforeEvaluation = null, Action? afterEvaluation = null)
+        internal int ReadmissionCount { get; private set; }
+        internal ConditionTransferLoanEvaluations(Action? beforeEvaluation = null, Action? afterEvaluation = null,
+            bool countReadmission = false)
         {
             int thread = Environment.CurrentManagedThreadId;
             listener = new ActivityListener
@@ -762,6 +764,12 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 {
                     if (Environment.CurrentManagedThreadId != thread || activity.OperationName != "admission-evaluate") return;
                     ++Count;
+                    // Count only evaluations inside proposed-record readmission,
+                    // independently of the outer reads and publication fences.
+                    if (countReadmission && new StackTrace().GetFrames().Any(frame => frame.GetMethod() is { } method
+                        && method.DeclaringType == typeof(CharacterCurrentRuleEnvironmentExecution)
+                        && method.Name == "ReadmitProposedCurrentEnvironmentCore"))
+                        ++ReadmissionCount;
                     try { beforeEvaluation?.Invoke(); }
                     catch
                     {

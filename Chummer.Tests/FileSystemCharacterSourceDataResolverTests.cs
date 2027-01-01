@@ -3165,6 +3165,92 @@ public sealed class FileSystemCharacterSourceDataResolverTests
         Assert.AreEqual(1, resolver.LastSourceInputSnapshotDiagnostics!.LoadoutProjectionCount);
     }
 
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Immutable_retained_ranged_catalog_preserves_ammunition_bindings_and_refusals(bool warmThroughRetained)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLoadout6031Fixture(root);
+            var live = new FileSystemCharacterSourceDataResolver(
+                new FileSystemContentOverlayCatalogService(root, root, null), null, false);
+            using var liveReads = live.CreateValidatedReadScope();
+            string xml = CharacterXml();
+            var liveContext = liveReads.TryCreateContext(xml)!;
+            var expected = ReadRetainedLoadout(liveContext);
+            var liveRanged = (IRangedLoadoutSource)liveContext;
+            Assert.IsNotNull(liveRanged.ResolveRangedCatalog());
+            Guid ammoId = Guid.Parse("785e7b5d-b7a5-413f-9113-b833f098be97");
+            var ammo = new CharacterCareerGearPurchaseSource(ammoId, "Ammo: Regular Ammo", "SR5",
+                $"<gear><id>{ammoId}</id><name>Ammo: Regular Ammo</name><category>Ammunition</category>"
+                + "<rating>0</rating><source>SR5</source><page>434</page><avail>2R</avail><cost>20</cost>"
+                + "<costfor>10</costfor><ammoforweapontype>gun</ammoforweapontype></gear>",
+                expected.SourceDigest, expected.ProfileDigest, expected.SourceDigest);
+            var expectedAmmo = CharacterCreationLegacySourceProjector.BindCareerAmmunitionSource(ammo, liveContext);
+            Assert.IsNotNull(expectedAmmo.Ammunition);
+            Assert.IsTrue(liveReads.TryCaptureRuleSources(xml, out var capture));
+            Assert.IsNotNull(capture);
+            var replay = (FileSystemCharacterSourceDataResolver)capture.CreateReplayResolver();
+            using var retainedReads = replay.CreateValidatedReadScope();
+            var context = retainedReads.TryCreateContext(xml)!;
+            Assert.IsNotNull(context);
+            Assert.AreEqual(0, replay.LastSourceInputSnapshotDiagnostics!.LoadoutProjectionCount);
+            var ranged = (IRangedLoadoutSource)context;
+            CharacterCreationLoadoutAuthority warmed;
+            if (warmThroughRetained)
+                Assert.IsTrue(((IRetainedCurrentLoadoutSource7956)context)
+                    .TryResolveRetainedLoadoutAuthority7956(out warmed));
+            else
+            {
+                var cold = ranged.ResolveRangedCatalog();
+                Assert.IsNotNull(cold);
+                warmed = cold.Authority;
+            }
+            string expectedJson = System.Text.Json.JsonSerializer.Serialize(expected);
+            Assert.AreEqual(expectedJson, System.Text.Json.JsonSerializer.Serialize(warmed));
+            var detached = ReadRetainedLoadout(context);
+            Assert.AreNotSame(warmed.Options, detached.Options);
+            PoisonRetainedLoadout(detached);
+            int cacheHits = replay.LastSourceInputSnapshotDiagnostics!.CacheHitCount;
+            var catalog = ranged.ResolveRangedCatalog();
+            Assert.IsNotNull(catalog, "A retained-authority warmup must also return the ranged catalog.");
+            Assert.AreSame(warmed, catalog.Authority);
+            Assert.AreSame(catalog, ranged.ResolveRangedCatalog());
+            Assert.AreEqual(expectedJson, System.Text.Json.JsonSerializer.Serialize(catalog.Authority));
+            Assert.IsTrue(((System.Collections.IList)catalog.Authority.Options).IsReadOnly);
+
+            var binding = new CharacterCreationLegacySourceProjector.CareerAmmunitionCatalog();
+            var first = binding.Bind(ammo, context);
+            var second = binding.Bind(ammo, context);
+            Assert.IsNotNull(first.Ammunition);
+            Assert.IsNotNull(second.Ammunition);
+            Assert.AreEqual("Heavy Pistols", first.Ammunition.CategoryWitnesses.Single().Category);
+            Assert.AreSame(first.Ammunition.CategoryWitnesses, second.Ammunition.CategoryWitnesses);
+            Assert.AreEqual(CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(expectedAmmo),
+                CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(first));
+            Assert.AreEqual(CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(first),
+                CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(second));
+            Assert.IsNull(binding.Bind(first with { ProfileDigest = CharacterCreationLoadoutRules.Compute("other") },
+                context).Ammunition);
+            Assert.IsNull(binding.Bind(first with { SourceXml = first.SourceXml.Replace(">gun<", ">invalid<") },
+                context).Ammunition);
+            Assert.AreEqual(cacheHits, replay.LastSourceInputSnapshotDiagnostics!.CacheHitCount,
+                "Warm immutable ranged reads must not repeat source-input lookups for each ammunition row.");
+            Assert.AreEqual(1, replay.LastSourceInputSnapshotDiagnostics.LoadoutProjectionCount);
+
+            File.AppendAllText(Path.Combine(root, "data", "weapons.xml"), "\n");
+            Assert.IsNull(liveRanged.ResolveRangedCatalog(), "Live ranged reads must still observe source drift.");
+            Assert.IsNull(binding.Bind(first, liveContext).Ammunition,
+                "Previously supplied ammunition witnesses cannot survive refused source admission.");
+            Assert.AreSame(catalog, ranged.ResolveRangedCatalog(), "The private capture owns its original bytes.");
+            Assert.AreEqual(CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(expectedAmmo),
+                CharacterCreationLegacySourceProjector.CareerAmmunitionDigest(binding.Bind(ammo, context)));
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
     // Retained343 proposal: authored only; execution belongs to the controller.
     [TestMethod]
     [DataRow(SettingsId)]

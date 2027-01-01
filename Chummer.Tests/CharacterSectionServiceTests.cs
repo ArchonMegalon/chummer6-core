@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -1134,6 +1135,39 @@ public class CharacterSectionServiceTests
         Assert.IsGreaterThan(0m, section.Nuyen);
         Assert.IsGreaterThanOrEqualTo(0m, section.Karma);
         Assert.IsGreaterThan(0m, section.TotalEssence);
+    }
+
+    [TestMethod]
+    [DataRow("de-DE")]
+    [DataRow("de-AT")]
+    [DataRow("en-US")]
+    public void ParseProgress_and_overview_read_persisted_decimals_invariantly(string cultureName)
+    {
+        CultureInfo originalCulture = CultureInfo.CurrentCulture;
+        CultureInfo originalUiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(cultureName);
+            CultureInfo.CurrentUICulture = CultureInfo.CurrentCulture;
+            const string xml = "<character><karma>12.25</karma><nuyen>3400.50</nuyen><startingnuyen>3400.50</startingnuyen><totaless>5.75</totaless></character>";
+            var service = new CharacterSectionService();
+
+            foreach (CharacterProgressSection progress in new[] { service.ParseProgress(xml), service.ParseOverview(xml).Progress })
+            {
+                Assert.AreEqual(3400.50m, progress.Nuyen);
+                Assert.AreEqual(3400.50m, progress.StartingNuyen);
+                Assert.AreEqual(12.25m, progress.Karma);
+                Assert.AreEqual(5.75m, progress.TotalEssence);
+            }
+
+            Assert.AreEqual(0m, service.ParseProgress("<character><nuyen>3400,50</nuyen></character>").Nuyen,
+                "Persisted currency must not fall back to localized decimal or grouping conventions.");
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            CultureInfo.CurrentUICulture = originalUiCulture;
+        }
     }
 
     [TestMethod]
