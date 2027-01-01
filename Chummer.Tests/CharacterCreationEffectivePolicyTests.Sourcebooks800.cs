@@ -331,6 +331,16 @@ public sealed partial class CharacterCreationEffectivePolicyTests
                 else { changed = new XElement(gear); changed.SetElementValue("source", "NOVEL800"); }
                 new XDocument(new XElement("chummer", new XElement("gears", changed)))
                     .Save(Path.Combine(directory, selected ? "amend_gear.xml" : "gear.sourcebooks800.xml"));
+                // New families must be discovered from both effective XML and selected
+                // custom files, with ordinal identity for both halves of each pair.
+                XElement Entry800(string entry, string name) => new(entry,
+                    new XElement("name", name), new XElement("source", "NOVEL800"));
+                new XDocument(new XElement("chummer",
+                    new XElement("inventory800", Entry800("entry", "Name800"), Entry800("Entry", "EntryCase800")),
+                    new XElement("Inventory800", Entry800("entry", "ContainerCase800")),
+                    new XElement("ignored800", new XElement("wrapper",
+                        new XElement(XName.Get("source", "urn:shape800"), "UNKNOWN800")))))
+                    .Save(Path.Combine(directory, selected ? "custom_inventory800_gear.xml" : "gear.inventory800.xml"));
                 EditProfile800(root, profile =>
                 {
                     profile.Element("books")!.Add(new XElement("book", "NOVEL800"));
@@ -347,14 +357,61 @@ public sealed partial class CharacterCreationEffectivePolicyTests
             prepared.Execution.ExportPrivateInputs(), prepared.Inputs.RuleSourceCaptureDigest!, out var capture));
         var result = capture!.CreateExecutionResolution()!.ConsumeSourcebookSelection(prepared.Inputs, request)!;
         Assert.IsTrue(result.EnabledBooks.Any(book => book.Code == "NOVEL800"));
-        Assert.IsTrue(result.Scopes.Single(scope => scope.Identity.Scope == "gear").Decisions
-            .Any(row => row.SourceBook == "NOVEL800" && row.Eligible));
+        Assert.AreEqual(4, result.Scopes.Single(scope => scope.Identity.Scope == "gear").Decisions
+            .Count(row => row.SourceBook == "NOVEL800" && row.Eligible));
         Directory.Delete(Path.Combine(context.Directory, "source"), recursive: true);
         Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
             prepared.Execution.ExportPrivateInputs(), prepared.Inputs.RuleSourceCaptureDigest!, out var cold));
         var replay = cold!.CreateExecutionResolution()!.ConsumeSourcebookSelection(prepared.Inputs, request)!;
         Assert.AreEqual(result.SelectionDigest, replay.SelectionDigest);
         Assert.AreEqual(result.ProjectionDigest, replay.ProjectionDigest);
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Sourcebooks800_inventory_rejects_unaddressable_source_shapes_in_effective_and_custom_xml(bool selected)
+    {
+        using var context = Ready800.Create(includeGearReview: true,
+            beforeDrafts: selected ? character => character.Add(new XElement("customdatadirectorynames",
+                new XElement("directoryname", "shape800"))) : null,
+            prepareSource: root =>
+            {
+                if (!selected) return;
+                string directory = Path.Combine(root, "customdata", "shape800");
+                Directory.CreateDirectory(directory);
+                new XDocument(new XElement("chummer")).Save(Path.Combine(directory, "custom_gear.xml"));
+                EditProfile800(root, profile =>
+                {
+                    profile.SetElementValue("customdatadirectorynames", null);
+                    profile.Add(new XElement("customdatadirectorynames", new XElement("customdatadirectoryname",
+                        new XElement("directoryname", "shape800"), new XElement("order", 0), new XElement("enabled", "True"))));
+                });
+            });
+        string xml = context.Store.Get(context.WorkspaceId).Value!.Document.Content;
+        var producer = (ICharacterCreationRuleSourceCapture)context.Resolver;
+        Assert.IsTrue(producer.TryCaptureSourcebookRuleSources(xml, out _));
+        string root = Path.Combine(context.Directory, "source");
+        string path = selected ? Path.Combine(root, "customdata", "shape800", "custom_gear.xml")
+            : Path.Combine(root, "data", "gear.xml");
+        string baseline = File.ReadAllText(path);
+        XNamespace ns = "urn:shape800";
+        foreach (var malformed in new[]
+        {
+            new XElement("chummer", new XElement("source", "SR5")),
+            new XElement("chummer", new XElement("extras", new XElement("source", "SR5"))),
+            new XElement("chummer", new XElement("extras", new XElement("wrapper",
+                new XElement("nested", new XElement("source", "SR5"))))),
+            new XElement("chummer", new XElement("extras", new XElement("wrapper",
+                new XElement(ns + "id", "id800"), new XElement(ns + "name", "Name800"),
+                new XElement("nested", new XElement("source", "SR5")))))
+        })
+        {
+            var document = XDocument.Parse(baseline, LoadOptions.PreserveWhitespace);
+            document.Root!.Add(malformed.Elements());
+            document.Save(path);
+            Assert.IsFalse(producer.TryCaptureSourcebookRuleSources(xml, out _), malformed.ToString());
+        }
     }
 
     [TestMethod]

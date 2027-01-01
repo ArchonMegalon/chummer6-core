@@ -258,10 +258,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     if (!TryLoadEffectiveDocument(_catalog, file, out var document) || document?.Root is null
                         || !TryComputeEffectiveInputDigest(_catalog, file, out var digest))
                         throw RetainedCharacterRuleSourceInputs.Rejected();
-                    ValidateFilterShape800(document.Root);
-                    var shapes = document.Root.Elements().SelectMany(container => container.Elements()
-                        .Where(row => row.Element("id") is not null || row.Element("name") is not null || row.Element("source") is not null)
-                        .Select(row => (Container: container.Name.LocalName, Entry: row.Name.LocalName))).ToHashSet();
+                    var shapes = new HashSet<(string Container, string Entry)>();
+                    DiscoverFilterShapes800(document.Root, shapes);
                     foreach (var directory in _customDirectories)
                     foreach (var path in EnumerateSourceFiles(directory.Path, "*_" + file, SearchOption.AllDirectories))
                     {
@@ -269,11 +267,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                             Path.GetFileName(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) continue;
                         if (!TryLoadXml(path, out var custom) || custom?.Root is null)
                             throw RetainedCharacterRuleSourceInputs.Rejected();
-                        ValidateFilterShape800(custom.Root);
-                        foreach (var container in custom.Root.Elements())
-                        foreach (var row in container.Elements().Where(row => row.Element("id") is not null
-                            || row.Element("name") is not null || row.Element("source") is not null))
-                            shapes.Add((container.Name.LocalName, row.Name.LocalName));
+                        DiscoverFilterShapes800(custom.Root, shapes);
                     }
                     var choices = new List<P1244.Choice>();
                     var eligible = new List<string>();
