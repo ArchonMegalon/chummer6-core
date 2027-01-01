@@ -4,11 +4,16 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using Chummer.Application.Session;
+using Chummer.Application.Workspaces;
+using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Session;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Workspaces;
+using Chummer.Infrastructure.Xml;
+using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using static Chummer.Application.Session.SessionPlayEncoding;
 
@@ -16,6 +21,157 @@ namespace Chummer.Tests;
 
 public sealed partial class InitialEdgeTests
 {
+    [TestMethod]
+    public void Pending_native_transfer_portable_export_refusal_preserves_original_custody_without_replay()
+    {
+        using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
+            includeGearReview: true, includeNonEmptyPurchases: false);
+        var (store, saved, _) = CreateManualPistol(fixture, buyAmmunition: true,
+            buildMethod: CharacterCreationBuildMethods.Priority);
+        var owners = new ReadbackOwners1414();
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var journal = new FileSessionLedgerStore(fixture.Directory);
+            var resolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+                new ReadbackProfiles1601(), fixture.Resolver, new WorkspaceSessionPlaySource(store, fixture.Resolver));
+            var play = new DurableSessionPlayService(journal, resolver).WithOwnerLease(owners, stamp, lease!);
+            var initial = play.GetCharacterProjection(stamp.Owner, saved.Id.Value);
+            Assert.IsNull(initial.Failure, initial.Failure?.Code);
+            var frame = initial.Payload!.Overlay;
+            var ammunition = frame.Play!.Ammunition!;
+            var weapon = ammunition.Weapons.Single();
+            var reload = new SessionPatchRequest(frame.OverlayId, frame.BaseCharacterVersion,
+                [new("portable-pending-reload-event", frame.OverlayId, frame.BaseCharacterVersion,
+                    "portable-pending-device", stamp.Owner.NormalizedValue, 1, SessionPlayEventTypes.WeaponReload,
+                    new Dictionary<string, RulesetCapabilityValue>
+                    {
+                        ["weaponId"] = new("string", StringValue: weapon.WeaponId.ToString("D")),
+                        ["gearId"] = new("string", StringValue: ammunition.Inventory.Single().GearId.ToString("D")),
+                        ["feed"] = new("string", StringValue: weapon.Feeds.Single().Id),
+                        ["rounds"] = new("integer", IntegerValue: 6),
+                        ["kind"] = new("string", StringValue: nameof(SessionPlayAmmoTransferKind.Reload)),
+                        ["revision"] = new("string", StringValue: frame.Play.Weapons.Single().Revision),
+                        ["ammoRevision"] = new("string", StringValue: ammunition.Revision)
+                    }, new DateTimeOffset(2080, 1, 1, 0, 0, 0, TimeSpan.Zero))]) { OperationId = "portable-pending-reload" };
+            var preview = play.PreviewCharacterAmmunition5701(stamp.Owner, saved.Id.Value, reload);
+            Assert.IsNull(preview.Failure, preview.Failure?.Code);
+            var reloaded = play.ConfirmCharacterAmmunition5701(stamp.Owner, saved.Id.Value, preview.Payload!, true);
+            Assert.IsNull(reloaded.Failure, reloaded.Failure?.Code);
+            Assert.AreEqual(6, reloaded.Payload!.Play!.Ammunition!.Weapons.Single().LoadedRounds);
+            Assert.AreEqual(reload.Events.Single().EventId, reloaded.Payload.Play.History.Single().EventId);
+
+            var canonical = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            var reviewed = play.ReviewConditionTransfer(stamp.Owner, saved.Id.Value, "portable-pending-transfer", canonical);
+            Assert.IsNull(reviewed.Failure, reviewed.Failure?.Code);
+            var review = reviewed.Payload!;
+            string recordPath = Directory.EnumerateFiles(fixture.Directory, saved.Id.Value + ".json",
+                SearchOption.AllDirectories).Single();
+            byte[] beforeCommit = File.ReadAllBytes(recordPath);
+            // This existing probe commits to the real file store, then loses only the response.
+            var interrupted = new CheckpointStoreProbe(canonical, allowFirstCommit: true);
+            var transferred = play.TransferCondition(stamp.Owner, saved.Id.Value, review, true, interrupted);
+            Assert.AreEqual("journal-io-recover-original-operation", transferred.Failure?.Code);
+            Assert.IsNull(transferred.Payload);
+            Assert.AreEqual(1, interrupted.CommitCount);
+            Assert.IsFalse(beforeCommit.SequenceEqual(File.ReadAllBytes(recordPath)));
+            var pending = journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers().Single());
+            Assert.IsNull(pending.Receipt);
+            Assert.AreEqual(review.OperationId, pending.Intent.Review.OperationId);
+            Assert.AreEqual(review.Digest, pending.Intent.Review.Digest);
+            string journalPath = Path.GetDirectoryName(Directory.EnumerateFiles(fixture.Directory, "origin.json",
+                SearchOption.AllDirectories).Single())!;
+            string durableBefore = SourceBytes();
+            var sourceBefore = store.WithCurrentRuleEnvironment(owners, stamp, saved.Id, (observed, _) => observed);
+            Assert.IsNotNull(sourceBefore.LocalHistory);
+            Assert.AreEqual(saved.ContentRevision + 1, sourceBefore.ContentRevision);
+            Assert.AreEqual(sourceBefore.ContentRevision, sourceBefore.SavedRevision);
+            var originalReceipt = sourceBefore.Document.AuxiliaryState.SessionConditionTransfers!.Single();
+            Assert.AreEqual(review.Digest, originalReceipt.Intent.Review.Digest);
+            string historyBefore = JsonSerializer.Serialize(journal.Inspect(stamp.Owner, saved.Id.Value,
+                reader => reader!.ReadOperations()));
+
+            // FileWorkspaceStore's ordinary-read guard refuses reference-bearing current environments.
+            // WorkspaceService.Export propagates that refusal: no portable receipt exists to import,
+            // and bypassing the guard with a fabricated document would not test persistence/custody.
+            using (var record = JsonDocument.Parse(File.ReadAllBytes(recordPath)))
+                Assert.AreEqual(JsonValueKind.Object, record.RootElement.GetProperty("RetainedRuleSources")
+                    .GetProperty("CurrentEnvironment").ValueKind);
+            AssertExportRefused(store);
+
+            var reopenedSource = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            var restartedJournal = new FileSessionLedgerStore(fixture.Directory);
+            var restartedResolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+                new ReadbackProfiles1601(), fixture.Resolver, new WorkspaceSessionPlaySource(reopenedSource, fixture.Resolver));
+            var restarted = new DurableSessionPlayService(restartedJournal, restartedResolver).WithOwnerLease(owners, stamp, lease!);
+            AssertExportRefused(reopenedSource);
+            var lookup = new CheckpointStoreProbe(new WorkspaceSessionConditionTransferStore(
+                reopenedSource, restartedResolver, owners, stamp, lease!), allowFirstCommit: false);
+            // Read the exact recoverable original without acknowledging the pending journal intent.
+            Assert.AreEqual(JsonSerializer.Serialize(originalReceipt), JsonSerializer.Serialize(
+                lookup.Lookup(stamp.Owner, saved.Id.Value, review.OperationId)));
+            Assert.AreEqual(1, lookup.LookupCount);
+            Assert.AreEqual(0, lookup.CommitCount);
+            var inspected = restarted.InspectConditionTransfer(stamp.Owner, saved.Id.Value, review.OperationId);
+            Assert.IsNull(inspected.Payload);
+            Assert.AreEqual("condition-transfer-requires-original-recovery", inspected.Failure?.Code);
+            Assert.AreEqual(review.OperationId, inspected.Failure?.OperationId);
+            Assert.AreEqual("condition-transfer-requires-original-recovery",
+                restarted.GetCharacterProjection(stamp.Owner, saved.Id.Value).Failure?.Code);
+            Assert.AreEqual("condition-transfer-requires-original-recovery",
+                restarted.ReviewConditionTransfer(stamp.Owner, saved.Id.Value, "portable-next-transfer", lookup).Failure?.Code);
+            Assert.AreEqual(JsonSerializer.Serialize(pending), JsonSerializer.Serialize(restartedJournal.Inspect(
+                stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers().Single())));
+            Assert.AreEqual(historyBefore, JsonSerializer.Serialize(restartedJournal.Inspect(
+                stamp.Owner, saved.Id.Value, reader => reader!.ReadOperations())));
+            Assert.AreEqual(JsonSerializer.Serialize(sourceBefore), JsonSerializer.Serialize(
+                reopenedSource.WithCurrentRuleEnvironment(owners, stamp, saved.Id, (observed, _) => observed)));
+            Assert.AreEqual(durableBefore, SourceBytes(), "Refused export must retain original record, receipt, slot, origin and journal bytes.");
+            Assert.AreEqual(1, interrupted.CommitCount);
+            Assert.AreEqual(0, interrupted.LookupCount);
+            Assert.AreEqual(1, lookup.LookupCount);
+            Assert.AreEqual(0, lookup.CommitCount);
+
+            void AssertExportRefused(FileWorkspaceStore workspace)
+            {
+                var read = workspace.Get(stamp.Owner, saved.Id);
+                Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, read.Outcome);
+                Assert.IsFalse(read.Success);
+                Assert.IsNull(read.Value);
+                var exported = PortableService(workspace).Export(stamp.Owner, saved.Id);
+                Assert.IsFalse(exported.Success);
+                Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, exported.OperationOutcome);
+                Assert.AreEqual("Workspace storage is unavailable.", exported.Error);
+                Assert.IsNull(exported.Value, "Refusal must not issue portable bytes or recipient replay authority.");
+                var service = PortableService(workspace);
+                var downloaded = service.Download(stamp.Owner, saved.Id);
+                Assert.IsFalse(downloaded.Success);
+                Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, downloaded.OperationOutcome);
+                Assert.AreEqual("Workspace storage is unavailable.", downloaded.Error);
+                Assert.IsNull(downloaded.Value, "Refusal must not issue native bytes across retained source custody.");
+                Assert.AreEqual(durableBefore, SourceBytes(), "Refused native download must preserve original custody bytes.");
+                // Use the exact original document and matching revision, rather than a stale or fabricated candidate.
+                var replaced = service.ReplaceWorkspaceDocument(stamp.Owner, saved.Id,
+                    sourceBefore.ContentRevision, sourceBefore.Document);
+                Assert.IsFalse(replaced.Success);
+                Assert.AreEqual(WorkspaceOperationOutcome.Unavailable, replaced.OperationOutcome);
+                Assert.AreEqual("Workspace storage is unavailable.", replaced.Error);
+                Assert.IsNull(replaced.Value, "Refusal must not issue a replacement revision receipt.");
+                Assert.AreEqual(durableBefore, SourceBytes(), "Refused replacement must preserve original custody bytes.");
+            }
+
+            string SourceBytes() => string.Join("\n", Directory.EnumerateFiles(journalPath)
+                .Concat([recordPath, recordPath + ".condition-originals.v1.json", recordPath + ".slot"])
+                .Order(StringComparer.Ordinal).Select(path => path + ":" + Convert.ToBase64String(File.ReadAllBytes(path))));
+        }
+
+        WorkspaceService PortableService(IWorkspaceStore workspace) => new(workspace,
+            new RulesetWorkspaceCodecResolver([new Sr5WorkspaceCodec(fixture.Queries,
+                new XmlCharacterSectionQueries(new CharacterSectionService()),
+                new XmlCharacterMetadataCommands(new CharacterFileService()))]), new WorkspaceImportRulesetDetector());
+    }
+
     [TestMethod]
     public void Condition_failure_before_prepare_leaves_the_identity_unused()
     {

@@ -1,7 +1,11 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Security.Cryptography;
+using System.Xml.Linq;
+using Chummer.Application.Characters;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
@@ -11,6 +15,96 @@ namespace Chummer.Tests;
 
 public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
 {
+    [TestMethod]
+    public void CareerSettings10884_de_DE_fractional_balance_survives_paid_gear_and_fresh_store_read()
+    {
+        var originalCulture = CultureInfo.CurrentCulture;
+        var originalUiCulture = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("de-DE");
+            using var f = new SavedRunner(false, createImport: sources =>
+            {
+                // Set the initial import, before the fixture persists or captures it.
+                var character = XElement.Parse(CreatePriorityImport10101(sources));
+                character.Element("nuyen")!.Value = 3400.50m.ToString(CultureInfo.InvariantCulture);
+                return character.ToString(SaveOptions.DisableFormatting);
+            }, nativeDisplayEnvelope: true,
+                owner: new OwnerScope("install-account-v1:" + new string('a', 64)));
+
+            f.Reopen();
+            var before = f.ReadCurrent();
+            var beforeXml = XElement.Parse(before.Document.Content);
+            Assert.AreEqual("3400.50", beforeXml.Element("nuyen")!.Value);
+            Assert.AreEqual(before.ContentRevision, before.SavedRevision);
+            Assert.AreEqual(0, before.Document.AuxiliaryState.CharacterCareerGearPurchaseReceipts?.Count ?? 0);
+            var service = new WorkspaceCharacterCareerGearPurchaseService(f.Store, f.Resolver(), f.Owners);
+            var request = new CharacterCareerGearPurchaseRequest(f.Id, Guid.NewGuid(),
+                Guid.Parse("22222222-2222-2222-2222-222222222222"), 0, 1m,
+                new DateTime(2026, 11, 26, 12, 0, 0, DateTimeKind.Unspecified));
+            var result = service.Preview(f.Owners.Current, request);
+            Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Available, result.Outcome);
+            var preview = result.Preview!;
+            Assert.AreEqual(3400.50m, preview.Quote.NuyenBefore);
+            Assert.AreEqual(10m, preview.Quote.UnitCost);
+            Assert.AreEqual(10m, preview.Quote.TotalCost);
+            Assert.AreEqual(3390.50m, preview.Quote.NuyenAfter);
+            Assert.AreEqual(f.Owners.Current.NormalizedValue, preview.Command.Binding.OwnerId);
+            Assert.AreEqual(preview.PreviewDigest, preview.Command.ExpectedPreviewDigest);
+            Assert.IsFalse(preview.Command.ExplicitlyConfirmed);
+            Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Conflict,
+                service.Commit(f.Owners.Current, preview.Command).Outcome);
+            Assert.AreEqual(before.Document.Content, f.ReadCurrent().Document.Content);
+
+            var command = preview.Command with { ExplicitlyConfirmed = true };
+            var paid = service.Commit(f.Owners.Current, command);
+            Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Applied, paid.Outcome);
+            Assert.IsNotNull(paid.Receipt);
+            var committed = paid.Receipt!;
+            Assert.IsTrue(CharacterCareerGearPurchaseTransaction.IsCoherent(committed));
+            string receipt = JsonSerializer.Serialize(committed);
+            AssertPurchase(f.ReadCurrent());
+
+            f.Reopen();
+            var reopened = f.ReadCurrent();
+            AssertPurchase(reopened);
+            var freshService = new WorkspaceCharacterCareerGearPurchaseService(f.Store, f.Resolver(), f.Owners);
+            var replay = freshService.Commit(f.Owners.Current, command);
+            Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Replayed, replay.Outcome);
+            Assert.AreEqual(receipt, JsonSerializer.Serialize(replay.Receipt));
+            Assert.AreEqual(reopened.Document.Content, f.ReadCurrent().Document.Content);
+            AssertPurchase(f.ReadCurrent());
+
+            void AssertPurchase(WorkspaceStoredDocument saved)
+            {
+                Assert.AreEqual(before.ContentRevision + 1, saved.ContentRevision);
+                Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+                Assert.IsTrue(CharacterCareerGearPurchaseTransaction.IsValidHistory(saved));
+                var xml = XElement.Parse(saved.Document.Content);
+                Assert.AreEqual("3390.50", xml.Element("nuyen")!.Value);
+                Assert.AreEqual(3390.50m, decimal.Parse(xml.Element("nuyen")!.Value, CultureInfo.InvariantCulture));
+                var expenses = xml.Element("expenses")!.Elements("expense").ToArray();
+                Assert.AreEqual((beforeXml.Element("expenses")?.Elements("expense").Count() ?? 0) + 1, expenses.Length);
+                var expense = expenses.Single(e => e.Element("guid")?.Value == committed.Quote.ExpenseId.ToString("D"));
+                Assert.AreEqual("Nuyen", expense.Element("type")!.Value);
+                Assert.AreEqual(-10m, decimal.Parse(expense.Element("amount")!.Value, CultureInfo.InvariantCulture));
+                Assert.AreEqual(committed.Quote.GearId.ToString("D"), expense.Element("undo")!.Element("objectid")!.Value);
+                Assert.AreEqual(1, xml.Element("gears")!.Elements("gear")
+                    .Count(g => g.Element("guid")?.Value == committed.Quote.GearId.ToString("D")));
+                var savedReceipt = saved.Document.AuxiliaryState.CharacterCareerGearPurchaseReceipts!.Single();
+                Assert.AreEqual(receipt, JsonSerializer.Serialize(savedReceipt));
+                Assert.AreEqual(committed.CharacterPayloadDigestAfter,
+                    CharacterCareerGearPurchaseTransaction.Hash(saved.Document.Content));
+            }
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = originalCulture;
+            CultureInfo.CurrentUICulture = originalUiCulture;
+        }
+    }
+
     [TestMethod]
     public void CareerSettings10884_paid_gear_exports_under_amend_and_rejects_unsafe_witnesses()
     {

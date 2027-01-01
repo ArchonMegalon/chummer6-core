@@ -656,6 +656,12 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             if (!validation.IsValid)
                 return validation;
 
+            // Native markers must agree with the exact envelope edition. Use
+            // structural detection so markerless legacy files remain valid and
+            // duplicate, conflicting or unknown declarations cannot be guessed.
+            if (envelope.PayloadKind is "sr4/chum4-xml" or "sr5/chum5-xml" or "sr6/chum6-xml")
+                ValidateCharacterXmlEdition(envelope.Payload, envelope.RulesetId);
+
             _ = codec.ParseSummary(envelope);
             _ = codec.BuildDownload(id, envelope, document.Format);
             return validation;
@@ -1083,11 +1089,9 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         return DownloadCore(ScopedStoreAccess(owner), id);
     }
 
-    private static bool TryBuildOutput(IRulesetWorkspaceCodec codec, WorkspaceDocument document,
-        ref WorkspacePayloadEnvelope envelope,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out DataExportBundle? bundle)
+    private static bool TryPrepareOutputEnvelope(IRulesetWorkspaceCodec codec, WorkspaceDocument document,
+        ref WorkspacePayloadEnvelope envelope)
     {
-        bundle = null;
         // A stored document can originate outside ImportCore. Only return a
         // portable native file when its codec, version and edition still agree.
         if (codec.PayloadKind == "sr6/chum6-xml")
@@ -1115,13 +1119,50 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             if (legacy)
                 envelope = envelope with { PayloadKind = codec.PayloadKind };
         }
-        bundle = codec.BuildExportBundle(envelope);
         return true;
     }
 
     private static CommandResult<T> InvalidOutput<T>() where T : class
         => new(Success: false, Value: null, Error: "The saved character does not match its edition.",
             OperationOutcome: WorkspaceOperationOutcome.Corrupt);
+
+    private static bool CanRecoverJsonLabelledSr6Progress(
+        IRulesetWorkspaceCodec codec, WorkspacePayloadEnvelope envelope, CharacterValidationResult validation)
+    {
+        // Keep the codec's historical JSON-label identity and structural gates.
+        // Only known progress diagnostics may bypass its full validation gate;
+        // missing required fields, invalid booleans and other failures cannot.
+        if (envelope.RulesetId != RulesetDefaults.Sr6
+            || envelope.SchemaVersion != codec.SchemaVersion
+            || envelope.PayloadKind != "sr6/chum6-xml"
+            || validation.IsValid || !validation.Issues.Any()
+            || validation.Issues.Any(issue => (issue.Code, issue.Path) switch
+            {
+                ("InvalidDecimal", "/character/karma" or "/character/nuyen") => false,
+                ("InvalidProgressDecimal", "/character/karma" or "/character/nuyen"
+                    or "/character/startingnuyen" or "/character/totaless") => false,
+                ("UnsupportedKarma", "/character/karma") => false,
+                _ => true
+            }))
+            return false;
+
+        try
+        {
+            if (WorkspaceRulesetDetection.ReadCharacterXmlMetadata(
+                    envelope.Payload, 64 * 1024 * 1024).RulesetId != RulesetDefaults.Sr6)
+                return false;
+            XElement root = XDocument.Parse(envelope.Payload.TrimStart('\uFEFF')).Root!;
+            return validation.Issues.All(issue =>
+            {
+                XElement[] nodes = root.Elements(issue.Path!["/character/".Length..]).Take(2).ToArray();
+                return nodes.Length == 1 && !nodes[0].HasElements;
+            });
+        }
+        catch (System.Xml.XmlException)
+        {
+            return false;
+        }
+    }
 
     private CommandResult<WorkspaceDownloadReceipt> DownloadCore(
         WorkspaceStoreAccess access,
@@ -1136,11 +1177,27 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         WorkspaceDocument document = stored.Document;
         WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        if (!TryBuildOutput(codec, document, ref envelope, out var bundle))
+        if (!TryPrepareOutputEnvelope(codec, document, ref envelope))
             return InvalidOutput<WorkspaceDownloadReceipt>();
+        // A native copy is also a repair path. Broken SR6 progress can throw
+        // during summary projection. Keep the native bytes and report the
+        // missing projections rather than inventing a usable character.
+        CharacterValidationResult? validation = codec.PayloadKind == "sr6/chum6-xml" ? codec.Validate(envelope) : null;
+        bool invalidProgress = validation is { IsValid: false };
+        WorkspaceDocumentFormat downloadFormat = document.Format;
+        if (invalidProgress && downloadFormat != WorkspaceDocumentFormat.NativeXml)
+        {
+            if (downloadFormat != WorkspaceDocumentFormat.Json
+                || !CanRecoverJsonLabelledSr6Progress(codec, envelope, validation!))
+                return InvalidOutput<WorkspaceDownloadReceipt>();
+            // Older HLO rows contain native XML under their source JSON label.
+            // Adapt only this output; never rewrite or reproject the saved data.
+            downloadFormat = WorkspaceDocumentFormat.NativeXml;
+        }
+        DataExportBundle? bundle = invalidProgress ? null : codec.BuildExportBundle(envelope);
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
         string receiptId = BuildReceiptId("download", id.Value, payloadSha256);
-        WorkspaceDownloadReceipt receipt = codec.BuildDownload(id, envelope, document.Format) with
+        WorkspaceDownloadReceipt receipt = codec.BuildDownload(id, envelope, downloadFormat) with
         {
             ReceiptId = receiptId,
             WorkflowDeterministicReceipt = BuildWorkflowDeterministicReceipt(
@@ -1181,8 +1238,15 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         WorkspaceDocument document = stored.Document;
         WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        if (!TryBuildOutput(codec, document, ref envelope, out var bundle))
+        if (!TryPrepareOutputEnvelope(codec, document, ref envelope))
             return InvalidOutput<WorkspaceExportReceipt>();
+        // Portable import requires full codec validation, including SR6 progress
+        // fields that a projection can omit. Apply the same gate to export after
+        // legacy envelope adaptation; native downloads remain available for repair.
+        if (!codec.Validate(envelope).IsValid)
+            return new(false, null, "Repair the saved character before portable export. You can download the native file.",
+                OperationOutcome: WorkspaceOperationOutcome.Corrupt);
+        DataExportBundle bundle = codec.BuildExportBundle(envelope);
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
         WorkspaceExportReceipt receipt = BuildExportReceipt(id, envelope.RulesetId,
             bundle with { NativeWorkspace = envelope }, payloadSha256, envelope.Payload);
@@ -1227,8 +1291,11 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         WorkspaceDocument document = stored.Document;
         WorkspacePayloadEnvelope envelope = ResolveEnvelope(document);
         IRulesetWorkspaceCodec codec = _workspaceCodecResolver.Resolve(envelope.RulesetId);
-        if (!TryBuildOutput(codec, document, ref envelope, out var bundle))
+        if (!TryPrepareOutputEnvelope(codec, document, ref envelope))
             return InvalidOutput<WorkspacePrintReceipt>();
+        if (codec.PayloadKind == "sr6/chum6-xml" && !codec.Validate(envelope).IsValid)
+            return InvalidOutput<WorkspacePrintReceipt>();
+        DataExportBundle bundle = codec.BuildExportBundle(envelope);
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(envelope.Payload));
         CharacterSheetDerivedSection? doseReview = null;
         if (envelope.RulesetId == "sr5"
@@ -1928,14 +1995,14 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
         string receiptId,
         CharacterWorkspaceId id,
         string rulesetId,
-        DataExportBundle bundle,
+        DataExportBundle? bundle,
         string payload)
     {
         string payloadSha256 = ComputeSha256(Encoding.UTF8.GetBytes(payload));
         WorkspaceNoteFieldSummary noteSummary = BuildNoteFieldSummary(payload);
-        bool hasProgress = bundle.Progress is not null;
-        bool hasContacts = bundle.Contacts is not null;
-        bool hasLifestyles = bundle.Lifestyles is not null;
+        bool hasProgress = bundle?.Progress is not null;
+        bool hasContacts = bundle?.Contacts is not null;
+        bool hasLifestyles = bundle?.Lifestyles is not null;
         bool hasNotesSurface = noteSummary.Parsed;
         string[] coveredWorkflowRouteIds = CanonicalWorkflowRouteIds
             .Where(routeId => routeId switch
@@ -1970,9 +2037,9 @@ public sealed partial class WorkspaceService : IWorkspaceService, IWorkspaceCurr
             RulesetId: RulesetDefaults.NormalizeOptional(rulesetId) ?? string.Empty,
             WorkflowStatePosture: workflowStatePosture,
             CoveragePercent: coveragePercent,
-            InitiateGrade: bundle.Progress?.InitiateGrade ?? 0,
-            ContactCount: bundle.Contacts?.Count ?? 0,
-            LifestyleCount: bundle.Lifestyles?.Count ?? 0,
+            InitiateGrade: bundle?.Progress?.InitiateGrade ?? 0,
+            ContactCount: bundle?.Contacts?.Count ?? 0,
+            LifestyleCount: bundle?.Lifestyles?.Count ?? 0,
             CoveredWorkflowRouteIds: coveredWorkflowRouteIds,
             MissingWorkflowRouteIds: missingWorkflowRouteIds,
             HasNotesField: noteSummary.HasNotesField,

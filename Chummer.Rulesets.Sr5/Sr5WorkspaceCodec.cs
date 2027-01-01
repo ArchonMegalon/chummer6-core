@@ -4,6 +4,7 @@ using Chummer.Contracts.Api;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Workspaces;
+using System.Globalization;
 using System.Xml.Linq;
 
 namespace Chummer.Rulesets.Sr5;
@@ -356,7 +357,7 @@ public sealed class Sr5WorkspaceCodec : IRulesetWorkspaceCodec
         => int.TryParse(value, out int parsed) ? parsed : 0;
 
     private static decimal ParseDecimal(string value)
-        => decimal.TryParse(value, out decimal parsed) ? parsed : 0m;
+        => decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out decimal parsed) ? parsed : 0m;
 
     private static bool ParseBool(string value)
         => bool.TryParse(value, out bool parsed) && parsed;
