@@ -529,7 +529,7 @@ public static partial class CharacterSheetDerivedQuery
                 ? CharacterModularCyberware.ConditionMonitorOwners(xml, root, resolver) : null;
             cancellationToken.ThrowIfCancellationRequested();
             var authority = CharacterSheetOwnerGraph.Resolve(root, context, sourceChecks, metatype, settings, metatypeOwnerId,
-                out traitEvidence, priorityGrants, modules, monitorOwners);
+                out traitEvidence, priorityGrants, modules, monitorOwners, cancellationToken);
             // Source evidence remains the complete raw source above. Only the
             // established arithmetic consumers receive the observed numeric view.
             cancellationToken.ThrowIfCancellationRequested();

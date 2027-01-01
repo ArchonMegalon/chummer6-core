@@ -11,7 +11,11 @@ namespace Chummer.Application.Session;
 public sealed partial class DurableSessionPlayService(ISessionPlayStore store, ISessionPlayAuthorityResolver authority)
 {
     public SessionApiResult<SessionDashboardProjection> GetCharacterProjection(OwnerScope owner, string characterId)
-        => GetCharacterProjection(owner, characterId, null);
+        => GetCharacterProjection(owner, characterId, null, CancellationToken.None);
+
+    public SessionApiResult<SessionDashboardProjection> GetCharacterProjection(OwnerScope owner, string characterId,
+        CancellationToken cancellationToken)
+        => GetCharacterProjection(owner, characterId, null, cancellationToken);
 
     // Recovery displays live and canonical condition from the same admitted observation.
     // The binding is display data, never a reusable write admission or owner lease.
@@ -19,21 +23,24 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
         out SessionConditionTransferBinding? canonical)
     {
         SessionConditionTransferBinding? observed = null;
-        var result = GetCharacterProjection(owner, characterId, value => observed = value);
+        var result = GetCharacterProjection(owner, characterId, value => observed = value, CancellationToken.None);
         canonical = result.Failure is null ? observed : null;
         return result;
     }
 
     private SessionApiResult<SessionDashboardProjection> GetCharacterProjection(OwnerScope owner, string characterId,
-        Action<SessionConditionTransferBinding>? observe)
-        => Guard(() => store.Execute(owner, characterId, tx =>
-            ProjectCharacter(tx, owner, characterId, observe, refreshUnused: true, out _)));
+        Action<SessionConditionTransferBinding>? observe, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return Guard(() => store.Execute(owner, characterId, tx =>
+            ProjectCharacter(tx, owner, characterId, observe, refreshUnused: true, out _, cancellationToken)));
+    }
 
     private SessionDashboardProjection ProjectCharacter(ISessionPlayTransaction tx, OwnerScope owner,
         string characterId, Action<SessionConditionTransferBinding>? observe, bool refreshUnused,
-        out SessionPlayOrigin origin)
+        out SessionPlayOrigin origin, CancellationToken cancellationToken = default)
     {
-        origin = Origin(tx, owner, characterId, out var current, refreshUnused, observe);
+        origin = Origin(tx, owner, characterId, out var current, refreshUnused, observe, cancellationToken: cancellationToken);
         var operations = tx.ReadOperations();
         var pending = operations.LastOrDefault(o => o.Result is null);
         if (pending is not null) throw new SessionPlayException(SessionPlayFailures.Unavailable("pending-operation-requires-recovery")
@@ -137,9 +144,11 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
 
     private SessionPlayOrigin Origin(ISessionPlayTransaction tx, OwnerScope owner, string characterId, out SessionPlayAuthority current,
         bool refreshUnused = false, Action<SessionConditionTransferBinding>? observe = null,
-        ISessionPlayOperationAuthority1139? operation = null)
+        ISessionPlayOperationAuthority1139? operation = null, CancellationToken cancellationToken = default)
     {
-        current = ResolveCurrentWithContinuation(tx, owner, characterId, observe, operation);
+        cancellationToken.ThrowIfCancellationRequested();
+        current = ResolveCurrentWithContinuation(tx, owner, characterId, observe, operation, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateAuthority(current, owner, characterId);
         var existing = tx.ReadOrigin();
         if (existing is not null)
@@ -159,11 +168,14 @@ public sealed partial class DurableSessionPlayService(ISessionPlayStore store, I
                 && currentRevision > previousRevision)
             {
                 var refreshed = new SessionPlayOrigin(OverlayId(current.Binding), current, DateTimeOffset.UtcNow);
+                // Once origin mutation starts, finish the transaction without cancellation.
+                cancellationToken.ThrowIfCancellationRequested();
                 if (tx.TryReplaceUnusedOrigin(existing, refreshed)) return refreshed;
             }
             throw new SessionPlayException(SessionPlayFailures.Conflict("canonical-base-or-runtime-changed"));
         }
         var origin = new SessionPlayOrigin(OverlayId(current.Binding), current, DateTimeOffset.UtcNow);
+        cancellationToken.ThrowIfCancellationRequested();
         tx.CreateOrigin(origin);
         return origin;
     }

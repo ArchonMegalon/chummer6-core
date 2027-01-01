@@ -53,6 +53,21 @@ public interface ISessionPlayAuthorityResolver
     SessionPlayAuthority ResolveInitialWithOwnerLease(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
         => ResolveWithOwnerLease(owners, expected, lease, characterId);
+    SessionPlayAuthority ResolveInitial(OwnerScope owner, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ResolveInitial(owner, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
+    SessionPlayAuthority ResolveInitialWithOwnerLease(IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = ResolveInitialWithOwnerLease(owners, expected, lease, characterId);
+        cancellationToken.ThrowIfCancellationRequested();
+        return result;
+    }
     SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId)
         => throw new SessionPlayException(SessionPlayFailures.Unavailable("session-continuation-custody-unavailable"));
     SessionConditionTransferBinding ResolveContinuation(OwnerScope owner, string characterId, CancellationToken cancellationToken)

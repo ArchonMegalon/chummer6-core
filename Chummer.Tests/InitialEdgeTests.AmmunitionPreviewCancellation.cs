@@ -7,6 +7,7 @@ using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Content;
+using Chummer.Contracts.Owners;
 using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Session;
 using Chummer.Contracts.Workspaces;
@@ -18,6 +19,114 @@ namespace Chummer.Tests;
 
 public sealed partial class InitialEdgeTests
 {
+    [TestMethod]
+    public void Initial_projection_cancellation_inside_owner_lease_leaves_no_origin_or_operation()
+    {
+        var directory = Directory.CreateTempSubdirectory("chummer-initial-cancellation-");
+        try
+        {
+            var owners = new ReadbackOwners1414();
+            var stamp = owners.Capture();
+            Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+            using (lease)
+            using (var cancellation = new CancellationTokenSource())
+            using (var fresh = new CancellationTokenSource())
+            {
+                const string characterId = "initial-cancellation-character";
+                var journal = new FileSessionLedgerStore(directory.FullName);
+                var resolver = new InitialProjectionCancellationProbe(cancellation);
+                var play = new DurableSessionPlayService(journal, resolver).WithOwnerLease(owners, stamp, lease!);
+
+                var error = Assert.ThrowsExactly<OperationCanceledException>(() =>
+                    play.GetCharacterProjection(stamp.Owner, characterId, cancellation.Token));
+                Assert.AreEqual(cancellation.Token, error.CancellationToken);
+                Assert.AreEqual(1, resolver.InitialReads, "Cancellation must occur inside the original leased initial read.");
+                Assert.AreEqual(cancellation.Token, resolver.Token, "The initial resolver must observe the caller token.");
+                Assert.AreSame(owners, resolver.Owners);
+                Assert.AreEqual(stamp, resolver.Expected);
+                Assert.AreSame(lease, resolver.Lease);
+                Assert.AreEqual(characterId, resolver.CharacterId);
+                AssertEmptyJournal();
+
+                var retry = play.GetCharacterProjection(stamp.Owner, characterId, fresh.Token);
+                Assert.IsNotNull(retry.Failure, "The fresh call must reach the diagnostic initial resolver.");
+                Assert.AreEqual("initial-projection-probe-reached", retry.Failure.Code);
+                Assert.AreEqual(2, resolver.InitialReads, "The same journal and owner must admit another initial read.");
+                Assert.AreEqual(fresh.Token, resolver.Token, "The retry must use its own uncancelled token.");
+                AssertEmptyJournal();
+
+                void AssertEmptyJournal()
+                {
+                    var state = journal.Inspect(stamp.Owner, characterId,
+                        reader => (Origin: reader?.ReadOrigin(), Operations: reader?.ReadOperations().Count ?? 0));
+                    Assert.IsNull(state.Origin, "A cancelled or unavailable initial read must not publish an origin.");
+                    Assert.AreEqual(0, state.Operations, "An initial projection read must not publish an operation.");
+                }
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public void Initial_projection_cancellation_preserves_exactly_one_successful_source_capture_across_reopen()
+    {
+        using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(includeGearReview: true);
+        Finalize(fixture);
+        var owners = new ReadbackOwners1414();
+        var stamp = owners.Capture();
+        Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
+        using (lease)
+        {
+            var id = fixture.WorkspaceId;
+            var path = Directory.EnumerateFiles(fixture.Directory, id.Value + ".json", SearchOption.AllDirectories).Single();
+            var before = File.ReadAllBytes(path);
+            var store = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+            using var preparation = new CancellationTokenSource();
+            var interrupted = new WorkspaceSessionPlaySource(store,
+                new InitialCaptureObserver1414(fixture.Resolver, preparation.Cancel));
+            var cancelled = Assert.ThrowsExactly<OperationCanceledException>(() =>
+                interrupted.ReadInitial(owners, stamp, lease!, id.Value,
+                    (_, _, _, _) => throw new AssertFailedException("Cancelled preparation reached projection."), preparation.Token));
+            Assert.AreEqual(preparation.Token, cancelled.CancellationToken);
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(path), "Cancelled preparation must leave the saved runner alone.");
+
+            int evaluations = 0, projections = 0;
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = _ => true,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+                ActivityStarted = a => { if (a.OperationName == "admission-evaluate") evaluations++; }
+            };
+            ActivitySource.AddActivityListener(listener);
+            using var readback = new CancellationTokenSource();
+            var source = new WorkspaceSessionPlaySource(store, fixture.Resolver);
+            var stopped = Assert.ThrowsExactly<OperationCanceledException>(() =>
+                source.ReadInitial(owners, stamp, lease!, id.Value, (_, _, _, _) =>
+                {
+                    projections++;
+                    readback.Cancel();
+                    return ReadbackAuthority1414();
+                }, readback.Token));
+            Assert.AreEqual(readback.Token, stopped.CancellationToken);
+            Assert.AreEqual(1, projections);
+            Assert.AreEqual(1, evaluations, "Cancellable readback must retain the single enrollment evaluation.");
+            var committed = File.ReadAllBytes(path);
+            using var record = JsonDocument.Parse(committed);
+            Assert.AreEqual(1, record.RootElement.GetProperty("RetainedRuleSources").GetProperty("RestoreReceipts").GetArrayLength());
+
+            using var fresh = new CancellationTokenSource();
+            var reopened = new WorkspaceSessionPlaySource(
+                FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries), fixture.Resolver);
+            var frame = reopened.ReadInitial(owners, stamp, lease!, id.Value, (_, _, _, _) => ReadbackAuthority1414(), fresh.Token);
+            Assert.AreEqual(ReadbackAuthority1414().Binding, frame.Binding);
+            Assert.AreEqual(2, evaluations, "The reopened runner must admit a fresh projection.");
+            CollectionAssert.AreEqual(committed, File.ReadAllBytes(path), "Reopening must not enroll a second time.");
+        }
+    }
+
     [TestMethod]
     [DataRow(false)]
     [DataRow(true)]
@@ -189,6 +298,25 @@ public sealed partial class InitialEdgeTests
                 fire with { Events = [fire.Events.Single() with { ParentEventId = null }] }, freshCancellation.Token);
             Assert.AreEqual("event-order-divergence", reordered.Failure?.Code);
             AssertUnchanged();
+
+            probe.Reset();
+            using (var projectionCancellation = new CancellationTokenSource())
+            {
+                probe.AfterProjection = projectionCancellation.Cancel;
+                var projectionError = Assert.ThrowsExactly<OperationCanceledException>(() =>
+                    play.GetCharacterProjection(stamp.Owner, saved.Id.Value, projectionCancellation.Token));
+                Assert.AreEqual(projectionCancellation.Token, projectionError.CancellationToken);
+                Assert.AreEqual(projectionCancellation.Token, probe.Token,
+                    "An existing origin must pass the caller token to its current-source read.");
+                Assert.AreEqual(1, probe.Projections, "Cancellation must occur inside the existing-origin projection.");
+                AssertUnchanged();
+            }
+            probe.Reset();
+            var freshProjection = play.GetCharacterProjection(stamp.Owner, saved.Id.Value, freshCancellation.Token);
+            Assert.IsNull(freshProjection.Failure, freshProjection.Failure?.Code);
+            Assert.IsNotNull(freshProjection.Payload);
+            AssertUnchanged();
+
             freshCancellation.Cancel();
             var confirmed = play.ConfirmCharacterAmmunition5701(stamp.Owner, saved.Id.Value, fresh.Payload, true);
             Assert.IsNull(confirmed.Failure, confirmed.Failure?.Code);
@@ -200,6 +328,48 @@ public sealed partial class InitialEdgeTests
                 foreach (var file in before) CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key), file.Key);
             }
         }
+    }
+
+    [TestMethod]
+    public void Cancelling_during_an_owner_lookup_stops_before_source_validation_or_the_next_item()
+    {
+        using var cancelled = new CancellationTokenSource();
+        var context = new CancellingOwnerSource(cancelled);
+        var root = new XElement("character", new XElement("qualities",
+            Enumerable.Range(0, 2).Select(_ => new XElement("quality",
+                new XElement("guid", Guid.NewGuid()), new XElement("sourceid", Guid.NewGuid())))));
+        var original = new XElement(root);
+        var checks = new List<Func<bool>>();
+        CharacterSheetOwnerGraph? traits = null;
+
+        var error = Assert.ThrowsExactly<OperationCanceledException>(() =>
+            CharacterSheetOwnerGraph.Resolve(root, context, checks, new XElement("metatype"),
+                new XElement("settings"), Guid.NewGuid(), out traits, cancellationToken: cancelled.Token));
+
+        Assert.AreEqual(cancelled.Token, error.CancellationToken);
+        Assert.AreEqual(1, context.Reads);
+        Assert.HasCount(0, checks);
+        Assert.IsNull(traits);
+        Assert.IsTrue(XNode.DeepEquals(original, root));
+    }
+
+    private sealed class CancellingOwnerSource(CancellationTokenSource cancelled) : ICharacterSourceDataContext
+    {
+        internal int Reads { get; private set; }
+
+        public bool TryResolveCareerQualitySource(Guid sourceId, out CharacterCareerQualitySource? source)
+        {
+            Reads++;
+            cancelled.Cancel();
+            source = null;
+            return false;
+        }
+
+        public bool TryResolveCyberwareGradeDeviceRating(string gradeName, string improvementSource, out int deviceRating)
+            => throw new AssertFailedException("Unexpected grade read.");
+
+        public bool TryResolveVehicleModBonuses(string sourceId, string name, out CharacterVehicleModSourceBonuses bonuses)
+            => throw new AssertFailedException("Unexpected vehicle read.");
     }
 
     [TestMethod]
@@ -269,6 +439,38 @@ public sealed partial class InitialEdgeTests
         Assert.AreEqual(xml, imported.Document.Content);
         CollectionAssert.AreEquivalent(files.Keys.ToArray(), Directory.GetFiles(fixture.Directory, "*", SearchOption.AllDirectories));
         foreach (var file in files) CollectionAssert.AreEqual(file.Value, File.ReadAllBytes(file.Key), file.Key);
+    }
+
+    private sealed class InitialProjectionCancellationProbe(CancellationTokenSource cancellation)
+        : ISessionPlayAuthorityResolver
+    {
+        internal int InitialReads;
+        internal CancellationToken Token;
+        internal IOwnerContextLeaseAccessor? Owners;
+        internal OwnerContextStamp Expected;
+        internal IOwnerContextLease? Lease;
+        internal string? CharacterId;
+
+        public SessionPlayAuthority Resolve(OwnerScope owner, string characterId)
+            => throw new AssertFailedException("The original owner lease must reach the initial resolver.");
+
+        public SessionPlayAuthority ResolveInitialWithOwnerLease(IOwnerContextLeaseAccessor owners,
+            OwnerContextStamp expected, IOwnerContextLease lease, string characterId)
+            => throw new AssertFailedException("The initial owner-lease read must receive the caller token.");
+
+        public SessionPlayAuthority ResolveInitialWithOwnerLease(IOwnerContextLeaseAccessor owners,
+            OwnerContextStamp expected, IOwnerContextLease lease, string characterId, CancellationToken cancellationToken)
+        {
+            InitialReads++;
+            Owners = owners;
+            Expected = expected;
+            Lease = lease;
+            CharacterId = characterId;
+            Token = cancellationToken;
+            if (InitialReads == 1) cancellation.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new SessionPlayException(SessionPlayFailures.Unavailable("initial-projection-probe-reached"));
+        }
     }
 
     private sealed class ObservedImportCapture(CharacterCreationRuleSourceCapture inner, Action afterRead)

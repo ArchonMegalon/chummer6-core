@@ -309,6 +309,41 @@ public sealed partial class InitialEdgeTests
     [DataRow(CharacterCreationBuildMethods.Priority)]
     [DataRow(CharacterCreationBuildMethods.SumToTen)]
     public void Native_manual_purchased_ammunition_reload_settles_once_and_reopens_without_dispatch(string buildMethod)
+        => VerifyNativeAmmunitionCheckpoint(buildMethod, interruptAfterCommit: false);
+
+    [TestMethod]
+    public void Native_ammunition_checkpoint_recovers_a_lost_commit_result_in_fresh_stores_without_another_commit()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, interruptAfterCommit: true);
+
+    private sealed class CheckpointStoreProbe(ISessionConditionTransferStore store, bool allowFirstCommit)
+        : ISessionConditionTransferStore
+    {
+        public int CommitCount { get; private set; }
+        public int LookupCount { get; private set; }
+
+        public SessionConditionTransferBinding Read(OwnerScope owner, string id) => store.Read(owner, id);
+
+        public SessionConditionTransferCanonicalReceipt? Lookup(OwnerScope owner, string id, string operationId)
+        {
+            LookupCount++;
+            return store.Lookup(owner, id, operationId);
+        }
+
+        public SessionConditionTransferCanonicalReceipt Commit(OwnerScope owner, string id, SessionConditionTransferCommit admission)
+        {
+            CommitCount++;
+            Assert.IsTrue(allowFirstCommit && CommitCount == 1, "Recovery must never resubmit a checkpoint.");
+            store.Commit(owner, id, admission);
+            // The real record and original receipt are durable. The journal
+            // still contains only its intent when the caller loses the result.
+            throw new IOException("Test interruption after canonical publication.");
+        }
+
+        public SessionPlayAuthority ReadCommittedAuthority(OwnerScope owner, string id, SessionConditionTransferCanonicalReceipt receipt)
+            => store.ReadCommittedAuthority(owner, id, receipt);
+    }
+
+    private void VerifyNativeAmmunitionCheckpoint(string buildMethod, bool interruptAfterCommit)
     {
         using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
             includeGearReview: true, includeNonEmptyPurchases: false,
@@ -423,7 +458,81 @@ public sealed partial class InitialEdgeTests
             Assert.AreEqual(reload.OperationId, transferReview.Payload.Ammunition.Operations.Single().OperationId);
             Assert.HasCount(0, journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers()));
             CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
-            var transferred = play.TransferCondition(stamp.Owner, saved.Id.Value, transferReview.Payload, true, canonical);
+            if (interruptAfterCommit)
+            {
+                var reviewed = transferReview.Payload;
+                var absent = play.InspectUnpublishedConditionTransfer(stamp.Owner, saved.Id.Value, reviewed, canonical);
+                Assert.IsNull(absent.Failure, absent.Failure?.Code);
+                Assert.AreEqual(new SessionConditionTransferAbsence(reviewed.OperationId, reviewed.Digest), absent.Payload);
+                var mismatch = play.InspectUnpublishedConditionTransfer(stamp.Owner, saved.Id.Value,
+                    reviewed with { Cursor = reviewed.Cursor + "x" }, canonical);
+                Assert.IsNull(mismatch.Payload);
+                Assert.IsNotNull(mismatch.Failure);
+
+                string sidecar = recordPath + ".condition-originals.v1.json";
+                Assert.IsFalse(Path.Exists(sidecar));
+                Directory.CreateDirectory(sidecar);
+                try
+                {
+                    var ambiguous = play.InspectUnpublishedConditionTransfer(stamp.Owner, saved.Id.Value, reviewed, canonical);
+                    Assert.IsNull(ambiguous.Payload);
+                    Assert.IsNotNull(ambiguous.Failure);
+                    Assert.IsTrue(Directory.Exists(sidecar));
+                }
+                finally { Directory.Delete(sidecar); }
+
+                string temporary = sidecar + ".tmp." + Guid.NewGuid().ToString("N");
+                File.WriteAllText(temporary, "pending");
+                try
+                {
+                    var pending = play.InspectUnpublishedConditionTransfer(stamp.Owner, saved.Id.Value, reviewed, canonical);
+                    Assert.IsNull(pending.Payload);
+                    Assert.IsNotNull(pending.Failure);
+                    Assert.AreEqual("pending", File.ReadAllText(temporary));
+                }
+                finally { File.Delete(temporary); }
+                Assert.HasCount(0, journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers()));
+                CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
+            }
+
+            var interruption = new CheckpointStoreProbe(canonical, allowFirstCommit: true);
+            var transferred = play.TransferCondition(stamp.Owner, saved.Id.Value, transferReview.Payload, true,
+                interruptAfterCommit ? interruption : canonical);
+            if (interruptAfterCommit)
+            {
+                string operationId = transferReview.Payload.OperationId;
+                Assert.AreEqual(1, interruption.CommitCount);
+                Assert.AreEqual("journal-io-recover-original-operation", transferred.Failure?.Code);
+                Assert.IsNull(transferred.Payload);
+                var published = File.ReadAllBytes(recordPath);
+                Assert.IsFalse(canonicalBeforeReload.SequenceEqual(published));
+
+                var recoveryStore = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+                var recoveryResolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+                    new ReadbackProfiles1601(), fixture.Resolver, new WorkspaceSessionPlaySource(recoveryStore, fixture.Resolver));
+                var recoveryJournal = new FileSessionLedgerStore(fixture.Directory);
+                var recovery = new DurableSessionPlayService(recoveryJournal, recoveryResolver).WithOwnerLease(owners, stamp, lease!);
+                var lookup = new CheckpointStoreProbe(
+                    new WorkspaceSessionConditionTransferStore(recoveryStore, recoveryResolver, owners, stamp, lease!),
+                    allowFirstCommit: false);
+                var unresolved = recovery.InspectConditionTransfer(stamp.Owner, saved.Id.Value, operationId);
+                Assert.AreEqual("condition-transfer-requires-original-recovery", unresolved.Failure?.Code);
+                Assert.AreEqual(operationId, unresolved.Failure?.OperationId);
+                Assert.IsNull(unresolved.Payload);
+                var inspectStore = new WorkspaceSessionConditionTransferStore(recoveryStore, recoveryResolver, owners, stamp, lease!);
+                var publishedButUnacknowledged = recovery.InspectUnpublishedConditionTransfer(
+                    stamp.Owner, saved.Id.Value, transferReview.Payload, inspectStore);
+                Assert.IsNull(publishedButUnacknowledged.Payload);
+                Assert.IsNotNull(publishedButUnacknowledged.Failure);
+                transferred = recovery.RecoverConditionTransfer(stamp.Owner, saved.Id.Value, operationId, lookup);
+                Assert.AreEqual(1, lookup.LookupCount);
+                Assert.AreEqual(0, lookup.CommitCount);
+                CollectionAssert.AreEqual(published, File.ReadAllBytes(recordPath));
+                var acknowledged = recoveryJournal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers().Single());
+                Assert.AreEqual(transferReview.Payload.Digest, acknowledged.Intent.Review.Digest);
+                Assert.IsNotNull(acknowledged.Receipt);
+                Assert.AreEqual(acknowledged.Receipt.Canonical.Digest, transferred.Payload?.Canonical.Digest);
+            }
             Assert.IsNull(transferred.Failure, transferred.Failure?.Code);
             Assert.IsNotNull(transferred.Payload);
             var receipt = transferred.Payload.Canonical;
@@ -450,6 +559,23 @@ public sealed partial class InitialEdgeTests
             Assert.AreEqual(JsonSerializer.Serialize(receipt),
                 JsonSerializer.Serialize(after.Document.AuxiliaryState.SessionConditionTransfers!.Single()));
             Assert.IsNotNull(after.Document.AuxiliaryState.SessionPlaySettlement5712);
+            var settlement = after.Document.AuxiliaryState.SessionPlaySettlement5712;
+            Assert.IsNull(enrolled.Document.AuxiliaryState.SessionPlaySettlement5712);
+            var first = SessionConditionTransferRules.Apply(enrolled, receipt.Intent, settlement);
+            // Apply computes the postimage before the store captures the new rule environment.
+            // Compare the same receipt stage, then verify the store-bound digest as well.
+            Assert.AreEqual(string.Empty, first.Receipt.EnvironmentDigest);
+            Assert.AreEqual(64, receipt.EnvironmentDigest.Length);
+            Assert.AreEqual(receipt.PostimageDigest, first.Receipt.PostimageDigest);
+            var unbound = receipt with { EnvironmentDigest = string.Empty, Digest = string.Empty };
+            Assert.AreEqual(SessionPlayEncoding.Digest(unbound), first.Receipt.Digest);
+            var bound = first.Receipt with { EnvironmentDigest = receipt.EnvironmentDigest, Digest = string.Empty };
+            Assert.AreEqual(receipt.Digest, SessionPlayEncoding.Digest(bound));
+            Assert.AreEqual(after.Document.Content, first.Document.Content);
+            Assert.AreSame(settlement, first.Document.AuxiliaryState.SessionPlaySettlement5712);
+            var invalid = Assert.ThrowsExactly<SessionPlayException>(() =>
+                SessionConditionTransferRules.Apply(enrolled, receipt.Intent, settlement with { Digest = "" }));
+            Assert.AreEqual("ammunition-continuation-invalid", invalid.Failure.Code);
             Assert.AreEqual(originJson, JsonSerializer.Serialize(after.Document.AuxiliaryState.SessionPlaySettlement5712.Origin));
             Assert.AreEqual(operationsJson, JsonSerializer.Serialize(after.Document.AuxiliaryState.SessionPlaySettlement5712.Operations));
             Assert.AreEqual(JsonSerializer.Serialize(saved.Document.AuxiliaryState),
