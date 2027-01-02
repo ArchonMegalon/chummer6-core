@@ -23,7 +23,7 @@ public sealed partial class FileWorkspaceStore
     private WorkspaceStoreReadResult ReadPurchaseUnderLease(string path, CharacterWorkspaceId id,
         IOwnerContextLeaseAccessor owners, IOwnerContextLease lease,
         out IReadOnlyList<DelegatedGmCharacterEditLedgerEntry> ledger, out GearCurrentEnvironment? current,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool catalogRead = false)
     {
         current = null; ledger = []; PurchaseOwner(owners, lease);
         var record = ReadPrivateRecord(path);
@@ -31,9 +31,13 @@ public sealed partial class FileWorkspaceStore
             || record.RetainedRuleSources is { CurrentEnvironment: null }) return UnavailableRead();
         // The catalog, preview and commit preparation bind the complete private record for
         // this synchronous read. Proposed-state and final publication checks run separately.
+        // A catalog query only lends its immutable decode to the nested read under
+        // this lease. Both admissions still open the archive and compare its bytes.
+        // Preview and commit keep their independent recovery and publication checks.
         return ReadGearWorkspaceCoreUnderLease(lease.Stamp.Owner, id, path, owners, lease, lease.Stamp,
             deferFreeSpriteReadObservation: false, out ledger, out current,
-            completeReadObservation: true, cancellationToken: cancellationToken);
+            completeReadObservation: true, cancellationToken: cancellationToken,
+            lendCurrentRecoveryCapture: catalogRead);
     }
     private ICharacterSourceDataResolver PurchaseSources(GearCurrentEnvironment? current, ICharacterSourceDataResolver ordinary)
         => current is null ? ordinary : current.Capture.CreateCurrentEnvironmentResolution(
@@ -63,7 +67,8 @@ public sealed partial class FileWorkspaceStore
             using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false,
                 cancellationToken: cancellationToken);
             string binding = PurchaseCurrentBinding(path, lease);
-            var read = ReadPurchaseUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment, cancellationToken);
+            var read = ReadPurchaseUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment,
+                cancellationToken, catalogRead: true);
             using var current = environment;
             cancellationToken.ThrowIfCancellationRequested();
             if (!CareerGearPurchaseGuardsInstalled || !read.Success || read.Value is not { } saved
