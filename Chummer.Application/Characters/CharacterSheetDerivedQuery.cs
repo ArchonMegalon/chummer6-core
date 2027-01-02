@@ -360,8 +360,27 @@ public static partial class CharacterSheetDerivedQuery
             observation: observation, initialEdgeOnly: true);
         var edge = sheet.Attributes.SingleOrDefault(value => value.Name == "EDG");
         return sheet.UnavailableReason is null && edge is not null && !string.IsNullOrWhiteSpace(sheet.AuthorityDigest)
-            && used <= edge.Total && CharacterCareerEdgeUseRules.TryProject(true, used, edge.Total, out var state) && state is not null
+            && ProjectEdgeBalance(used, edge.Total) is { } state
             ? new(state, sheet.AuthorityDigest) : null;
+    }
+
+    private static CharacterCareerEdgeUseState? ProjectEdgeBalance(int used, int total)
+        => used <= total && CharacterCareerEdgeUseRules.TryProject(true, used, total, out var state) ? state : null;
+
+    private static int? AvailableSheetEdge(XElement root, IReadOnlyDictionary<string, int> attributes)
+    {
+        if (!attributes.TryGetValue("EDG", out int total)) return null;
+        try
+        {
+            if (!Boolean(root, "created", false) || Boolean(root, "ai", false) || Boolean(root, "depenabled", false))
+                return null;
+            return ProjectEdgeBalance(Integer(root, "edgeused", 0), total)?.AvailableEdge;
+        }
+        catch (InvalidDataException)
+        {
+            // A malformed or ambiguous use counter must not hide unrelated sheet values.
+            return null;
+        }
     }
 
     private sealed class PlayAmmunitionCapture5701(List<Chummer.Contracts.Session.SessionPlayDiagnostic> diagnostics)
@@ -663,6 +682,7 @@ public static partial class CharacterSheetDerivedQuery
             cancellationToken.ThrowIfCancellationRequested();
             var result = new CharacterSheetDerivedSection(attributeValues, skills, initiative, authority.DefenseUnavailableReason is null ? defense : null, physical, mental, social, essence, null)
             {
+                AvailableEdge = AvailableSheetEdge(root, attributes),
                 Condition = condition, GrantedTraits = authority.GrantedTraits, UnlockedSkills = authority.UnlockedSkills, OwnedConditionalLimits = authority.ConditionalLimits, OtherPoolsAndModifiers = authority.Other(attributes),
                 SustainedSpellPreparation = authority.SustainedSpellPreparation5064,
                 RuleModifiers = authority.RuleModifiers(), DefenseUnavailableReason = authority.DefenseUnavailableReason,

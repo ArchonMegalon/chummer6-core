@@ -1,10 +1,12 @@
 using System.Reflection;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
+using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Workspaces;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
@@ -63,6 +65,70 @@ public sealed class CharacterCareerGearCatalogValidationTests
         Assert.AreNotEqual(original, document.AuxiliaryStateDigest);
         Assert.IsNull(args[4]);
         Assert.AreEqual("gear_source_changed", args[5]);
+    }
+
+    [TestMethod]
+    public void Closing_catalog_during_owner_check_stops_before_opening_the_workspace_lock()
+    {
+        var root = Directory.CreateTempSubdirectory("gear-catalog-cancel-");
+        try
+        {
+            var store = new FileWorkspaceStore(root.FullName);
+            var created = store.CreateWorkspaceDocument(new WorkspaceDocument(
+                "<character><created>True</created><nuyen>1000</nuyen></character>", "sr5"));
+            Assert.IsTrue(created.Success, created.Error);
+            var id = created.Entry!.Value.Id;
+            string path = Directory.GetFiles(root.FullName, id.Value + ".json", SearchOption.AllDirectories).Single();
+            byte[] original = File.ReadAllBytes(path);
+            // No other reader uses this private fixture. A new lock file witnesses a
+            // lock attempt even when a later cancellation check returns the same error.
+            File.Delete(path + ".lock");
+            using var cancel = new CancellationTokenSource();
+            var owners = new CatalogOwners(cancel);
+            var service = new WorkspaceCharacterCareerGearPurchaseService(store, new GearCatalogResolver([]), owners);
+            var query = new CharacterCareerGearPurchaseCatalogQuery(id, 1);
+            var canceled = Assert.ThrowsExactly<OperationCanceledException>(() =>
+                service.QueryCatalog(owners.Current, query, cancel.Token));
+            Assert.AreEqual(cancel.Token, canceled.CancellationToken);
+            Assert.IsFalse(File.Exists(path + ".lock"));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+
+            // The identical workspace must actually reach the lock without cancellation.
+            service.QueryCatalog(owners.Current, query, CancellationToken.None);
+            Assert.IsTrue(File.Exists(path + ".lock"));
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private sealed class CatalogOwners(CancellationTokenSource cancel) : IOwnerContextLeaseAccessor
+    {
+        private readonly OwnerContextStamp _stamp = new(OwnerScope.LocalSingleUser, "catalog-test", 1);
+        private int _captures;
+        public OwnerScope Current => OwnerScope.LocalSingleUser;
+        public OwnerContextStamp Capture()
+        {
+            // The service captures before and after acquiring the lease. The
+            // store's owner check follows its initial cancellation check.
+            if (++_captures == 3) cancel.Cancel();
+            return _stamp;
+        }
+
+        public bool TryAcquire(OwnerContextStamp expected,
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IOwnerContextLease? lease)
+        {
+            lease = expected == _stamp ? new Lease(_stamp) : null;
+            return lease is not null;
+        }
+
+        private sealed class Lease(OwnerContextStamp stamp) : IOwnerContextLease
+        {
+            public OwnerContextStamp Stamp => stamp;
+            public void Dispose() { }
+        }
     }
 
     [TestMethod]
@@ -430,6 +496,55 @@ public sealed class CharacterCareerGearCatalogValidationTests
 
         public bool TryResolveVehicleModBonuses(string sourceId, string name, out CharacterVehicleModSourceBonuses bonuses)
             => throw new NotSupportedException();
+    }
+
+    [TestMethod]
+    [DataRow("same")]
+    [DataRow("price")]
+    [DataRow("book")]
+    [DataRow("catalog")]
+    [DataRow("profile")]
+    [DataRow("custom")]
+    public void Scalar_catalog_rechecks_fresh_source_values_before_returning_a_binding(string change)
+    {
+        var saved = new WorkspaceStoredDocument(new("catalog-fresh"),
+            new WorkspaceDocument("<character><created>True</created><nuyen>1000</nuyen></character>", "sr5"),
+            1, 1, DateTimeOffset.UnixEpoch);
+        var type = typeof(CharacterCareerGearPurchaseTransaction);
+        string original = CharacterCareerGearPurchaseTransaction.Hash("catalog-original");
+        string other = CharacterCareerGearPurchaseTransaction.Hash("catalog-other");
+        var item = new CharacterCareerGearPurchaseSource(SourceId, "Catalog probe", "SR5",
+            Source("100", "0"), original, original, original);
+        CharacterCareerGearPurchaseSource[] rows = [item];
+        var resolver = new GearCatalogResolver(rows, onSecondRead: () => rows[0] = change switch
+        {
+            "same" => item with { SourceXml = new string(item.SourceXml.AsSpan()) },
+            "price" => item with { SourceXml = Source("200", "0") },
+            "book" => item with { SourceBook = "RF" },
+            "catalog" => item with { CatalogDigest = other },
+            "profile" => item with { ProfileDigest = other },
+            "custom" => item with { CustomDataDigest = other },
+            _ => throw new ArgumentOutOfRangeException(nameof(change))
+        });
+        var read = type.GetMethod("TryReadCatalog", BindingFlags.Static | BindingFlags.NonPublic)!;
+        object?[] args = [OwnerScope.LocalSingleUser, saved, resolver, original, null, null, CancellationToken.None];
+        bool success = (bool)read.Invoke(null, args)!;
+        Assert.AreEqual(2, resolver.Reads);
+        Assert.AreNotSame(item, rows[0]);
+        if (change == "same")
+        {
+            Assert.IsTrue(success, args[5] as string);
+            var catalog = (CharacterCareerGearPurchaseCatalog)args[4]!;
+            var digest = type.GetMethod("RuleDigest", BindingFlags.NonPublic | BindingFlags.Static)!;
+            Assert.AreEqual((string)digest.Invoke(null, [item, Settings, "catalog-test"])!,
+                catalog.Rows.Single().Selection!.Binding.RuleStateDigest);
+        }
+        else
+        {
+            Assert.IsFalse(success);
+            Assert.IsNull(args[4]);
+            Assert.AreEqual("gear_source_changed", args[5]);
+        }
     }
 
     [TestMethod]
