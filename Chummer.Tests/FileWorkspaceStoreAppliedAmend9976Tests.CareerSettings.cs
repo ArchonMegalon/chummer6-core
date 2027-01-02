@@ -16,6 +16,71 @@ namespace Chummer.Tests;
 public sealed partial class FileWorkspaceStoreAppliedAmend9976Tests
 {
     [TestMethod]
+    public void Career_gear_catalog_decodes_once_per_read_and_refuses_a_changed_retained_archive()
+    {
+        using var f = new SavedRunner(false, authenticatedHistory: true, nativeDisplayEnvelope: true,
+            owner: new OwnerScope("install-account-v1:" + new string('b', 64)));
+        f.Reopen();
+        var saved = f.ReadCurrent();
+        var service = new WorkspaceCharacterCareerGearPurchaseService(f.Store, f.Resolver(), f.Owners);
+        var query = new CharacterCareerGearPurchaseCatalogQuery(f.Id, saved.ContentRevision);
+        string record = Directory.GetFiles(f.State, f.Id.Value + ".json", SearchOption.AllDirectories).Single();
+        byte[] before = File.ReadAllBytes(record);
+        using var json = JsonDocument.Parse(before);
+        string digest = json.RootElement.GetProperty("RetainedRuleSources")
+            .GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+        string path = Directory.GetFiles(f.State, digest["sha256:".Length..] + ".bin", SearchOption.AllDirectories).Single();
+        var original = File.ReadAllBytes(path);
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        var changed = original.ToArray();
+        changed[0] ^= 0x40;
+
+        // Change only the bytes between outer admission and the nested workspace read.
+        // A borrowed decode must never turn a stale capture into an available catalog.
+        try
+        {
+            var refused = ObserveRunContactsSourceReads(() =>
+            {
+                var result = service.QueryCatalog(f.Owners.Current, query);
+                Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Unavailable, result.Outcome);
+                Assert.IsNull(result.Catalog);
+            }, imports =>
+            {
+                Assert.AreEqual(1, imports);
+                File.WriteAllBytes(path, changed);
+                File.SetLastWriteTimeUtc(path, timestamp);
+                Assert.AreEqual(timestamp, File.GetLastWriteTimeUtc(path));
+            });
+            Assert.AreEqual(2, refused.Admissions);
+            CollectionAssert.AreEqual(changed, File.ReadAllBytes(path));
+            CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+        }
+        finally
+        {
+            File.WriteAllBytes(path, original);
+            File.SetLastWriteTimeUtc(path, timestamp);
+        }
+
+        // Reuse the same service. No decoded state may survive the failed query.
+        var counts = ObserveRunContactsSourceReads(() =>
+        {
+            var result = service.QueryCatalog(f.Owners.Current, query);
+            Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Available, result.Outcome, string.Join(",", result.Blockers));
+            Assert.IsNotNull(result.Catalog);
+            var row = result.Catalog.Rows.Single(r => r.SourceId == Guid.Parse("22222222-2222-2222-2222-222222222222"));
+            Assert.IsNotNull(row.Selection);
+            Assert.AreEqual(f.Owners.Current.NormalizedValue, row.Selection.Binding.OwnerId);
+            Assert.AreEqual(f.Id, row.Selection.Binding.WorkspaceId);
+            Assert.AreEqual(saved.ContentRevision, row.Selection.Binding.WorkspaceRevision);
+        });
+        Assert.AreEqual(2, counts.Admissions, "Both source admissions must still run.");
+        Assert.AreEqual(1, counts.Imports, "Only the nested read may reuse the current decode.");
+        Assert.AreEqual(2, counts.Revalidations, "Recheck the runner before and after the catalog projection.");
+        CollectionAssert.AreEqual(original, File.ReadAllBytes(path));
+        CollectionAssert.AreEqual(before, File.ReadAllBytes(record));
+    }
+
+    [TestMethod]
     public void CareerSettings10884_de_DE_fractional_balance_survives_paid_gear_and_fresh_store_read()
     {
         var originalCulture = CultureInfo.CurrentCulture;
