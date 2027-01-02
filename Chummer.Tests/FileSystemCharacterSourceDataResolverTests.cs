@@ -7092,6 +7092,9 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             var created = store.CreateWorkspaceDocument(new WorkspaceDocument(xml, "sr5"));
             Assert.IsTrue(created.Success, created.Error);
             var id = created.Entry!.Value.Id;
+            // Catalog reads require a saved Career revision. Creation alone leaves revision 1 dirty.
+            var checkpoint = store.SaveCheckpoint(id, 1);
+            Assert.IsTrue(checkpoint.Success, checkpoint.Error);
             var purchases = new WorkspaceCharacterCareerGearPurchaseService(store, resolver, owners);
             var result = purchases.QueryCatalog(owners.Current, new(id, 1));
             var diagnostics = resolver.LastSourceInputSnapshotDiagnostics!;
@@ -7117,6 +7120,7 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             }
             var reopened = new FileWorkspaceStore(Path.Combine(root, "workspace")).Get(id).Value!;
             Assert.AreEqual(1L, reopened.ContentRevision);
+            Assert.AreEqual(1L, reopened.SavedRevision);
             Assert.AreEqual(xml, reopened.Document.Content);
             return diagnostics.ValidationReadCount;
         }
