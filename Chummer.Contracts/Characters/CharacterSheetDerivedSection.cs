@@ -42,6 +42,9 @@ public sealed record CharacterSheetDerivedSection(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CharacterSustainedSpellPreparationState? SustainedSpellPreparation { get; init; }
     public string? AuthorityDigest { get; init; }
+    // Local print projection only. Never persist a second copy of the runner's Edge balance.
+    [JsonIgnore]
+    public int? AvailableEdge { get; init; }
     public CharacterSheetConditionValues? Condition { get; init; }
     // A separate read domain: never feed Core/Home damage to biological handlers.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

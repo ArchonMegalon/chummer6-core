@@ -97,25 +97,39 @@ public sealed partial class DurableSessionPlayService
             && review.Cursor == snapshot.Play?.ReplicaCursor && review.Condition == snapshot.Play?.Condition5412
             && review.AiCondition == snapshot.Play?.AiCondition10904,
             "condition-transfer-live-review-stale");
-        var current = canonicalStore.Read(owner, characterId);
-        Conflict(Digest(current) == Digest(review.Canonical), "condition-transfer-canonical-review-stale");
-        Conflict(Digest(review.Ammunition) == Digest(snapshot.Play!.AiCondition10904 is null ? SessionAmmunitionSettlementRules5712.Review(tx,
-            current.Authority.Ammunition, snapshot.Play.Ammunition) : null), "ammunition-settlement-live-review-stale");
-        if (review.Ammunition is not null)
-            Conflict(!SessionAmmunitionSettlementRules5712.SameQuantities(review.Ammunition.Before, review.Ammunition.After)
-                || current.Authority.InitialCondition5412?.CanonicalCondition != review.Condition!.Current
-                || SessionAmmunitionSettlementRules5712.RequiresSettlement(tx, current.PlayCheckpoint5712),
-                "ammunition-settlement-already-canonical");
-        Conflict(MatchesOrigin5082(origin.Authority, ValidateContinuation(tx, current.Authority, current)), "canonical-base-or-runtime-changed");
-        if (review.AiCondition is { } ai)
-            Conflict(ai.Current != current.Authority.AiCondition10904!.Initial, "ai-condition-already-canonical");
-        // Canonical preflight runs under its lease before publishing intent through this already-held journal transaction.
-        // The callback acquires no lock. Its durable intent always precedes canonical target replacement.
         SessionConditionTransferStored? prepared = null;
-        var intent = new SessionConditionTransferIntent(review, DateTimeOffset.UtcNow);
-        var continuation = review.Ammunition is null ? null : CaptureSettlement5712(tx, intent);
-        var admission = new SessionConditionTransferCommit(intent, value => prepared = tx.PrepareConditionTransfer(value), continuation);
-        var receipt = canonicalStore.Commit(owner, characterId, admission);
+        SessionConditionTransferCommit Prepare(SessionConditionTransferBinding current)
+        {
+            Conflict(Digest(current) == Digest(review.Canonical), "condition-transfer-canonical-review-stale");
+            Conflict(Digest(review.Ammunition) == Digest(snapshot.Play!.AiCondition10904 is null ? SessionAmmunitionSettlementRules5712.Review(tx,
+                current.Authority.Ammunition, snapshot.Play.Ammunition) : null), "ammunition-settlement-live-review-stale");
+            if (review.Ammunition is not null)
+                Conflict(!SessionAmmunitionSettlementRules5712.SameQuantities(review.Ammunition.Before, review.Ammunition.After)
+                    || current.Authority.InitialCondition5412?.CanonicalCondition != review.Condition!.Current
+                    || SessionAmmunitionSettlementRules5712.RequiresSettlement(tx, current.PlayCheckpoint5712),
+                    "ammunition-settlement-already-canonical");
+            Conflict(MatchesOrigin5082(origin.Authority, ValidateContinuation(tx, current.Authority, current)), "canonical-base-or-runtime-changed");
+            if (review.AiCondition is { } ai)
+                Conflict(ai.Current != current.Authority.AiCondition10904!.Initial, "ai-condition-already-canonical");
+            var intent = new SessionConditionTransferIntent(review, DateTimeOffset.UtcNow);
+            var continuation = review.Ammunition is null ? null : CaptureSettlement5712(tx, intent);
+            return new SessionConditionTransferCommit(intent, value => prepared = tx.PrepareConditionTransfer(value), continuation);
+        }
+
+        // The journal is already held. Only a store with a leased preflight can
+        // supply the fresh binding as part of Commit. Other stores still Read first.
+        SessionConditionTransferCanonicalReceipt receipt;
+        if (review.Ammunition is { Operations.Count: > 0 } && canonicalStore is ISessionConditionTransferPreflightStore leased)
+        {
+            var preflight = new SessionConditionTransferPreflight(review.OperationId, Prepare);
+            try { receipt = leased.CommitReviewed(owner, characterId, preflight); }
+            finally { preflight.Close(); }
+        }
+        else
+        {
+            var admission = Prepare(canonicalStore.Read(owner, characterId));
+            receipt = canonicalStore.Commit(owner, characterId, admission);
+        }
         Conflict(prepared is not null, "condition-transfer-intent-not-published");
         SessionConditionTransferRules.ValidateReceipt(receipt, prepared!.Intent);
         return AcknowledgeConditionTransfer(tx, owner, characterId, prepared, receipt, canonicalStore);

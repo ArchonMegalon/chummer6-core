@@ -3,6 +3,7 @@ using Chummer.Application.Owners;
 using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Workspaces;
+using Chummer.Infrastructure.Xml;
 using Purchase = Chummer.Application.Characters.CharacterCareerGearPurchaseTransaction;
 
 namespace Chummer.Infrastructure.Workspaces;
@@ -39,9 +40,11 @@ public sealed partial class FileWorkspaceStore
             current.Execution.ExecutionProfile, current.Execution.ExecutionProfileFingerprint)?.Resolver
                 ?? throw new IOException("gear_current_source_unavailable");
     private void ObservePurchase(string path, string binding, IOwnerContextLeaseAccessor owners,
-        IOwnerContextLease lease, GearCurrentEnvironment? current)
+        IOwnerContextLease lease, GearCurrentEnvironment? current, CancellationToken cancellationToken = default)
     {
-        current?.ValidateFreeSpriteReadObservation(); PurchaseOwner(owners, lease);
+        current?.ValidateCompleteReadObservation(cancellationToken);
+        PurchaseOwner(owners, lease);
+        cancellationToken.ThrowIfCancellationRequested();
         if (PurchaseCurrentBinding(path, lease) != binding) throw new IOException("gear_current_binding_changed");
     }
 
@@ -57,7 +60,8 @@ public sealed partial class FileWorkspaceStore
             PurchaseOwner(owners, lease);
             string? path = TryGetPath(lease.Stamp.Owner, query.WorkspaceId);
             if (path is null || !File.Exists(path)) return new(CharacterCareerGearPurchaseOutcome.Missing, null, null, []);
-            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false);
+            using var operation = AcquireWorkspaceOperation(lease.Stamp.Owner, path, recoverStaleTempFiles: false,
+                cancellationToken: cancellationToken);
             string binding = PurchaseCurrentBinding(path, lease);
             var read = ReadPurchaseUnderLease(path, query.WorkspaceId, owners, lease, out _, out var environment, cancellationToken);
             using var current = environment;
@@ -69,10 +73,21 @@ public sealed partial class FileWorkspaceStore
                 return new(CharacterCareerGearPurchaseOutcome.Conflict, null, saved.ContentRevision, ["gear_catalog_revision_conflict"]);
             var resolver = PurchaseSources(current, sources);
             using var scope = (resolver as ICharacterSourceDataResolverOperationScopeFactory)?.CreateOperationScope();
-            if (!Purchase.TryReadCatalog(lease.Stamp.Owner, saved, scope ?? resolver, binding, out var catalog, out string error, cancellationToken))
-                return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, saved.ContentRevision, [error]);
+            // The file resolver's outer request scope still scans its live inputs on
+            // every nested lookup. Bound both catalog passes to one synchronous read.
+            // Disposal revalidates the bytes and directory membership before the
+            // final owner and workspace observation. Other resolvers keep their fences.
+            CharacterCareerGearPurchaseCatalog? catalog;
+            using (var readScope = resolver is FileSystemCharacterSourceDataResolver
+                && scope is ICharacterSourceDataResolverOperationScopeFactory reads
+                    ? reads.CreateOperationScope() : null)
+            {
+                if (!Purchase.TryReadCatalog(lease.Stamp.Owner, saved, readScope ?? scope ?? resolver,
+                        binding, out catalog, out string error, cancellationToken))
+                    return new(CharacterCareerGearPurchaseOutcome.Unavailable, null, saved.ContentRevision, [error]);
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            ObservePurchase(path, binding, owners, lease, current);
+            ObservePurchase(path, binding, owners, lease, current, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             return new(CharacterCareerGearPurchaseOutcome.Available, catalog, saved.ContentRevision, []);
         }

@@ -192,16 +192,29 @@ public sealed partial class FileWorkspaceStore
     internal SessionConditionTransferCanonicalReceipt CommitConditionTransfer5460(IOwnerContextLeaseAccessor owners,
         OwnerContextStamp expected, IOwnerContextLease lease, CharacterWorkspaceId id, SessionConditionTransferCommit admissionToken,
         Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
+        => CommitConditionTransferUnderLease(owners, expected, lease, id, admissionToken, null, project);
+
+    internal SessionConditionTransferCanonicalReceipt CommitConditionTransfer5460(IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, CharacterWorkspaceId id, SessionConditionTransferPreflight preflight,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
+        => CommitConditionTransferUnderLease(owners, expected, lease, id, null, preflight, project);
+
+    private SessionConditionTransferCanonicalReceipt CommitConditionTransferUnderLease(IOwnerContextLeaseAccessor owners,
+        OwnerContextStamp expected, IOwnerContextLease lease, CharacterWorkspaceId id, SessionConditionTransferCommit? admissionToken,
+        SessionConditionTransferPreflight? preflight,
+        Func<WorkspaceStoredDocument, ICharacterSourceDataResolver, string, CharacterCurrentRuleEnvironmentContext?, SessionPlayAuthority> project)
     {
-        var intent = admissionToken.Intent;
         CheckConditionOwner(owners, expected, lease);
-        SessionConditionTransferRules.ValidateReview(intent.Review, expected.Owner, id.Value);
+        var intent = admissionToken?.Intent;
+        if (intent is not null)
+            SessionConditionTransferRules.ValidateReview(intent.Review, expected.Owner, id.Value);
+        string operationId = intent?.Review.OperationId ?? preflight!.OperationId;
         string? path = TryGetPath(expected.Owner, id);
         if (path is null) throw new SessionPlayException(SessionPlayFailures.Unavailable("owner-workspace-unavailable"));
         if (ConditionTransferAdmissionFor(path) is not null)
             throw new IOException("condition_transfer_write_admission_not_owned");
         using var operation = AcquireWorkspaceOperation(expected.Owner, path, recoverStaleTempFiles: false);
-        var original = LookupConditionOriginalUnderLease(path, id, expected.Owner.NormalizedValue, intent.Review.OperationId);
+        var original = LookupConditionOriginalUnderLease(path, id, expected.Owner.NormalizedValue, operationId);
         // A new publication grant cannot adopt an unrelated previously committed identity.
         // Recovery uses Lookup and never reaches this mutation entry point.
         SessionPlayEncoding.Conflict(original is null, "condition-transfer-original-needs-recovery");
@@ -216,7 +229,22 @@ public sealed partial class FileWorkspaceStore
         using var current = environment;
         if (!read.Success || read.Value is not { } saved || current is null)
             throw new SessionPlayException(SessionPlayFailures.Unavailable("condition-transfer-retained-source-required"));
-        SessionPlayEncoding.Conflict(SessionPlayEncoding.Digest(ConditionBinding(path, saved, current, SessionPlayEncoding.Digest(expected), project)) == SessionPlayEncoding.Digest(intent.Review.Canonical),
+        var binding = ConditionBinding(path, saved, current, SessionPlayEncoding.Digest(expected), project);
+        if (preflight is not null)
+        {
+            // Complete the same observation and owner checks as ReadConditionTransfer5460
+            // before journal validation. No intent has been published at this point.
+            current.ValidateReadObservation();
+            CheckConditionOwner(owners, expected, lease);
+            admissionToken = preflight.Admit(binding);
+            intent = admissionToken.Intent;
+            SessionConditionTransferRules.ValidateReview(intent.Review, expected.Owner, id.Value);
+            CheckConditionOwner(owners, expected, lease);
+        }
+        if (intent is null || admissionToken is null)
+            throw new SessionPlayException(SessionPlayFailures.Conflict("condition-transfer-preflight-inactive"));
+        SessionPlayEncoding.Conflict(intent.Review.OperationId == operationId
+            && SessionPlayEncoding.Digest(binding) == SessionPlayEncoding.Digest(intent.Review.Canonical),
             "condition-transfer-canonical-review-stale");
         var (document, receipt) = SessionConditionTransferRules.Apply(saved, intent, admissionToken.Continuation5712);
         // Capture identity depends on complete XML and retained rules, not on the receipt that will contain it.

@@ -185,6 +185,13 @@ public static class CharacterCareerGearPurchaseTransaction
             for (int i = 0; i < sources.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // Both reads own their projected rows. Without attachments this
+                // sealed record contains only a Guid and immutable strings. Equal
+                // values plus the matching settings and authority above reproduce
+                // the original digest without serializing the same rule twice more.
+                // Nested lists can change in place even when their records compare equal.
+                if (sources[i] is { Included: null, Ammunition: null, Autosoft: null }
+                    && sources[i] == after[i]) continue;
                 if (rules[i] != rulesWriter.Digest(sources[i]) || rules[i] != rulesWriter.Digest(after[i]))
                 { error = "gear_source_changed"; return false; }
             }

@@ -110,9 +110,15 @@ internal sealed partial class CharacterSheetHtmlFormatter
             ("Burnt street cred", progress.BurntStreetCred), ("Astral reputation", progress.AstralReputation),
             ("Wild reputation", progress.WildReputation), ("Initiate grade", progress.InitiateGrade),
             ("Submersion grade", progress.SubmersionGrade)));
+        _derived = IsSr5 ? Section<CharacterSheetDerivedSection>("sheetderived") : null;
+        if (IsSr5 && (profile?.Created ?? bundle.Summary.Created))
+        {
+            int? available = _derived is { UnavailableReason: null, AiCondition: null }
+                && !string.IsNullOrWhiteSpace(_derived.AuthorityDigest) ? _derived.AvailableEdge : null;
+            _html.Append(Fields(("Edge available", Number(available))));
+        }
         End();
 
-        _derived = IsSr5 ? Section<CharacterSheetDerivedSection>("sheetderived") : null;
         _sr6Derived = IsSr6 ? Section<Sr6SheetDerivedSection>("sheetderived") : null;
         if (_sr6Derived?.UnavailableReason is not null) _sr6Derived = null;
         if (IsSr6) Sr6Attributes();

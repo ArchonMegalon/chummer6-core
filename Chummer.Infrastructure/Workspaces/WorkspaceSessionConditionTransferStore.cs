@@ -9,7 +9,7 @@ namespace Chummer.Infrastructure.Workspaces;
 /// <summary>One synchronous owner lease; the caller holds the journal before entering this adapter.</summary>
 public sealed class WorkspaceSessionConditionTransferStore(FileWorkspaceStore store,
     WorkspaceSessionPlayAuthorityResolver resolver, IOwnerContextLeaseAccessor owners, OwnerContextStamp expected,
-    IOwnerContextLease lease) : ISessionConditionTransferStore, ISessionConditionTransferInspection
+    IOwnerContextLease lease) : ISessionConditionTransferPreflightStore, ISessionConditionTransferInspection
 {
     private void Check(OwnerScope owner) => SessionPlayEncoding.Conflict(expected.IsValid && owner == expected.Owner
         && owners.Capture() == expected && lease.Stamp == expected, "session-owner-lease-changed");
@@ -35,6 +35,9 @@ public sealed class WorkspaceSessionConditionTransferStore(FileWorkspaceStore st
     { Check(owner); return store.LookupConditionTransfer5460(owners, expected, lease, new(characterId), operationId); }
     public SessionConditionTransferCanonicalReceipt Commit(OwnerScope owner, string characterId, SessionConditionTransferCommit admission)
     { Check(owner); return store.CommitConditionTransfer5460(owners, expected, lease, new(characterId), admission, Project); }
+    public SessionConditionTransferCanonicalReceipt CommitReviewed(OwnerScope owner, string characterId,
+        SessionConditionTransferPreflight preflight)
+    { Check(owner); return store.CommitConditionTransfer5460(owners, expected, lease, new(characterId), preflight, Project); }
     public SessionPlayAuthority ReadCommittedAuthority(OwnerScope owner, string characterId, SessionConditionTransferCanonicalReceipt receipt)
     { Check(owner); return store.ReadConditionTransfer5460(owners, expected, lease, new(characterId), Project, receipt).Authority; }
 }

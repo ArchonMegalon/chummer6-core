@@ -471,7 +471,42 @@ public sealed partial class InitialEdgeTests
     public void Native_ammunition_checkpoint_interrupted_after_intent_keeps_the_original_pending_without_resubmission()
         => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterIntent);
 
+    [TestMethod]
+    public void Native_ammunition_preflight_checkpoint_recovers_after_commit_without_replaying()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterCommit,
+            usePreflightInterruption: true);
+
+    [TestMethod]
+    public void Native_ammunition_preflight_checkpoint_interrupted_after_intent_stays_pending_without_replaying()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterIntent,
+            usePreflightInterruption: true);
+
     private enum CheckpointInterruption { None, AfterIntent, AfterCommit }
+
+    [TestMethod]
+    public void Native_ammunition_preflight_owner_generation_change_before_admission_refuses_without_intent()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.None,
+            usePreflightInterruption: true, changeOwnerGeneration: true);
+
+    [TestMethod]
+    public void Native_ammunition_preflight_owner_generation_change_after_intent_keeps_original_pending()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterIntent,
+            usePreflightInterruption: true, changeOwnerGeneration: true);
+
+    [TestMethod]
+    public void Native_ammunition_preflight_owner_generation_change_after_replacement_recovers_original_once()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterCommit,
+            usePreflightInterruption: true, changeOwnerGeneration: true);
+
+    [TestMethod]
+    public void Native_ammunition_preflight_owner_generation_change_after_intent_nonthrowing_guard_keeps_original_pending()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterIntent,
+            usePreflightInterruption: true, changeOwnerGeneration: true, nonthrowingOwnerChange: true);
+
+    [TestMethod]
+    public void Native_ammunition_preflight_owner_generation_change_after_replacement_nonthrowing_guard_recovers_original_once()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterCommit,
+            usePreflightInterruption: true, changeOwnerGeneration: true, nonthrowingOwnerChange: true);
 
     [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority, null)]
@@ -482,6 +517,140 @@ public sealed partial class InitialEdgeTests
         string buildMethod, string? drift)
         => VerifyNativeAmmunitionCheckpoint(buildMethod, CheckpointInterruption.None,
             verifySecondTransfer: true, drift: drift);
+
+    [TestMethod]
+    public void Native_ammunition_preflight_rejects_reuse_after_failure_or_close()
+    {
+        int calls = 0;
+        SessionConditionTransferCommit Fail(SessionConditionTransferBinding _)
+        {
+            ++calls;
+            throw new InvalidDataException("Stale state");
+        }
+
+        // A failed validation consumes the grant, even if a store catches the exception.
+        var attempted = new SessionConditionTransferPreflight("test", Fail);
+        Assert.ThrowsExactly<InvalidDataException>(() => attempted.Admit(null!));
+        Assert.ThrowsExactly<SessionPlayException>(() => attempted.Admit(null!));
+        var abandoned = new SessionConditionTransferPreflight("test", Fail);
+        abandoned.Close();
+        Assert.ThrowsExactly<SessionPlayException>(() => abandoned.Admit(null!));
+        Assert.AreEqual(1, calls);
+    }
+
+    [TestMethod]
+    public void Native_ammunition_preflight_rejects_other_threads_and_publishes_once_on_issuing_thread()
+    {
+        int preparations = 0, publications = 0;
+        var intent = new SessionConditionTransferIntent(null!, DateTimeOffset.UnixEpoch);
+        var preflight = new SessionConditionTransferPreflight("test", _ =>
+        {
+            ++preparations;
+            return new SessionConditionTransferCommit(intent, published =>
+            {
+                ++publications;
+                Assert.AreEqual(JsonSerializer.Serialize(intent), JsonSerializer.Serialize(published));
+            });
+        });
+        try
+        {
+            Assert.IsInstanceOfType<SessionPlayException>(RunAmmunitionGrantOnOtherThread(() => preflight.Admit(null!)));
+            Assert.AreEqual(0, preparations);
+            var admission = preflight.Admit(null!);
+            Assert.ThrowsExactly<SessionPlayException>(() => preflight.Admit(null!));
+            Assert.AreEqual(1, preparations);
+            Assert.IsInstanceOfType<SessionPlayException>(RunAmmunitionGrantOnOtherThread(admission.PublishIntent));
+            Assert.AreEqual(0, publications);
+            admission.PublishIntent();
+            Assert.AreEqual(1, publications);
+            Assert.ThrowsExactly<SessionPlayException>(admission.PublishIntent);
+            preflight.Close();
+            Assert.ThrowsExactly<SessionPlayException>(admission.PublishIntent);
+            Assert.AreEqual(1, publications);
+        }
+        finally { preflight.Close(); }
+    }
+
+    [TestMethod]
+    public void Native_ammunition_preflight_close_revokes_unpublished_issued_grant()
+    {
+        int publications = 0;
+        var preflight = new SessionConditionTransferPreflight("test", _ =>
+            new SessionConditionTransferCommit(new(null!, DateTimeOffset.UnixEpoch), published => ++publications));
+        var admission = preflight.Admit(null!);
+        preflight.Close();
+        preflight.Close();
+        Assert.ThrowsExactly<SessionPlayException>(admission.PublishIntent);
+        Assert.IsInstanceOfType<SessionPlayException>(RunAmmunitionGrantOnOtherThread(admission.PublishIntent));
+        Assert.ThrowsExactly<SessionPlayException>(() => preflight.Admit(null!));
+        Assert.AreEqual(0, publications);
+    }
+
+    [TestMethod]
+    public void Native_ammunition_preflight_close_during_admission_revokes_the_returned_grant()
+    {
+        int publications = 0;
+        var admission = new SessionConditionTransferCommit(new(null!, DateTimeOffset.UnixEpoch), _ => ++publications);
+        SessionConditionTransferPreflight? preflight = null;
+        preflight = new SessionConditionTransferPreflight("test", _ =>
+        {
+            preflight!.Close();
+            return admission;
+        });
+        Assert.ThrowsExactly<SessionPlayException>(() => preflight.Admit(null!));
+        Assert.ThrowsExactly<SessionPlayException>(admission.PublishIntent);
+        Assert.AreEqual(0, publications);
+    }
+
+    private static Exception? RunAmmunitionGrantOnOtherThread(Action action)
+    {
+        Exception? failure = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try { action(); }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.Start();
+        thread.Join();
+        return failure;
+    }
+
+    private sealed class LeasedCheckpointProbe(WorkspaceSessionConditionTransferStore store,
+        bool allowFirstCommit = true, CheckpointInterruption interruptAt = CheckpointInterruption.None,
+        Action? beforeAdmission = null, Action? afterCommit = null)
+        : ISessionConditionTransferPreflightStore
+    {
+        public int Preflights { get; private set; }
+        public int LookupCount { get; private set; }
+        public int CommittedAuthorityReads { get; private set; }
+        public SessionConditionTransferBinding Read(OwnerScope owner, string id)
+            => throw new AssertFailedException("Confirm loaded the workspace twice.");
+        public SessionConditionTransferCanonicalReceipt? Lookup(OwnerScope owner, string id, string operationId)
+        {
+            ++LookupCount;
+            return store.Lookup(owner, id, operationId);
+        }
+        public SessionConditionTransferCanonicalReceipt Commit(OwnerScope owner, string id, SessionConditionTransferCommit admission)
+            => throw new AssertFailedException("Leased commit was bypassed.");
+        public SessionConditionTransferCanonicalReceipt CommitReviewed(OwnerScope owner, string id,
+            SessionConditionTransferPreflight preflight)
+        {
+            ++Preflights;
+            Assert.IsTrue(allowFirstCommit && Preflights == 1, "Recovery must never resubmit a leased checkpoint.");
+            beforeAdmission?.Invoke();
+            var result = store.CommitReviewed(owner, id, preflight);
+            Assert.ThrowsExactly<SessionPlayException>(() => preflight.Admit(null!));
+            afterCommit?.Invoke();
+            if (interruptAt == CheckpointInterruption.AfterCommit)
+                throw new IOException("Test interruption after leased canonical publication.");
+            return result;
+        }
+        public SessionPlayAuthority ReadCommittedAuthority(OwnerScope owner, string id, SessionConditionTransferCanonicalReceipt receipt)
+        {
+            ++CommittedAuthorityReads;
+            return store.ReadCommittedAuthority(owner, id, receipt);
+        }
+    }
 
     private sealed class CheckpointStoreProbe(ISessionConditionTransferStore store, bool allowFirstCommit,
         CheckpointInterruption interruptAt = CheckpointInterruption.None)
@@ -523,8 +692,28 @@ public sealed partial class InitialEdgeTests
             => store.ReadCommittedAuthority(owner, id, receipt);
     }
 
+    private sealed class AmmunitionCheckpointIntentFault(string recordPath, byte[] original, Action? afterIntent = null,
+        bool throwAfterIntent = true)
+        : IFileWorkspaceStoreFaultInjector
+    {
+        public int Hits { get; private set; }
+        public void OnStage(FileWorkspaceStoreFaultStage stage, string targetPath, string tempPath)
+        {
+            if (stage != FileWorkspaceStoreFaultStage.AfterTempFileFlushed
+                || !string.Equals(Path.GetFullPath(recordPath), targetPath, StringComparison.Ordinal)) return;
+            ++Hits;
+            Assert.AreEqual(1, Hits, "The pending checkpoint must never reach publication again.");
+            CollectionAssert.AreEqual(original, File.ReadAllBytes(targetPath));
+            Assert.IsTrue(File.Exists(tempPath), "The real replacement must be staged before interruption.");
+            afterIntent?.Invoke();
+            if (throwAfterIntent)
+                throw new IOException("Test interruption after leased intent and before canonical replacement.");
+        }
+    }
+
     private void VerifyNativeAmmunitionCheckpoint(string buildMethod, CheckpointInterruption interruptAt,
-        bool verifySecondTransfer = false, string? drift = null)
+        bool verifySecondTransfer = false, string? drift = null, bool usePreflightInterruption = false,
+        bool changeOwnerGeneration = false, bool nonthrowingOwnerChange = false)
     {
         using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
             includeGearReview: true, includeNonEmptyPurchases: false,
@@ -547,7 +736,7 @@ public sealed partial class InitialEdgeTests
         var owners = new ReadbackOwners1414();
         var stamp = owners.Capture();
         Assert.IsTrue(owners.TryAcquire(stamp, out var lease));
-        using (lease)
+        using (var initialLease = lease)
         {
             var journal = new FileSessionLedgerStore(fixture.Directory);
             Assert.IsNull(journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader?.ReadOrigin()));
@@ -627,7 +816,27 @@ public sealed partial class InitialEdgeTests
             CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath),
                 "A confirmed local reload must leave the canonical save untouched until transfer.");
 
-            var canonical = new WorkspaceSessionConditionTransferStore(store, resolver, owners, stamp, lease!);
+            int ownerChanges = 0;
+            void ChangeOwnerGeneration()
+            {
+                Assert.AreEqual(0, ownerChanges++);
+                // A real owner authority excludes transitions while its lease is held.
+                // End that lease before advancing the existing test authority's generation.
+                initialLease!.Dispose();
+                ++owners.Generation;
+                Assert.AreEqual(stamp.Owner, owners.Capture().Owner);
+                Assert.AreEqual(stamp.AuthorityInstanceId, owners.Capture().AuthorityInstanceId);
+                Assert.AreEqual(stamp.TransitionRevision + 1, owners.Capture().TransitionRevision);
+                Assert.IsFalse(owners.TryAcquire(stamp, out var staleLease));
+                Assert.IsNull(staleLease);
+            }
+            var intentFault = new AmmunitionCheckpointIntentFault(recordPath, canonicalBeforeReload,
+                changeOwnerGeneration && interruptAt == CheckpointInterruption.AfterIntent ? ChangeOwnerGeneration : null,
+                throwAfterIntent: !nonthrowingOwnerChange);
+            var checkpointStore = usePreflightInterruption && interruptAt == CheckpointInterruption.AfterIntent
+                ? FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries, intentFault)
+                : store;
+            var canonical = new WorkspaceSessionConditionTransferStore(checkpointStore, resolver, owners, stamp, lease!);
             var transferReview = play.ReviewConditionTransfer(stamp.Owner, saved.Id.Value,
                 "native-manual-ammo-transfer", canonical);
             Assert.IsNull(transferReview.Failure, transferReview.Failure?.Code);
@@ -677,14 +886,84 @@ public sealed partial class InitialEdgeTests
             }
 
             var interruption = new CheckpointStoreProbe(canonical, allowFirstCommit: true, interruptAt);
+            var leased = new LeasedCheckpointProbe(canonical,
+                interruptAt: usePreflightInterruption && !nonthrowingOwnerChange ? interruptAt : CheckpointInterruption.None,
+                beforeAdmission: changeOwnerGeneration && interruptAt == CheckpointInterruption.None ? ChangeOwnerGeneration : null,
+                afterCommit: changeOwnerGeneration && interruptAt == CheckpointInterruption.AfterCommit ? ChangeOwnerGeneration : null);
             var transferred = play.TransferCondition(stamp.Owner, saved.Id.Value, transferReview.Payload, true,
-                interruptAt != CheckpointInterruption.None ? interruption : canonical);
+                interruptAt != CheckpointInterruption.None && !usePreflightInterruption ? interruption : leased);
+            Assert.AreEqual(interruptAt == CheckpointInterruption.None || usePreflightInterruption ? 1 : 0, leased.Preflights);
+            Assert.AreEqual(changeOwnerGeneration ? 1 : 0, ownerChanges);
+            if (nonthrowingOwnerChange)
+            {
+                // Let the real before-replace / ReadCommittedAuthority owner fences reject the old generation.
+                Assert.AreEqual("session-owner-lease-changed", transferred.Failure?.Code);
+                Assert.IsNull(transferred.Payload, "A stale owner must never settle or acknowledge the transfer.");
+                Assert.AreEqual(interruptAt == CheckpointInterruption.AfterCommit ? 1 : 0, leased.CommittedAuthorityReads);
+            }
+            if (changeOwnerGeneration && interruptAt == CheckpointInterruption.None)
+            {
+                Assert.AreEqual("session-owner-lease-changed", transferred.Failure?.Code);
+                Assert.IsNull(transferred.Payload);
+                Assert.HasCount(0, journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers()));
+                Assert.AreEqual(originJson, JsonSerializer.Serialize(
+                    journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadOrigin())));
+                Assert.AreEqual(operationsJson, JsonSerializer.Serialize(
+                    journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadOperations())));
+                CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
+                Assert.AreEqual(0, intentFault.Hits);
+                Assert.AreEqual(0, interruption.CommitCount);
+                var currentStamp = owners.Capture();
+                Assert.IsTrue(owners.TryAcquire(currentStamp, out var currentLease));
+                using (currentLease)
+                {
+                    var currentStore = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
+                    var currentResolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
+                        new ReadbackProfiles1601(), fixture.Resolver, new WorkspaceSessionPlaySource(currentStore, fixture.Resolver));
+                    var currentPlay = new DurableSessionPlayService(new FileSessionLedgerStore(fixture.Directory), currentResolver)
+                        .WithOwnerLease(owners, currentStamp, currentLease!);
+                    var currentCanonical = new LeasedCheckpointProbe(new WorkspaceSessionConditionTransferStore(
+                        currentStore, currentResolver, owners, currentStamp, currentLease!));
+                    var staleReview = currentPlay.TransferCondition(currentStamp.Owner, saved.Id.Value,
+                        transferReview.Payload, true, currentCanonical);
+                    Assert.AreEqual("condition-transfer-canonical-review-stale", staleReview.Failure?.Code);
+                    Assert.IsNull(staleReview.Payload);
+                    Assert.AreEqual(1, currentCanonical.Preflights);
+                    Assert.AreEqual(0, currentCanonical.LookupCount);
+                    Assert.HasCount(0, journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers()));
+                    CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
+                }
+                return;
+            }
+            if (changeOwnerGeneration)
+            {
+                var staleRecovery = play.RecoverConditionTransfer(stamp.Owner, saved.Id.Value,
+                    transferReview.Payload.OperationId, leased);
+                Assert.AreEqual("session-owner-lease-changed", staleRecovery.Failure?.Code);
+                Assert.IsNull(staleRecovery.Payload);
+                Assert.AreEqual(0, leased.LookupCount, "A stale owner must be refused before original lookup.");
+                Assert.AreEqual(1, leased.Preflights);
+            }
+            // Reopening never borrows the old lease, even when the owner did not change.
+            initialLease!.Dispose();
+            stamp = owners.Capture();
+            Assert.IsTrue(owners.TryAcquire(stamp, out var reopenedLease));
+            using var recoveryLease = reopenedLease!;
+            Assert.AreEqual(stamp, recoveryLease.Stamp);
+            lease = recoveryLease;
             if (interruptAt != CheckpointInterruption.None)
             {
                 string operationId = transferReview.Payload.OperationId;
-                Assert.AreEqual(1, interruption.CommitCount);
-                Assert.AreEqual("journal-io-recover-original-operation", transferred.Failure?.Code);
+                Assert.AreEqual(usePreflightInterruption ? 0 : 1, interruption.CommitCount);
+                Assert.AreEqual(usePreflightInterruption && interruptAt == CheckpointInterruption.AfterIntent ? 1 : 0,
+                    intentFault.Hits);
+                Assert.AreEqual(nonthrowingOwnerChange ? "session-owner-lease-changed" : "journal-io-recover-original-operation",
+                    transferred.Failure?.Code);
                 Assert.IsNull(transferred.Payload);
+                var pendingTransfers = journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers());
+                Assert.HasCount(1, pendingTransfers);
+                Assert.AreEqual(transferReview.Payload.Digest, pendingTransfers.Single().Intent.Review.Digest);
+                Assert.IsNull(pendingTransfers.Single().Receipt, "Interruption must precede the journal receipt.");
                 var published = File.ReadAllBytes(recordPath);
                 if (interruptAt == CheckpointInterruption.AfterIntent)
                     CollectionAssert.AreEqual(canonicalBeforeReload, published);
@@ -699,6 +978,10 @@ public sealed partial class InitialEdgeTests
                 var lookup = new CheckpointStoreProbe(
                     new WorkspaceSessionConditionTransferStore(recoveryStore, recoveryResolver, owners, stamp, lease!),
                     allowFirstCommit: false);
+                var leasedLookup = new LeasedCheckpointProbe(
+                    new WorkspaceSessionConditionTransferStore(recoveryStore, recoveryResolver, owners, stamp, lease!),
+                    allowFirstCommit: false);
+                ISessionConditionTransferStore recoveryCanonical = usePreflightInterruption ? leasedLookup : lookup;
                 var unresolved = recovery.InspectConditionTransfer(stamp.Owner, saved.Id.Value, operationId);
                 Assert.AreEqual("condition-transfer-requires-original-recovery", unresolved.Failure?.Code);
                 Assert.AreEqual(operationId, unresolved.Failure?.OperationId);
@@ -708,12 +991,34 @@ public sealed partial class InitialEdgeTests
                     stamp.Owner, saved.Id.Value, transferReview.Payload, inspectStore);
                 Assert.IsNull(publishedButUnacknowledged.Payload);
                 Assert.IsNotNull(publishedButUnacknowledged.Failure);
-                transferred = recovery.RecoverConditionTransfer(stamp.Owner, saved.Id.Value, operationId, lookup);
-                Assert.AreEqual(1, lookup.LookupCount);
+                transferred = recovery.RecoverConditionTransfer(stamp.Owner, saved.Id.Value, operationId, recoveryCanonical);
+                Assert.AreEqual(usePreflightInterruption ? 0 : 1, lookup.LookupCount);
+                Assert.AreEqual(usePreflightInterruption ? 1 : 0, leasedLookup.LookupCount);
                 Assert.AreEqual(0, lookup.CommitCount);
+                Assert.AreEqual(0, leasedLookup.Preflights);
                 CollectionAssert.AreEqual(published, File.ReadAllBytes(recordPath));
                 var acknowledged = recoveryJournal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers().Single());
                 Assert.AreEqual(transferReview.Payload.Digest, acknowledged.Intent.Review.Digest);
+                var recoveredAgain = recovery.RecoverConditionTransfer(stamp.Owner, saved.Id.Value, operationId, recoveryCanonical);
+                var submittedAgain = recovery.TransferCondition(stamp.Owner, saved.Id.Value, transferReview.Payload, true, recoveryCanonical);
+                foreach (var repeatedTransfer in new[] { recoveredAgain, submittedAgain })
+                {
+                    Assert.AreEqual(transferred.Failure?.Code, repeatedTransfer.Failure?.Code);
+                    Assert.AreEqual(transferred.Failure?.OperationId, repeatedTransfer.Failure?.OperationId);
+                    Assert.AreEqual(JsonSerializer.Serialize(transferred.Payload), JsonSerializer.Serialize(repeatedTransfer.Payload));
+                }
+                int expectedLookups = interruptAt == CheckpointInterruption.AfterIntent ? 3 : 1;
+                Assert.AreEqual(usePreflightInterruption ? 0 : expectedLookups, lookup.LookupCount);
+                Assert.AreEqual(usePreflightInterruption ? expectedLookups : 0, leasedLookup.LookupCount);
+                Assert.AreEqual(0, lookup.CommitCount);
+                Assert.AreEqual(0, leasedLookup.Preflights);
+                CollectionAssert.AreEqual(published, File.ReadAllBytes(recordPath));
+                Assert.AreEqual(JsonSerializer.Serialize(pendingTransfers.Single().Intent), JsonSerializer.Serialize(acknowledged.Intent));
+                Assert.HasCount(1, recoveryJournal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers()));
+                Assert.AreEqual(originJson, JsonSerializer.Serialize(
+                    recoveryJournal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadOrigin())));
+                Assert.AreEqual(operationsJson, JsonSerializer.Serialize(
+                    recoveryJournal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadOperations())));
                 if (interruptAt == CheckpointInterruption.AfterIntent)
                 {
                     Assert.IsNull(acknowledged.Receipt);

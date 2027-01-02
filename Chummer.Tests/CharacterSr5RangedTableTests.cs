@@ -1,10 +1,15 @@
+using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
 using Chummer.Application.Session;
+using Chummer.Application.Workspaces;
 using Chummer.Contracts.Characters;
+using Chummer.Contracts.Rulesets;
+using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
 using Chummer.Infrastructure.Xml;
+using Chummer.Rulesets.Sr5;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace Chummer.Tests;
@@ -15,6 +20,53 @@ public sealed class CharacterSr5RangedTableTests
     private static readonly Guid First = Guid.Parse("d5d3c7c8-65dc-4a19-8efb-e39f2d4eb633");
     private static readonly Guid Second = Guid.Parse("c5bf18e6-cf9d-4c79-8fb1-779ef46f152d");
     private static CharacterSr5RangedAttackChoice Ordinary => new("SA", "short", "", true, true, true);
+
+    [TestMethod]
+    public void Printed_runner_uses_remaining_Edge_without_changing_the_attribute_or_wire_projection()
+    {
+        using var fixture = new Fixture();
+        var unspent = fixture.Read();
+        Assert.IsNull(unspent.UnavailableReason);
+        int total = unspent.Attributes.Single(a => a.Name == "EDG").Total;
+        Assert.IsTrue(total > 1);
+        Assert.AreEqual(total, unspent.AvailableEdge);
+        fixture.Character.Add(new XElement("edgeused", 1));
+        var sheet = fixture.Read();
+        Assert.IsNull(sheet.UnavailableReason);
+        Assert.AreEqual(total, sheet.Attributes.Single(a => a.Name == "EDG").Total);
+        Assert.AreEqual(total - 1, sheet.AvailableEdge);
+        Assert.AreEqual(JsonSerializer.Serialize(sheet with { AvailableEdge = null }), JsonSerializer.Serialize(sheet));
+
+        string xml = fixture.Xml;
+        var payload = new WorkspacePayloadEnvelope("sr5", Sr5WorkspaceCodec.SchemaVersion, Sr5WorkspaceCodec.Sr5PayloadKind, xml);
+        var observation = new WorkspaceStoredDocument(new CharacterWorkspaceId("print-edge"), new WorkspaceDocument(payload),
+            ContentRevision: 3, SavedRevision: 3, LastUpdatedUtc: DateTimeOffset.UnixEpoch);
+        var queries = new XmlCharacterSectionQueries(new CharacterSectionService(fixture.Resolver));
+        var summary = new CharacterFileSummary("Runner", "", "Human", "Karma", "", "", 0, 0, true);
+        var receipt = WorkspaceService.BuildCurrentPrintReceipt(observation.Id, observation, summary, queries);
+        string html = Encoding.UTF8.GetString(Convert.FromBase64String(receipt.ContentBase64));
+        StringAssert.Contains(html, $"<dt>Edge available</dt><dd class=\"text\">{total - 1}</dd>");
+        Assert.AreEqual(xml, observation.Document.Content);
+    }
+
+    [TestMethod]
+    public void Sheet_distinguishes_empty_Edge_from_an_invalid_or_ambiguous_spend()
+    {
+        using var fixture = new Fixture();
+        int total = fixture.Read().Attributes.Single(a => a.Name == "EDG").Total;
+        fixture.Character.Add(new XElement("edgeused", total));
+        Assert.AreEqual(0, fixture.Read().AvailableEdge);
+        foreach (string used in new[] { "-1", "999", "unknown", "2147483648" })
+        {
+            fixture.Character.SetElementValue("edgeused", used);
+            var sheet = fixture.Read();
+            Assert.IsNull(sheet.UnavailableReason, used);
+            Assert.IsNull(sheet.AvailableEdge, used);
+        }
+        fixture.Character.SetElementValue("edgeused", 0);
+        fixture.Character.Add(new XElement("edgeused", 1));
+        Assert.IsNull(fixture.Read().AvailableEdge);
+    }
 
     [TestMethod]
     public void Ranged_skill_lookup_reads_materialized_rows_once_for_multiple_weapons()

@@ -10,6 +10,7 @@ using Chummer.Contracts.Rulesets;
 using Chummer.Contracts.Characters;
 using Chummer.Contracts.Workspaces;
 using Chummer.Infrastructure.Files;
+using Chummer.Infrastructure.Owners;
 using Chummer.Infrastructure.Workspaces;
 using Chummer.Infrastructure.Xml;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -7042,6 +7043,88 @@ public sealed class FileSystemCharacterSourceDataResolverTests
             Assert.IsNull(scope.TryCreateContext(CharacterXml()));
         }
         finally { DeleteTempDirectory(overlayRoot); DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
+    public void Career_gear_catalog_bounds_live_file_scans_across_ammunition_lookups()
+    {
+        int single = ReadCareerGearCatalog(1, changeSource: false);
+        int many = ReadCareerGearCatalog(24, changeSource: false);
+        Assert.IsTrue(single > 0);
+        Assert.AreEqual(single, many, "Each ammunition row must still resolve its weapons without rescanning all input files.");
+    }
+
+    [TestMethod]
+    public void Career_gear_catalog_refuses_changed_bytes_at_synchronous_exit()
+        => ReadCareerGearCatalog(2, changeSource: true);
+
+    private static int ReadCareerGearCatalog(int ammunitionCount, bool changeSource)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLoadout6031Fixture(root);
+            string path = Path.Combine(root, "data", "gear.xml");
+            string gear = "<chummer><gears>"
+                + "<gear><id>785e7b5d-b7a5-413f-9113-b833f098be97</id><name>Tool</name><category>Tools</category>"
+                + "<rating>6</rating><cost>100</cost><avail>0</avail><source>SR5</source><page>1</page></gear>"
+                + string.Concat(Enumerable.Range(1, ammunitionCount).Select(index =>
+                    $"<gear><id>00d7430a-a873-488c-be05-{index:x12}</id><name>Ammo {index}</name><category>Ammunition</category>"
+                    + "<rating>0</rating><source>SR5</source><page>434</page><avail>2R</avail><cost>20</cost>"
+                    + "<costfor>10</costfor><ammoforweapontype>gun</ammoforweapontype></gear>"))
+                + "</gears></chummer>";
+            File.WriteAllText(path, gear);
+            var overlays = new OperationCatalog(new FileSystemContentOverlayCatalogService(root, root, null));
+            var resolver = new FileSystemCharacterSourceDataResolver(overlays);
+            bool changed = false;
+            overlays.OnGetCatalog = () =>
+            {
+                if (!changeSource || changed || resolver.LastSourceInputSnapshotDiagnostics?.PhysicalReadsByPath.ContainsKey(path) != true)
+                    return;
+                var stamp = File.GetLastWriteTimeUtc(path);
+                File.WriteAllText(path, gear.Replace("<cost>100", "<cost>101", StringComparison.Ordinal));
+                File.SetLastWriteTimeUtc(path, stamp);
+                changed = true;
+            };
+            var owners = new LocalOwnerContextAccessor();
+            var store = new FileWorkspaceStore(Path.Combine(root, "workspace"));
+            string xml = CharacterXml("<created>True</created><nuyen>1000</nuyen>");
+            var created = store.CreateWorkspaceDocument(new WorkspaceDocument(xml, "sr5"));
+            Assert.IsTrue(created.Success, created.Error);
+            var id = created.Entry!.Value.Id;
+            // Catalog reads require a saved Career revision. Creation alone leaves revision 1 dirty.
+            var checkpoint = store.SaveCheckpoint(id, 1);
+            Assert.IsTrue(checkpoint.Success, checkpoint.Error);
+            var purchases = new WorkspaceCharacterCareerGearPurchaseService(store, resolver, owners);
+            var result = purchases.QueryCatalog(owners.Current, new(id, 1));
+            var diagnostics = resolver.LastSourceInputSnapshotDiagnostics!;
+            Assert.AreEqual(changeSource, changed);
+            if (changeSource)
+            {
+                Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Unavailable, result.Outcome);
+                Assert.IsNull(result.Catalog);
+                Assert.IsTrue(diagnostics.SourceDriftDetected);
+            }
+            else
+            {
+                Assert.AreEqual(CharacterCareerGearPurchaseOutcome.Available, result.Outcome, string.Join(",", result.Blockers));
+                Assert.HasCount(ammunitionCount + 1, result.Catalog!.Rows);
+                Assert.IsNotNull(result.Catalog.Rows.Single(row => row.Name == "Tool").Selection);
+                Assert.IsTrue(diagnostics.PhysicalReadsByPath.ContainsKey(Path.Combine(root, "data", "weapons.xml")));
+                foreach (var row in result.Catalog.Rows.Where(row => row.Name != "Tool"))
+                {
+                    Assert.IsNotNull(row.Selection, string.Join(",", row.Blockers));
+                    Assert.IsNotNull(row.AmmunitionChoices);
+                    Assert.AreEqual("Heavy Pistols", row.AmmunitionChoices.Single().WeaponCategory);
+                }
+            }
+            var reopened = new FileWorkspaceStore(Path.Combine(root, "workspace")).Get(id).Value!;
+            Assert.AreEqual(1L, reopened.ContentRevision);
+            Assert.AreEqual(1L, reopened.SavedRevision);
+            Assert.AreEqual(xml, reopened.Document.Content);
+            return diagnostics.ValidationReadCount;
+        }
+        finally { DeleteTempDirectory(root); }
     }
 
     [TestMethod]

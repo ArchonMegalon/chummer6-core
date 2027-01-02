@@ -26,6 +26,7 @@ public sealed partial class InitialEdgeTests
         var review = service.ReadInitialEdge(owners.Capture(), saved.Id, saved.ContentRevision);
         Assert.IsNotNull(review);
         Assert.AreEqual(full.Attributes.Single(value => value.Name == "EDG").Total, review.State.Edge.TotalEdge);
+        Assert.AreEqual(review.State.Edge.AvailableEdge, full.AvailableEdge);
         Assert.AreEqual(saved.Document.Content, store.Get(saved.Id).Value!.Document.Content,
             "Opening or declining the review must not spend Edge or enroll a session.");
         Assert.IsNull(journal.Inspect(owners.Current, saved.Id.Value, reader => reader?.ReadOrigin()));
