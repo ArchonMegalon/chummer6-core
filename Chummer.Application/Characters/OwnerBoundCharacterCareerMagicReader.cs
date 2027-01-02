@@ -71,9 +71,17 @@ public sealed class OwnerBoundCharacterCareerMagicReader(IWorkspaceStore store, 
                 bool atomicAvailable = store is ICharacterCareerPowerAtomicCommitCapability;
                 if (!atomicAvailable) blockers.Add("power_atomic_commit_unavailable");
                 var fallback = CharacterCareerPowerGraph.UnavailableOwnedRows(root, "power_evaluation_unavailable");
+                // Owning a metamagic does not depend on having a spendable adept power pool.
+                IReadOnlyList<CharacterCareerInitiationMetamagicRecompilation>? Benefits() =>
+                    applicable && root.Elements("metamagics").Any(list => list.HasElements)
+                        ? ReadOrdinaryMetamagics(saved, root) : null;
+                CharacterCareerMagicRead? WithoutPowerPlans(CharacterCareerMagicRead read)
+                {
+                    var owned = Benefits();
+                    return StillSaved(owner, workspace, binding) ? read with { OwnedMetamagics = owned } : null;
+                }
                 if (!applicable || !adept)
-                    return StillSaved(owner, workspace, binding)
-                        ? new(binding, applicable, allows && applicable, adept, null, fallback, [], blockers.AsReadOnly()) : null;
+                    return WithoutPowerPlans(new(binding, applicable, allows && applicable, adept, null, fallback, [], blockers.AsReadOnly()));
 
                 CharacterCareerPowerGraph.ReadGraph graph;
                 ICharacterSourceDataContext? context = sources.TryCreateContext(saved.Document.Content);
@@ -89,8 +97,8 @@ public sealed class OwnerBoundCharacterCareerMagicReader(IWorkspaceStore store, 
                     string blocker = CharacterCareerPowerGraph.ReadBlocker(e);
                     blockers.Add(blocker);
                     if (blocker == "power_campaign_authority_unavailable") allows = false;
-                    return StillSaved(owner, workspace, binding) ? new(binding, applicable, allows, adept, null,
-                        CharacterCareerPowerGraph.UnavailableOwnedRows(root, blocker), [], blockers.AsReadOnly()) : null;
+                    return WithoutPowerPlans(new(binding, applicable, allows, adept, null,
+                        CharacterCareerPowerGraph.UnavailableOwnedRows(root, blocker), [], blockers.AsReadOnly()));
                 }
                 blockers.AddRange(graph.Blockers);
                 var choices = new List<CharacterCareerMagicPowerChoice>();
@@ -121,6 +129,7 @@ public sealed class OwnerBoundCharacterCareerMagicReader(IWorkspaceStore store, 
                                 Array.AsReadOnly(targets.ToArray())));
                     }
                 }
+                var metamagics = Benefits();
                 // Fence both source scopes and every admitted target. In particular a plan
                 // obtained while a source temporarily differed cannot survive source A-B-A.
                 var retained = CharacterCareerPowerGraph.EvaluateRead(saved, context!);
@@ -148,11 +157,65 @@ public sealed class OwnerBoundCharacterCareerMagicReader(IWorkspaceStore store, 
                     }
                 if (!StillSaved(owner, workspace, binding)) return null;
                 return new(binding, applicable, allows, adept, graph.RemainingPoints, graph.Owned,
-                    Array.AsReadOnly(choices.ToArray()), Array.AsReadOnly(blockers.Distinct().ToArray()));
+                    Array.AsReadOnly(choices.ToArray()), Array.AsReadOnly(blockers.Distinct().ToArray()))
+                { OwnedMetamagics = metamagics };
             }
             catch (Exception e) when (CharacterCareerPowerGraph.ReadUnavailable(e)) { return null; }
         }
     }
+
+    private IReadOnlyList<CharacterCareerInitiationMetamagicRecompilation>? ReadOrdinaryMetamagics(
+        WorkspaceStoredDocument saved, System.Xml.Linq.XElement root)
+    {
+        if (sources is not ICharacterSourceDataResolverOperationScopeFactory factory
+            || saved.Document.Format != WorkspaceDocumentFormat.NativeXml || saved.Document.SchemaVersion != 1
+            || saved.Document.PayloadKind is not ("workspace" or "sr5/chum5-xml")
+            || saved.Document.AuxiliaryState.CharacterCreationFinalizationArchive?.CompletionAuthority?.Proposal.CampaignAuthority is not null)
+            return null;
+        try
+        {
+            if (!CharacterCareerInitiationTransaction.ObserveHistory(saved)) return null;
+            using var scope = factory.CreateOperationScope();
+            var retained = scope.TryCreateContext(saved.Document.Content);
+            if (Observe(retained) is not { } first
+                || !CharacterCareerPowerTransaction.Same(first, Observe(retained))
+                || !CharacterCareerPowerTransaction.Same(first, Observe(scope.TryCreateContext(saved.Document.Content))))
+                return null;
+            return OwnedRows(first.Grades);
+        }
+        catch (Exception e) when (CharacterCareerPowerGraph.ReadUnavailable(e) || e is FormatException)
+        {
+            // An unprovable grade leaves this section unavailable. Keep independent power results.
+            return null;
+        }
+
+        GradeObservation? Observe(ICharacterSourceDataContext? context)
+        {
+            if (context is not ICharacterCareerInitiationSourceContext gradeContext
+                || !context.TryResolveCareerSettingsProfile(out var xml, out var state)
+                || string.IsNullOrWhiteSpace(state)) return null;
+            var settings = CharacterCareerInitiationProjection.Parse(xml, "settings");
+            var magic = CharacterCareerMagicEvaluator.EvaluateSaved9142(saved, root, settings, sourceContext: context);
+            if (!magic.IsSupported || magic.Grade <= 0) return null;
+            var grades = CharacterCareerInitiationProjection.ReadCurrentGrades5719(root, settings, context);
+            if (grades.Resonance || grades.Grade != magic.Grade
+                || !gradeContext.TryResolveCareerInitiationSources(out var catalog) || catalog is null
+                || grades.SourceDigest != CharacterCareerInitiationRules.Digest(catalog)) return null;
+            return new(state, magic, grades);
+        }
+    }
+
+    private sealed record GradeObservation(string SettingsState, CharacterCareerMagicEvaluation Magic,
+        CharacterCareerInitiationProjection.CurrentGrades5719 Grades);
+
+    private static IReadOnlyList<CharacterCareerInitiationMetamagicRecompilation> OwnedRows(
+        CharacterCareerInitiationProjection.CurrentGrades5719 grades) =>
+        Array.AsReadOnly(grades.Owners.Select(row =>
+        {
+            var effects = Array.AsReadOnly(row.Effects.ToArray());
+            return new CharacterCareerInitiationMetamagicRecompilation(row.Id, row.SourceId,
+                row.SavedXml, row.SourceXml, effects, effects);
+        }).ToArray());
 
     internal static CharacterCareerMagicRead? ReadCurrent5722(OwnerContextStamp owner, WorkspaceStoredDocument saved,
         ICharacterSourceDataContext context, CharacterCurrentRuleEnvironmentContext? current)
@@ -193,12 +256,7 @@ public sealed class OwnerBoundCharacterCareerMagicReader(IWorkspaceStore store, 
                 if (context is not ICharacterCareerInitiationSourceContext gradeContext
                     || !gradeContext.TryResolveCareerInitiationSources(out var catalog) || catalog is null
                     || grades.SourceDigest != CharacterCareerInitiationRules.Digest(catalog)) return null;
-                metamagics = Array.AsReadOnly(grades.Owners.Select(row =>
-                {
-                    var effects = Array.AsReadOnly(row.Effects.ToArray());
-                    return new CharacterCareerInitiationMetamagicRecompilation(row.Id, row.SourceId,
-                        row.SavedXml, row.SourceXml, effects, effects);
-                }).ToArray());
+                metamagics = OwnedRows(grades);
             }
             else if (grades is null && magic.Grade == 0
                 && CharacterCareerMagicEvaluator.ValidateInitiationState(root) == 0

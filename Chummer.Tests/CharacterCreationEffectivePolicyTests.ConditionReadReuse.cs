@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using System.Xml.Linq;
 using Chummer.Application.Characters;
@@ -7,6 +9,7 @@ using Chummer.Application.Owners;
 using Chummer.Application.Session;
 using Chummer.Application.Workspaces;
 using Chummer.Application.Workspaces.TypedWizard;
+using Chummer.Contracts.Characters;
 using Chummer.Contracts.Content;
 using Chummer.Contracts.Owners;
 using Chummer.Contracts.Session;
@@ -20,6 +23,281 @@ namespace Chummer.Tests;
 
 public sealed partial class CharacterCreationEffectivePolicyTests
 {
+    [TestMethod]
+    public void ConditionReadReuse_lifestyles_lend_only_a_deeply_read_only_graph_within_one_retained_evaluation()
+    {
+        using var context = ReviewedApplyContext4637();
+        var prepared = CompleteLeasedProjection(context, context.Queries);
+        var store = FileWorkspaceStore.CreateWithRetainedRuleSources(context.Directory, context.Queries);
+        string path = LeasedProjectionSource(context, prepared, current: true);
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Record418(context)));
+        string digest = record.RootElement.GetProperty("RetainedRuleSources")
+            .GetProperty("CurrentEnvironment").GetProperty("CaptureDigest").GetString()!;
+        Assert.IsTrue(FileSystemCharacterSourceDataResolver.TryRestoreRuleSourceCapture(
+            File.ReadAllBytes(path), digest, out var capture));
+        Assert.IsNotNull(capture);
+        // A confirmed local capture requires a current-environment read.
+        var saved = store.WithCurrentRuleEnvironment(prepared.Owners, prepared.Owners.Capture(),
+            context.WorkspaceId, (observed, _) => observed);
+        Assert.AreEqual(0, prepared.Owners.ActiveLeases);
+        Assert.AreEqual(prepared.Original.ContentRevision + 1, saved.ContentRevision);
+        Assert.AreEqual(saved.ContentRevision, saved.SavedRevision);
+        var current = CharacterCurrentRuleEnvironmentAdmission.CreateCurrentEnvironmentContext(saved, capture, context.Queries);
+        Assert.IsNotNull(current);
+        var resolution = capture.CreateCurrentEnvironmentResolution(current.SemanticsProfile, current.SemanticsFingerprint);
+        Assert.IsNotNull(resolution);
+        // Invoke the concrete issuer, never install a fabricated evaluation
+        // or replace the production query/source implementations.
+        var issuer = resolution.GetType().GetInterfaces().Single(type =>
+            type.Name == "IRetainedCurrentRuleEvaluationIssuer2764");
+        var begin = issuer.GetMethod("BeginRetainedEvaluation2764")!;
+        CharacterCreationLifestylesAuthority ReadEvaluation()
+        {
+            using var evaluation = (IDisposable?)begin.Invoke(resolution, [current]);
+            Assert.IsNotNull(evaluation);
+            using var operation = ((ICharacterSourceDataResolverOperationScopeFactory)resolution.Resolver)
+                .CreateOperationScope();
+            var source = operation.TryCreateContext(current.CharacterXml);
+            Assert.IsNotNull(source);
+            Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var first));
+            Assert.IsTrue(first.IsAuthoritative, string.Join(',', first.Blockers));
+            string expected = JsonSerializer.Serialize(first);
+            Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var second));
+            Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var third));
+            Assert.AreSame(second, third, "Each query must reuse the same immutable deserialization.");
+            Assert.AreEqual(expected, JsonSerializer.Serialize(second));
+            AssertConditionReadReuseCollectionsImmutable(second);
+            AssertConditionReadReuseOptionalLifestyleCollections(source, first);
+            Assert.AreEqual(expected, JsonSerializer.Serialize(third));
+            operation.Dispose();
+            Assert.ThrowsExactly<ObjectDisposedException>(() => operation.TryCreateContext(current.CharacterXml));
+            evaluation.Dispose();
+            Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var retired));
+            Assert.AreNotSame(second, retired, "A retained context outside its evaluation must detach again.");
+            Assert.AreEqual(expected, JsonSerializer.Serialize(retired));
+            return second;
+        }
+
+        var firstEvaluation = ReadEvaluation();
+        var secondEvaluation = ReadEvaluation();
+        Assert.AreNotSame(firstEvaluation, secondEvaluation,
+            "Retiring one evaluation must not lend its projection to the next evaluation.");
+        Assert.AreEqual(JsonSerializer.Serialize(firstEvaluation), JsonSerializer.Serialize(secondEvaluation));
+    }
+
+    [TestMethod]
+    public void ConditionReadReuse_live_lifestyles_keep_detached_collections_and_reject_source_drift()
+    {
+        using var context = ReadyContext.Create(includeGearReview: true, prepareSource: _ => { });
+        var resolver = (FileSystemCharacterSourceDataResolver)context.Resolver;
+        string xml = context.Store.Get(context.WorkspaceId).Value!.Document.Content;
+        using var reads = resolver.CreateValidatedReadScope();
+        var source = reads.TryCreateContext(xml);
+        Assert.IsNotNull(source);
+        Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var first));
+        Assert.IsTrue(first.IsAuthoritative, string.Join(',', first.Blockers));
+        string expected = JsonSerializer.Serialize(first);
+        Assert.IsTrue(first.LifestyleOptions.Count > 0);
+        Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var detached));
+        Assert.AreNotSame(first, detached);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(detached));
+        // The authoritative cold graph can contain compiler-generated read-only
+        // collections. Prove rejection there, and isolation wherever it is mutable.
+        void ProbeColdAnchors(IReadOnlyList<string> anchors, string poison)
+        {
+            var list = (IList)anchors;
+            Assert.IsTrue(list.Count > 0);
+            string originalAnchor = anchors[0];
+            if (list.IsReadOnly)
+            {
+                Assert.ThrowsExactly<NotSupportedException>(() => list[0] = poison);
+                Assert.AreEqual(originalAnchor, anchors[0]);
+            }
+            else
+            {
+                list[0] = poison;
+                Assert.AreEqual(poison, anchors[0]);
+            }
+        }
+        ProbeColdAnchors(first.SourceAnchorIds, "caller-poison");
+        ProbeColdAnchors(first.LifestyleOptions[0].SourceAnchorIds, "nested-caller-poison");
+        Assert.AreEqual(expected, JsonSerializer.Serialize(detached),
+            "Cold-result collections cannot alter an already detached query result.");
+
+        Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var cached));
+        Assert.AreNotSame(first, cached);
+        Assert.AreNotSame(detached, cached);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(cached),
+            "Cold-result collections cannot poison the private serialized snapshot.");
+        // A live cache hit is deserialized into mutable collections. Require and
+        // read back both mutations, so the nested poisoning proof cannot be skipped.
+        var cachedAnchors = (IList)cached.SourceAnchorIds;
+        var nestedCachedAnchors = (IList)cached.LifestyleOptions[0].SourceAnchorIds;
+        Assert.IsTrue(cachedAnchors.Count > 0);
+        Assert.IsTrue(nestedCachedAnchors.Count > 0);
+        Assert.IsFalse(cachedAnchors.IsReadOnly);
+        Assert.IsFalse(nestedCachedAnchors.IsReadOnly);
+        cachedAnchors[0] = "cache-caller-poison";
+        nestedCachedAnchors[0] = "nested-cache-caller-poison";
+        Assert.AreEqual("cache-caller-poison", cached.SourceAnchorIds[0]);
+        Assert.AreEqual("nested-cache-caller-poison", cached.LifestyleOptions[0].SourceAnchorIds[0]);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(detached),
+            "Cache-hit collections cannot alter a previous query result.");
+        Assert.IsTrue(source.TryResolveCreationLifestylesAuthority(out var restored));
+        Assert.AreNotSame(cached, restored);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(restored));
+
+        string path = Path.Combine(context.Directory, "source", "data", "lifestyles.xml");
+        byte[] original = File.ReadAllBytes(path);
+        byte[] changed = original.ToArray();
+        int whitespace = Array.IndexOf(changed, (byte)'\n');
+        Assert.IsTrue(whitespace >= 0);
+        changed[whitespace] = (byte)'\t';
+        DateTime time = File.GetLastWriteTimeUtc(path);
+        try
+        {
+            File.WriteAllBytes(path, changed);
+            File.SetLastWriteTimeUtc(path, time);
+            Assert.IsFalse(source.TryResolveCreationLifestylesAuthority(out var drifted) && drifted.IsAuthoritative);
+        }
+        finally
+        {
+            File.WriteAllBytes(path, original);
+            File.SetLastWriteTimeUtc(path, time);
+        }
+        Assert.IsFalse(source.TryResolveCreationLifestylesAuthority(out var aba) && aba.IsAuthoritative,
+            "Restoring source bytes cannot revive a poisoned read scope.");
+        using var fresh = resolver.CreateValidatedReadScope();
+        var freshSource = fresh.TryCreateContext(xml);
+        Assert.IsNotNull(freshSource);
+        Assert.IsTrue(freshSource.TryResolveCreationLifestylesAuthority(out var freshAuthority));
+        Assert.AreEqual(expected, JsonSerializer.Serialize(freshAuthority));
+    }
+
+    private static void AssertConditionReadReuseCollectionsImmutable(object root)
+    {
+        foreach (var list in ConditionReadReuseCollections(root))
+        {
+            Assert.IsTrue(list.IsReadOnly, list.GetType().FullName);
+            Assert.ThrowsExactly<NotSupportedException>(() => list.Clear());
+        }
+    }
+
+    private static IReadOnlyList<IList> ConditionReadReuseCollections(object root)
+    {
+        var visited = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var collections = new List<IList>();
+        void Visit(object? value)
+        {
+            if (value is null || value is string || value.GetType().IsValueType || !visited.Add(value)) return;
+            if (value is IList list)
+            {
+                collections.Add(list);
+                foreach (var item in list) Visit(item);
+                return;
+            }
+            foreach (var property in value.GetType().GetProperties(BindingFlags.Instance | BindingFlags.Public))
+                Visit(property.GetValue(value));
+        }
+        Visit(root);
+        return collections;
+    }
+
+    private static void AssertConditionReadReuseOptionalLifestyleCollections(
+        ICharacterSourceDataContext source, CharacterCreationLifestylesAuthority authority)
+    {
+        // Exercise collection-bearing optional records even when the real saved
+        // character has no ware, quality discount, location or text prompt.
+        // This graph is used only to test copying, never as admitted authority.
+        Guid id = Guid.Parse("e3b8f3d9-061c-4407-af53-d40a3c201122");
+        var input = authority with
+        {
+            LifestyleOptions = new List<CharacterCreationLifestyleCatalogOption>
+            {
+                authority.LifestyleOptions[0] with
+                {
+                    BuiltInQualities = new List<CharacterCreationLifestyleBuiltInQuality>
+                    {
+                        new("quality", "", new List<string> { "built-in-anchor" })
+                    }
+                }
+            },
+            QualityOptions = new List<CharacterCreationLifestyleQualityCatalogOption>
+            {
+                authority.QualityOptions[0] with
+                {
+                    AllowedFreeLifestyleNames = new List<string> { "Low" },
+                    Mechanics = new(
+                        new List<CharacterCreationLifestylePredicate>
+                        {
+                            new("allof", "", null, new List<CharacterCreationLifestylePredicate>
+                            {
+                                new("characterquality", "Quality", null, new List<CharacterCreationLifestylePredicate>())
+                            })
+                        },
+                        new List<CharacterCreationLifestylePredicate>
+                        {
+                            new("lifestyle", "Street", null, new List<CharacterCreationLifestylePredicate>())
+                        },
+                        new("skills.xml", "/chummer/skills/skill", "digest", false,
+                            new List<CharacterCreationLifestyleTextChoice> { new("choice", "Skill") }))
+                }
+            },
+            PurchasedQualityCosts = new(
+                new List<CharacterCreationQualitySelection>
+                {
+                    new("quality", id, "", "Quality", CharacterCreationQualityType.Positive, 1, 1,
+                        false, true, true, false, null, null, new List<string> { "quality-anchor" },
+                        "<quality/>", "digest", "digest")
+                },
+                new List<CharacterCreationLifestyleQualityCostOccurrence>
+                {
+                    new("quality", id, "digest", 1, "bonus", 0, 10m, new List<string> { "cost-anchor" })
+                }),
+            WareCosts = new("digest", new List<CharacterLifestyleWareCostOccurrence>
+            {
+                new(id, id, "Bioware", "digest", 0, 10m)
+            }),
+            RetainedQualityCosts = new("digest", new List<CharacterLifestyleRetainedQualityCostOccurrence>
+            {
+                new(id, id, "digest", 0, 10m, CharacterCreationLifestyleCostEffectType.LifestyleCost)
+            }),
+            LocationCatalog = new(new List<CharacterCreationLifestyleLocationNode>
+            {
+                new(null, "City", "city", null, "digest", new List<CharacterCreationLifestyleLocationNode>
+                {
+                    new(null, "District", "district", null, "digest", new List<CharacterCreationLifestyleLocationNode>
+                    {
+                        new(null, "Borough", "borough", "A", "digest", new List<CharacterCreationLifestyleLocationNode>())
+                    })
+                })
+            }),
+            Categories = new List<CharacterCreationLifestyleCategory> { new("Positive", "positive") },
+            Mechanics = new("capability", true,
+                new List<CharacterCreationLifestyleCharacterFact> { new(id, "Quality", "") })
+        };
+        // Check the non-generic interface used by the mutation proof. Collection
+        // expressions targeting IReadOnlyList<T> can otherwise hide read-only inputs.
+        var inheritedCollections = new HashSet<IList>(
+            ConditionReadReuseCollections(authority), ReferenceEqualityComparer.Instance);
+        foreach (var list in ConditionReadReuseCollections(input))
+        {
+            if (!inheritedCollections.Contains(list))
+                Assert.IsFalse(list.IsReadOnly, "Fixture-owned collections must allow IList element replacement.");
+        }
+        var freeze = source.GetType().GetMethod("FreezeLifestylesAuthority", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.IsNotNull(freeze);
+        var frozen = (CharacterCreationLifestylesAuthority)freeze.Invoke(null, [input])!;
+        string expected = JsonSerializer.Serialize(input);
+        Assert.AreEqual(expected, JsonSerializer.Serialize(frozen));
+        AssertConditionReadReuseCollectionsImmutable(frozen);
+        var mutable = ConditionReadReuseCollections(input).Where(list => !list.IsReadOnly && list.Count > 0).ToArray();
+        Assert.IsTrue(mutable.Length > 10, "The fixture must exercise nested optional collections.");
+        foreach (var list in mutable) list[0] = null;
+        Assert.AreEqual(expected, JsonSerializer.Serialize(frozen),
+            "Read-only wrappers must own copied storage, including every nested collection.");
+    }
+
     [TestMethod]
     [DataRow(false, true)]
     [DataRow(false, false)]

@@ -20,6 +20,158 @@ namespace Chummer.Tests;
 
 public sealed partial class InitialEdgeTests
 {
+    [TestMethod]
+    public void Owned_gear_structural_xml_preserves_previous_canonical_bytes_without_mutating_input()
+    {
+        var structuralXml = typeof(CharacterCreationOwnedGearGraph1233).GetMethod("StructuralXml1277",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.IsNotNull(structuralXml);
+
+        var inputs = new[]
+        {
+            "<root />",
+            "<root></root>",
+            "<root> \t\r\n </root>",
+            "<root>player &amp; text é</root>",
+            "<root xml:space=\"preserve\"></root>",
+            "<root xml:space=\"preserve\"> \t </root>",
+            "<root><!--keep--></root>",
+            "<root> \t<!--keep-->\n</root>",
+            "<root><![CDATA[]]></root>",
+            "<root><![CDATA[ \t ]]></root>",
+            "<root>\n <empty></empty>\n <leaf> \t </leaf>\n <text>player text</text>\n</root>",
+            "<root>\n <!--keep-->\n <child />\n <?retained value?>\n</root>",
+            "<root> before <child /> after <!--keep--><![CDATA[text]]></root>",
+            "<root> before <child /> after <!--keep--></root>",
+            "<root>\n <child /><![CDATA[ \t ]]>\n</root>",
+            "<root>\n <child /><![CDATA[]]>\n</root>",
+            "<root xml:space=\"preserve\">\n <inherited>\n <child></child>\n </inherited>\n"
+                + "<reset xml:space=\"default\">\n <inherited>\n <child />\n </inherited>\n"
+                + "<again xml:space=\"preserve\">\n <child />\n </again>\n </reset>\n</root>",
+            "<r:root xmlns:r=\"urn:root\" xmlns=\"urn:default\" xmlns:p=\"urn:props\" p:key=\"é &amp; &quot;\">"
+                + "\n <r:child></r:child>\n <child xmlns=\"\"><leaf /></child>\n</r:root>"
+        }.Select(xml => XElement.Parse(xml, LoadOptions.PreserveWhitespace)).Concat(new[]
+        {
+            new XElement("root", new XText(string.Empty)),
+            new XElement("root", new XText(string.Empty), new XComment("keep"), new XText(string.Empty)),
+            new XElement("root", new XText(" before\r\n"), new XComment("keep"), new XText("after "))
+        }).ToArray();
+
+        foreach (var input in inputs)
+        {
+            var before = input.ToString(SaveOptions.DisableFormatting);
+            var changed = false;
+            input.Changed += (_, _) => changed = true;
+            var expected = PreviousStructuralXml(input);
+            var actual = Canonical(input);
+            CollectionAssert.AreEqual(System.Text.Encoding.UTF8.GetBytes(expected),
+                System.Text.Encoding.UTF8.GetBytes(actual), before);
+            Assert.AreEqual(before, input.ToString(SaveOptions.DisableFormatting), "Input XML changed.");
+            Assert.IsFalse(changed, "Normalization must only mutate its detached copy.");
+        }
+
+        Assert.AreEqual(Canonical(inputs[0]), Canonical(inputs[1]), "Empty tag spellings must remain equivalent.");
+
+        string Canonical(XElement input) => (string)structuralXml.Invoke(null, new object[] { input })!;
+
+        // Frozen compatibility oracle from 69005c8e197c809a05bf900255d2671b2a58af63.
+        static string PreviousStructuralXml(XElement root)
+        {
+            var copy = new XElement(root);
+            Normalize(copy, false);
+            return copy.ToString(SaveOptions.DisableFormatting);
+
+            static void Normalize(XElement element, bool preserve)
+            {
+                preserve = (string?)element.Attribute(XNamespace.Xml + "space") switch
+                {
+                    "preserve" => true,
+                    "default" => false,
+                    _ => preserve
+                };
+                if (!preserve && element.HasElements
+                    && !element.Nodes().OfType<XText>().Any(t => t is XCData || !string.IsNullOrWhiteSpace(t.Value)))
+                    foreach (var text in element.Nodes().OfType<XText>().ToArray()) text.Remove();
+                foreach (var child in element.Elements()) Normalize(child, preserve);
+                if (!element.Nodes().Any()) element.RemoveNodes();
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Owned_gear_improvement_digest_matches_previous_sequence_without_mutating_or_adopting_inputs()
+    {
+        var originals = new[]
+        {
+            "<character />",
+            "<character></character>",
+            "<character xml:space=\"preserve\"></character>",
+            "<character>\n <improvements />\n <improvements><old /></improvements>\n"
+                + " <name>Runner é &amp; text</name>\n <empty></empty>\n</character>",
+            "<character> before <weapons>\n <weapon><name>Pistol</name></weapon>\n </weapons> after "
+                + "<!--keep--><![CDATA[ \t ]]><?retained value?><improvements><old /></improvements>"
+                + "<nested><improvements><keep /></improvements></nested></character>",
+            "<character xml:space=\"preserve\" xmlns:p=\"urn:props\" p:key=\"é &amp; &quot;\">\n"
+                + " <p:improvements><p:keep /></p:improvements>\n"
+                + " <reset xml:space=\"default\">\n <empty></empty>\n <leaf> \t </leaf>\n"
+                + " <again xml:space=\"preserve\">\n <child />\n </again>\n </reset>\n</character>"
+        };
+
+        foreach (var originalXml in originals)
+        foreach (var includeEffects in new[] { false, true })
+        foreach (var attachOriginal in new[] { false, true })
+        {
+            var original = XElement.Parse(originalXml, LoadOptions.PreserveWhitespace);
+            var source = attachOriginal ? new XElement("source", original) : original;
+            var originalParent = original.Parent;
+            XElement[] effects = includeEffects
+                ? new[]
+                {
+                    XElement.Parse("<improvement>\n <empty></empty>\n <value>2</value>\n</improvement>",
+                        LoadOptions.PreserveWhitespace),
+                    XElement.Parse("<improvement xml:space=\"preserve\"> before <value>3</value> after "
+                        + "<!--keep--><![CDATA[ \t ]]><?retained value?>"
+                        + "<reset xml:space=\"default\">\n <empty></empty>\n </reset></improvement>",
+                        LoadOptions.PreserveWhitespace),
+                    new XElement("improvement", new XText(string.Empty))
+                }
+                : Array.Empty<XElement>();
+            var sourceBefore = source.ToString(SaveOptions.DisableFormatting);
+            var effectsBefore = effects.Select(effect => effect.ToString(SaveOptions.DisableFormatting)).ToArray();
+            var sourceChanged = false;
+            var effectsChanged = false;
+            source.Changed += (_, _) => sourceChanged = true;
+            foreach (var effect in effects) effect.Changed += (_, _) => effectsChanged = true;
+
+            var expected = PreviousDigest(original, effects);
+            var actual = CharacterCreationOwnedGearGraph1233.GraphDigestWithImprovements(original, effects);
+
+            Assert.AreEqual(expected, actual,
+                $"{originalXml}; includeEffects={includeEffects}; attachOriginal={attachOriginal}");
+            Assert.AreEqual(sourceBefore, source.ToString(SaveOptions.DisableFormatting), "Source XML changed.");
+            Assert.AreSame(originalParent, original.Parent, "The original parent must not change.");
+            Assert.IsFalse(sourceChanged, "Digest calculation must only mutate its detached copy.");
+            CollectionAssert.AreEqual(effectsBefore,
+                effects.Select(effect => effect.ToString(SaveOptions.DisableFormatting)).ToArray(),
+                "Effect XML changed.");
+            Assert.IsFalse(effectsChanged, "Effects must be copied before normalization.");
+            foreach (var effect in effects)
+            {
+                Assert.IsNull(effect.Parent, "A detached effect must not be adopted.");
+                Assert.IsNull(effect.Document, "A detached effect must not be attached to a document.");
+            }
+        }
+
+        // Exact stock reconciliation sequence from da23e7753a91dc3805e96ddd71fda4cbf1613f99.
+        static string PreviousDigest(XElement root, IEnumerable<XElement> effects)
+        {
+            var expected = new XElement(root);
+            expected.Elements("improvements").Remove();
+            expected.Add(new XElement("improvements", effects.Select(row => new XElement(row))));
+            return CharacterCreationOwnedGearGraph1233.GraphDigest(expected);
+        }
+    }
+
     internal static DurableSessionPlayService CreateNativePlayService4731(FileSessionLedgerStore journal,
         FileWorkspaceStore store, ICharacterSourceDataResolver sources)
         => new(journal, new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
@@ -309,11 +461,17 @@ public sealed partial class InitialEdgeTests
     [DataRow(CharacterCreationBuildMethods.Priority)]
     [DataRow(CharacterCreationBuildMethods.SumToTen)]
     public void Native_manual_purchased_ammunition_reload_settles_once_and_reopens_without_dispatch(string buildMethod)
-        => VerifyNativeAmmunitionCheckpoint(buildMethod, interruptAfterCommit: false);
+        => VerifyNativeAmmunitionCheckpoint(buildMethod, CheckpointInterruption.None);
 
     [TestMethod]
     public void Native_ammunition_checkpoint_recovers_a_lost_commit_result_in_fresh_stores_without_another_commit()
-        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, interruptAfterCommit: true);
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterCommit);
+
+    [TestMethod]
+    public void Native_ammunition_checkpoint_interrupted_after_intent_keeps_the_original_pending_without_resubmission()
+        => VerifyNativeAmmunitionCheckpoint(CharacterCreationBuildMethods.Priority, CheckpointInterruption.AfterIntent);
+
+    private enum CheckpointInterruption { None, AfterIntent, AfterCommit }
 
     [TestMethod]
     [DataRow(CharacterCreationBuildMethods.Priority, null)]
@@ -322,10 +480,11 @@ public sealed partial class InitialEdgeTests
     [DataRow(CharacterCreationBuildMethods.Priority, "current-source")]
     public void Native_ammunition_second_transfer_reauthenticates_before_and_keeps_after_fresh(
         string buildMethod, string? drift)
-        => VerifyNativeAmmunitionCheckpoint(buildMethod, interruptAfterCommit: false,
+        => VerifyNativeAmmunitionCheckpoint(buildMethod, CheckpointInterruption.None,
             verifySecondTransfer: true, drift: drift);
 
-    private sealed class CheckpointStoreProbe(ISessionConditionTransferStore store, bool allowFirstCommit)
+    private sealed class CheckpointStoreProbe(ISessionConditionTransferStore store, bool allowFirstCommit,
+        CheckpointInterruption interruptAt = CheckpointInterruption.None)
         : ISessionConditionTransferStore
     {
         public int CommitCount { get; private set; }
@@ -343,6 +502,17 @@ public sealed partial class InitialEdgeTests
         {
             CommitCount++;
             Assert.IsTrue(allowFirstCommit && CommitCount == 1, "Recovery must never resubmit a checkpoint.");
+            if (interruptAt == CheckpointInterruption.AfterIntent)
+            {
+                // Use both real stores. Fail at the boundary between publishing the
+                // journal intent and replacing the runner, while its lease is held.
+                var interrupted = new SessionConditionTransferCommit(admission.Intent, _ =>
+                {
+                    admission.PublishIntent();
+                    throw new IOException("Test interruption after intent publication.");
+                }, admission.Continuation5712);
+                return store.Commit(owner, id, interrupted);
+            }
             store.Commit(owner, id, admission);
             // The real record and original receipt are durable. The journal
             // still contains only its intent when the caller loses the result.
@@ -353,7 +523,7 @@ public sealed partial class InitialEdgeTests
             => store.ReadCommittedAuthority(owner, id, receipt);
     }
 
-    private void VerifyNativeAmmunitionCheckpoint(string buildMethod, bool interruptAfterCommit,
+    private void VerifyNativeAmmunitionCheckpoint(string buildMethod, CheckpointInterruption interruptAt,
         bool verifySecondTransfer = false, string? drift = null)
     {
         using var fixture = CharacterCreationFinalizationServiceTests.ReadyContext.Create(
@@ -469,7 +639,7 @@ public sealed partial class InitialEdgeTests
             Assert.AreEqual(reload.OperationId, transferReview.Payload.Ammunition.Operations.Single().OperationId);
             Assert.HasCount(0, journal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers()));
             CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
-            if (interruptAfterCommit)
+            if (interruptAt != CheckpointInterruption.None)
             {
                 var reviewed = transferReview.Payload;
                 var absent = play.InspectUnpublishedConditionTransfer(stamp.Owner, saved.Id.Value, reviewed, canonical);
@@ -506,17 +676,20 @@ public sealed partial class InitialEdgeTests
                 CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
             }
 
-            var interruption = new CheckpointStoreProbe(canonical, allowFirstCommit: true);
+            var interruption = new CheckpointStoreProbe(canonical, allowFirstCommit: true, interruptAt);
             var transferred = play.TransferCondition(stamp.Owner, saved.Id.Value, transferReview.Payload, true,
-                interruptAfterCommit ? interruption : canonical);
-            if (interruptAfterCommit)
+                interruptAt != CheckpointInterruption.None ? interruption : canonical);
+            if (interruptAt != CheckpointInterruption.None)
             {
                 string operationId = transferReview.Payload.OperationId;
                 Assert.AreEqual(1, interruption.CommitCount);
                 Assert.AreEqual("journal-io-recover-original-operation", transferred.Failure?.Code);
                 Assert.IsNull(transferred.Payload);
                 var published = File.ReadAllBytes(recordPath);
-                Assert.IsFalse(canonicalBeforeReload.SequenceEqual(published));
+                if (interruptAt == CheckpointInterruption.AfterIntent)
+                    CollectionAssert.AreEqual(canonicalBeforeReload, published);
+                else
+                    Assert.IsFalse(canonicalBeforeReload.SequenceEqual(published));
 
                 var recoveryStore = FileWorkspaceStore.CreateWithRetainedRuleSources(fixture.Directory, fixture.Queries);
                 var recoveryResolver = new WorkspaceSessionPlayAuthorityResolver(null!, new ReadbackRuntime1601(),
@@ -541,6 +714,18 @@ public sealed partial class InitialEdgeTests
                 CollectionAssert.AreEqual(published, File.ReadAllBytes(recordPath));
                 var acknowledged = recoveryJournal.Inspect(stamp.Owner, saved.Id.Value, reader => reader!.ReadConditionTransfers().Single());
                 Assert.AreEqual(transferReview.Payload.Digest, acknowledged.Intent.Review.Digest);
+                if (interruptAt == CheckpointInterruption.AfterIntent)
+                {
+                    Assert.IsNull(acknowledged.Receipt);
+                    Assert.IsNull(transferred.Payload);
+                    Assert.AreEqual("journal-io-recover-original-operation", transferred.Failure?.Code);
+                    var stillPending = recovery.InspectConditionTransfer(stamp.Owner, saved.Id.Value, operationId);
+                    Assert.AreEqual("condition-transfer-requires-original-recovery", stillPending.Failure?.Code);
+                    Assert.AreEqual(operationId, stillPending.Failure?.OperationId);
+                    Assert.IsNull(stillPending.Payload);
+                    CollectionAssert.AreEqual(canonicalBeforeReload, File.ReadAllBytes(recordPath));
+                    return;
+                }
                 Assert.IsNotNull(acknowledged.Receipt);
                 Assert.AreEqual(acknowledged.Receipt.Canonical.Digest, transferred.Payload?.Canonical.Digest);
             }
@@ -646,6 +831,17 @@ public sealed partial class InitialEdgeTests
                 Assert.IsTrue(ownersForStock.MatchesCurrentWeaponLoadout5696(stockGraph));
                 Assert.AreEqual(buildMethod == CharacterCreationBuildMethods.Priority,
                     ownersForStock.MatchesCurrentStockLoadout5696(stockGraph));
+                if (buildMethod == CharacterCreationBuildMethods.SumToTen)
+                    Assert.IsFalse(ownersForStock.HasNativeStockObservation8048);
+                // A successful match must not authorize a caller's changed calculation.
+                var cleanStockGraph = new XElement(stockGraph);
+                stockGraph.Element("weapons")!.Elements("weapon").Single()
+                    .Element("clips")!.Elements("clip").Single().Element("count")!.Value = "7";
+                Assert.IsFalse(ownersForStock.MatchesCurrentWeaponLoadout5696(stockGraph));
+                Assert.IsFalse(ownersForStock.MatchesCurrentStockLoadout5696(stockGraph));
+                Assert.IsTrue(ownersForStock.MatchesCurrentWeaponLoadout5696(cleanStockGraph));
+                Assert.AreEqual(buildMethod == CharacterCreationBuildMethods.Priority,
+                    ownersForStock.MatchesCurrentStockLoadout5696(cleanStockGraph));
                 if (buildMethod == CharacterCreationBuildMethods.SumToTen)
                     Assert.IsFalse(ownersForStock.HasNativeStockObservation8048);
                 var invalidCharacter = XElement.Parse(observed.Document.Content);

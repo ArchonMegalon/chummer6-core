@@ -136,6 +136,34 @@ public sealed class CharacterCareerGearCatalogValidationTests
     }
 
     [TestMethod]
+    public void Ranged_recheck_observes_owned_catalog_every_time_and_refuses_drift_without_fallback()
+    {
+        var first = WeaponCatalog();
+        var context = new WeaponCatalogResolver(first) { Loadout = first.Authority };
+        Assert.IsTrue(CharacterSheetOwnerGraph.HasCurrentRangedLoadout(context, first.Evaluation));
+        context.Current = WeaponCatalog();
+        Assert.IsTrue(CharacterSheetOwnerGraph.HasCurrentRangedLoadout(context, first.Evaluation));
+        context.Current = WeaponCatalog("changed-input");
+        Assert.IsFalse(CharacterSheetOwnerGraph.HasCurrentRangedLoadout(context, first.Evaluation));
+        context.Current = null;
+        Assert.IsFalse(CharacterSheetOwnerGraph.HasCurrentRangedLoadout(context, first.Evaluation));
+        Assert.AreEqual(4, context.Observations);
+        Assert.AreEqual(0, context.LoadoutReads);
+    }
+
+    [TestMethod]
+    public void Ranged_recheck_recomputes_public_authority_even_when_the_advertised_digest_is_unchanged()
+    {
+        var first = WeaponCatalog();
+        var rows = first.Authority.Options.ToArray();
+        var context = new GearCatalogResolver([]) { Loadout = first.Authority with { Options = rows } };
+        Assert.IsTrue(CharacterSheetOwnerGraph.HasCurrentRangedLoadout(context, first.Evaluation));
+        rows[0] = rows[0] with { UnitCost = rows[0].UnitCost + 1m };
+        Assert.IsFalse(CharacterSheetOwnerGraph.HasCurrentRangedLoadout(context, first.Evaluation));
+        Assert.AreEqual(2, context.LoadoutReads);
+    }
+
+    [TestMethod]
     public void Public_loadout_lists_are_checked_again_even_when_the_resolver_reuses_the_authority()
     {
         var proof = WeaponCatalog();
@@ -257,9 +285,9 @@ public sealed class CharacterCareerGearCatalogValidationTests
             + "<rating>0</rating><source>SR5</source><page>434</page><avail>2R</avail><cost>20</cost>"
             + "<costfor>10</costfor><ammoforweapontype>gun</ammoforweapontype></gear>", digest, digest, digest);
 
-    private static CharacterCreationLoadoutSourceProjector.ValidatedCatalog WeaponCatalog()
+    private static CharacterCreationLoadoutSourceProjector.ValidatedCatalog WeaponCatalog(string source = "catalog-weapon")
     {
-        string digest = CharacterCreationLoadoutRules.Compute("catalog-weapon");
+        string digest = CharacterCreationLoadoutRules.Compute(source);
         var template = new CharacterCreationLoadoutAuthority(CharacterCreationLoadoutSchemas.AuthorityV1,
             "sr5", "fixture-profile", 12, 128, 20, [], ["weapons.xml"], [], true,
             digest, digest, digest, digest, string.Empty);
@@ -469,6 +497,50 @@ public sealed class CharacterCareerGearCatalogValidationTests
                     else
                         CollectionAssert.AreEqual(new[] { "gear_price_policy_unresolved" }, rating.Blockers.ToArray());
                 }
+            }
+        }
+    }
+
+    [TestMethod]
+    public void Scalar_catalog_admission_preserves_each_rating_and_purchase_blocker()
+    {
+        const BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic;
+        var projector = typeof(CharacterCreationLegacySourceProjector);
+        var describe = projector.GetMethod("DescribeCareerGearPurchaseSource", Static)!;
+        var purchase = projector.GetMethod("TryBuildCareerPurchasedGear", Static)!;
+        var binding = new CharacterCareerGearPurchaseBinding("owner", new("catalog-validation"), 1,
+            "source", "auxiliary", "rules", "runtime");
+        foreach (var (name, category, cost, availability, increment) in new[]
+        {
+            ("Catalog probe", "Tools", "Rating * 100", "Rating * 2R", 1m),
+            ("Nuyen", "Currency", "1", "0", 0.001m),
+            ("Credits", "Currency", "1", "0", 0.01m),
+            ("Catalog probe", "Tools", "0", "0", 1m),
+            ("Catalog probe", "Tools", "Rating / 0", "12F", 1m),
+            ("Catalog probe", "Tools", "79228162514264337593543950335", "1R", 1m),
+            ("Catalog probe", "Tools", "Rating * 100", "2147483648", 1m)
+        })
+        {
+            string settings = Settings.Replace("#,0.00", "#,0.000");
+            var source = new CharacterCareerGearPurchaseSource(SourceId, name, "SR5",
+                Source(cost, availability).Replace("Catalog probe", name).Replace("Tools", category),
+                "source", "profile", "custom");
+            var row = (CharacterCareerGearPurchaseCatalogRow)describe.Invoke(null, [source, settings, binding])!;
+            if (category == "Currency")
+            {
+                Assert.IsTrue(row.Supported, name);
+                Assert.AreEqual(increment, row.Quantity!.Increment, name);
+            }
+            CollectionAssert.AreEqual(Enumerable.Range(1, 6).ToArray(),
+                row.Ratings!.Values.Select(entry => entry.Value).ToArray());
+            foreach (var entry in row.Ratings.Values)
+            {
+                var request = Request(entry.Value) with { Quantity = increment };
+                object?[] args = [source, request, settings, SourceId, null, null, null, null, null, null];
+                bool admitted = (bool)purchase.Invoke(null, args)!;
+                string[] expected = admitted ? [] : [(string)args[9]!];
+                CollectionAssert.AreEqual(expected, entry.Blockers.ToArray(),
+                    $"{cost}, {availability}, rating {entry.Value}");
             }
         }
     }

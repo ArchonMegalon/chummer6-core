@@ -77,11 +77,8 @@ internal sealed partial class CharacterSheetOwnerGraph
                         && CharacterCreationLoadoutSourceProjector.TryBuildGraph(lines,
                             CharacterCreationFinalizationDigest.ComputeUtf8("ordinary-ranged-read"), out var saved, out _))
                         canonical = saved.Single();
-                    string capturedDigest = catalog.Authority.AuthorityDigest;
-                    loadoutDigest = capturedDigest;
-                    checks.Add(() => context.TryResolveCreationLoadoutAuthority(out var current)
-                        && current.AuthorityDigest == capturedDigest
-                        && CharacterCreationLoadoutRules.ComputeAuthorityDigest(current) == capturedDigest);
+                    loadoutDigest = catalog.Authority.AuthorityDigest;
+                    checks.Add(() => HasCurrentRangedLoadout(context, catalog));
                 }
                 else Require(false, "The selected weapon lacks a unique current loadout source.");
 
@@ -140,6 +137,22 @@ internal sealed partial class CharacterSheetOwnerGraph
             });
         }
         return result;
+    }
+
+    internal static bool HasCurrentRangedLoadout(ICharacterSourceDataContext context,
+        CharacterCreationLoadoutRules.ValidatedLoadoutEvaluation6218 admitted)
+    {
+        string expected = admitted.Authority.AuthorityDigest;
+        // Ask the original source again on every check. Its private catalog is
+        // validated over a deep, read-only copy. A refusal must remain a refusal.
+        if (context is IRangedLoadoutSource owned)
+            return owned.ResolveRangedCatalog() is { } current
+                && current.Authority.AuthorityDigest == expected;
+
+        // Public resolvers can retain and mutate the lists behind a record.
+        return context.TryResolveCreationLoadoutAuthority(out var detached)
+            && detached.AuthorityDigest == expected
+            && CharacterCreationLoadoutRules.ComputeAuthorityDigest(detached) == expected;
     }
 
     private static bool RangedShape(XElement node, string fields, XElement? canonical = null)

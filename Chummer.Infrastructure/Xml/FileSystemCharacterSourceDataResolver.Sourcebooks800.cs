@@ -788,10 +788,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                     string file = scope + ".xml";
                     if (!TryLoadEffectiveDocument(_catalog, file, out var document) || document?.Root is null
                         || !TryComputeEffectiveInputDigest(_catalog, file, out var digest)) throw SourcebooksRejected800();
-                    ValidateFilterShape800(document.Root);
-                    var shapes = document.Root.Elements().SelectMany(container => container.Elements()
-                        .Where(row => row.Element("id") is not null || row.Element("name") is not null || row.Element("source") is not null)
-                        .Select(row => (Container: container.Name.LocalName, Entry: row.Name.LocalName))).ToHashSet();
+                    var shapes = new HashSet<(string Container, string Entry)>();
+                    DiscoverFilterShapes800(document.Root, shapes);
                     // Selected amendments may introduce new entry families. Their bytes and
                     // membership are captured by the same source snapshot as ordinary targets.
                     foreach (var directory in _customDirectories)
@@ -800,10 +798,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
                         string name = Path.GetFileName(path);
                         if (!new[] { "override_", "custom_", "amend_" }.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) continue;
                         if (!TryLoadXml(path, out var custom) || custom?.Root is null) throw SourcebooksRejected800();
-                        ValidateFilterShape800(custom.Root);
-                        foreach (var container in custom.Root.Elements())
-                        foreach (var row in container.Elements().Where(row => row.Element("id") is not null || row.Element("name") is not null || row.Element("source") is not null))
-                            shapes.Add((container.Name.LocalName, row.Name.LocalName));
+                        DiscoverFilterShapes800(custom.Root, shapes);
                     }
                     var choices = new List<P.Choice>();
                     var eligible = new List<string>();
@@ -923,7 +918,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             }
         }
 
-        private static void ValidateFilterShape800(XElement root)
+        private static void DiscoverFilterShapes800(XElement root, HashSet<(string Container, string Entry)> shapes)
         {
             // The supported catalogue shape is root/container/entry. Do not silently
             // omit a new source-bearing wrapper that target enumeration cannot address.
@@ -931,9 +926,12 @@ public sealed partial class FileSystemCharacterSourceDataResolver
             foreach (var container in root.Elements())
             {
                 if (container.Element("source") is not null) throw SourcebooksRejected800();
+                // Addressable rows need no descendant scan here; their nested gates
+                // are still validated while constructing the retained choices.
                 foreach (var row in container.Elements())
-                    if (row.Descendants("source").Any() && row.Element("id") is null
-                        && row.Element("name") is null && row.Element("source") is null)
+                    if (row.Element("id") is not null || row.Element("name") is not null || row.Element("source") is not null)
+                        shapes.Add((container.Name.LocalName, row.Name.LocalName));
+                    else if (row.Descendants("source").Any())
                         throw SourcebooksRejected800();
             }
         }

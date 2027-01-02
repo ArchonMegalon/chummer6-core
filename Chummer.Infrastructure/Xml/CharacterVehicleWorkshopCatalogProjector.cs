@@ -162,12 +162,21 @@ internal static class CharacterVehicleWorkshopCatalogProjector
                 continue;
             if (!chassisIds.Add(identity.Id))
                 return false;
+            // These three variants differ in chassis rules, not factory entries.
+            // Reuse only within this chassis: the next source predicate may
+            // mutate caller-owned XML before projecting the next chassis.
+            var factoryIssues = new List<string>();
+            var chassisSourceId = new CharacterVehicleChassisSourceId(identity.Id);
+            var factoryGears = ProjectFactoryGears(row, chassisSourceId, factoryGearLookup, factoryIssues);
+            var factoryModifications = ProjectFactoryModifications(
+                row, chassisSourceId, factoryModificationLookup, factoryIssues, out bool hasLegacyAddSlots);
+            var factory = new FactoryProjection(factoryGears, factoryModifications, factoryIssues, hasLegacyAddSlots);
             CharacterVehicleWorkshopChassisEntry current = ProjectChassis(
-                row, identity, droneMods, factoryGearLookup, factoryModificationLookup);
+                row, identity, droneMods, factory);
             CharacterVehicleWorkshopChassisEntry historical = ProjectChassis(
-                row, identity, droneMods, factoryGearLookup, factoryModificationLookup, legacyVariants: true);
+                row, identity, droneMods, factory, legacyVariants: true);
             CharacterVehicleWorkshopChassisEntry previous = ProjectChassis(
-                row, identity, droneMods, factoryGearLookup, factoryModificationLookup, legacyCategories: true);
+                row, identity, droneMods, factory, legacyCategories: true);
             chassis.Add(current with
             {
                 LegacyVariantProjection = new(historical.ModificationSlots,
@@ -247,24 +256,14 @@ internal static class CharacterVehicleWorkshopCatalogProjector
         XElement row,
         SourceIdentity identity,
         bool droneMods,
-        FactorySourceLookup<FactoryGearSourceRow> factoryGearSources,
-        FactorySourceLookup<FactoryModificationSourceRow> factoryModificationSources,
+        FactoryProjection factory,
         bool legacyVariants = false,
         bool legacyCategories = false)
     {
         var issues = DirectFieldIssues(row, legacyVariants || legacyCategories ? ChassisFields : CategoryChassisFields);
-        IReadOnlyList<CharacterVehicleWorkshopFactoryGearEntry> factoryGears = ProjectFactoryGears(
-            row,
-            new CharacterVehicleChassisSourceId(identity.Id),
-            factoryGearSources,
-            issues);
-        IReadOnlyList<CharacterVehicleWorkshopFactoryModificationEntry> factoryModifications =
-            ProjectFactoryModifications(
-                row,
-                new CharacterVehicleChassisSourceId(identity.Id),
-                factoryModificationSources,
-                issues,
-                legacyVariants);
+        issues.AddRange(factory.Issues);
+        if (legacyVariants && factory.HasLegacyAddSlots)
+            issues.Add("A nested factory add-slots instruction is not projected by this increment.");
         string category = RequiredText(row, "category", issues);
         string page = RequiredText(row, "page", issues);
         int body = RequiredNonNegativeInt(row, "body", issues);
@@ -338,8 +337,8 @@ internal static class CharacterVehicleWorkshopCatalogProjector
             GmAuthorityDigest: string.Empty,
             status,
             UnsupportedReason(issues),
-            factoryGears,
-            factoryModifications)
+            factory.Gears,
+            factory.Modifications)
         {
             SourceDroneModificationSlots = explicitDroneSlots,
             SourceAdditionalModificationSlots = sourceAddSlots,
@@ -783,8 +782,9 @@ internal static class CharacterVehicleWorkshopCatalogProjector
         CharacterVehicleChassisSourceId chassisSourceId,
         FactorySourceLookup<FactoryModificationSourceRow> sourceLookup,
         ICollection<string> chassisIssues,
-        bool legacyVariants)
+        out bool hasLegacyAddSlots)
     {
+        hasLegacyAddSlots = false;
         XElement[] containers = vehicleRow.Elements("mods").Take(2).ToArray();
         if (containers.Length == 0)
             return [];
@@ -807,10 +807,7 @@ internal static class CharacterVehicleWorkshopCatalogProjector
             chassisIssues.Add("The factory modification container has unsupported instruction kinds: "
                 + string.Join(", ", unsupportedChildren) + ".");
         }
-        if (legacyVariants && containers[0].Elements("addslots").Any())
-        {
-            chassisIssues.Add("A nested factory add-slots instruction is not projected by this increment.");
-        }
+        hasLegacyAddSlots = containers[0].Elements("addslots").Any();
 
         CharacterVehicleWorkshopFactoryModificationEntry[] projected = containers[0]
             .Elements()
@@ -1591,6 +1588,12 @@ internal static class CharacterVehicleWorkshopCatalogProjector
     }
 
     private readonly record struct SourceIdentity(Guid Id, string Name, string SourceBook);
+
+    private readonly record struct FactoryProjection(
+        IReadOnlyList<CharacterVehicleWorkshopFactoryGearEntry> Gears,
+        IReadOnlyList<CharacterVehicleWorkshopFactoryModificationEntry> Modifications,
+        IReadOnlyCollection<string> Issues,
+        bool HasLegacyAddSlots);
 
     private sealed record FactoryGearSourceRow(
         SourceIdentity Identity,

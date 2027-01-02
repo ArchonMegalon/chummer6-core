@@ -1954,6 +1954,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             {
                 _disposed = true;
                 DisposeSourcebookVerification5778();
+                foreach (SourceDataContext context in _contexts.Values)
+                    context.RetireLifestylesAuthoritySnapshot();
                 _contexts.Clear();
             }
         }
@@ -3209,6 +3211,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         private readonly object _prerequisiteProjectionSync = new();
         private PrerequisiteProjectionEntry? _prerequisiteProjection;
         private readonly object _completionProjectionSync = new();
+        private const int MaximumLegacySettingIdentityNameLength = 256;
+        private readonly Dictionary<int, (string Name, string? Parent, string Digest)> _legacySettingIdentities = new();
         private CharacterCreationMetatypeCatalogAuthority? _creationMetatypeCatalogSnapshot;
         private readonly Dictionary<(int Arms, string Prerequisite), CharacterCreationQualitiesAuthority> _priorityQualitiesSnapshots = new();
         private CharacterCreationMagicResonanceAuthority? _priorityMagicAuthoritySnapshot;
@@ -3219,6 +3223,8 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
         private CharacterCreationGearAuthority? _creationGearAuthoritySnapshot;
         private CharacterCreationLoadoutSourceProjector.ValidatedCatalog? _creationLoadoutAuthoritySnapshot;
         private JsonElement? _creationLifestylesAuthoritySnapshot;
+        private (CharacterCurrentRuleEnvironmentConsumers.RetainedEvaluation2764 Evaluation,
+            JsonElement Snapshot, CharacterCreationLifestylesAuthority Authority)? _retainedLifestylesAuthoritySnapshot;
         private CharacterCreationLifeModuleMagicCatalog? _lifeModuleMagicCatalogSnapshot;
         private CharacterCreationLifeModuleTalentCatalog? _lifeModuleTalentCatalogSnapshot;
         private readonly ContentOverlayCatalog _catalog;
@@ -3578,8 +3584,7 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
                          .SelectMany(node => node.DescendantsAndSelf().Where(child => !child.HasElements)))
             {
                 if (rows.Count >= CharacterCreationEffectivePolicyContext.MaximumSettings) return false;
-                string identity = CharacterCreationFinalizationDigest.Compute(new
-                    { Order = settingOrder++, Name = node.Name.ToString(), Parent = node.Parent?.Name.ToString() });
+                string identity = LegacySettingIdentity(settingOrder++, node.Name.ToString(), node.Parent?.Name.ToString());
                 rows.Add(new(CharacterCreationPolicyDomain.OtherSettings, "legacy:" + identity,
                     CharacterCreationPolicyDisposition.Unsupported, null, CharacterCreationPolicyConsumer.None,
                     CharacterCreationPolicyReason.UnclassifiedLegacySetting));
@@ -3624,6 +3629,29 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             policy = PreserveRetainedKnowledgePolicy6530(
                 result with { PolicyDigest = CharacterCreationEffectivePolicyContext.ComputeDigest(result) });
             return true;
+        }
+
+        private string LegacySettingIdentity(int order, string name, string? parent)
+        {
+            // Only the original identity preimage is reusable, never values or admission.
+            // Read names afresh at the call site; keep no XML and bound both slots and names.
+            // Enter() validates inputs but does not hold a lock throughout policy resolution.
+            lock (_completionProjectionSync)
+            {
+                bool retain = order >= 0 && order < CharacterCreationEffectivePolicyContext.MaximumSettings
+                    && name.Length <= MaximumLegacySettingIdentityNameLength
+                    && (parent is null || parent.Length <= MaximumLegacySettingIdentityNameLength);
+                if (retain && _legacySettingIdentities.TryGetValue(order, out var cached)
+                    && string.Equals(cached.Name, name, StringComparison.Ordinal)
+                    && string.Equals(cached.Parent, parent, StringComparison.Ordinal))
+                    return cached.Digest;
+
+                string digest = CharacterCreationFinalizationDigest.Compute(new
+                    { Order = order, Name = name, Parent = parent });
+                if (retain) _legacySettingIdentities[order] = (name, parent, digest);
+                else _legacySettingIdentities.Remove(order);
+                return digest;
+            }
         }
 
         private bool TryResolveNativeCaptureAuthorities1958()
@@ -6964,10 +6992,10 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             if (!_sourceInputs.HasSourceDrift && profileMatches && qualitySourcesExact
                 && effectBlockers.Length == 0 && cached is { } snapshot)
             {
-                var detached = snapshot.Deserialize<CharacterCreationLifestylesAuthority>();
-                if (!_sourceInputs.HasSourceDrift && detached is not null)
+                var selected = ReadLifestylesAuthoritySnapshot(snapshot);
+                if (!_sourceInputs.HasSourceDrift && selected is not null)
                 {
-                    authority = detached;
+                    authority = selected;
                     return true;
                 }
             }
@@ -7414,6 +7442,108 @@ public sealed partial class FileSystemCharacterSourceDataResolver : ICharacterSo
             }
             return true;
         }
+
+        internal void RetireLifestylesAuthoritySnapshot()
+        {
+            lock (_completionProjectionSync) { _retainedLifestylesAuthoritySnapshot = null; }
+        }
+
+        private CharacterCreationLifestylesAuthority? ReadLifestylesAuthoritySnapshot(JsonElement snapshot)
+        {
+            // Only the private synchronous retained evaluation can lend this graph.
+            // Every query still performs the source/effect admission and drift checks
+            // around this call; callers still verify their current mutable binding.
+            // Live readers and readers outside that lifetime keep detached results.
+            if (!_sourceInputs.HasImmutableRetainedInputs7956
+                || catalogEvaluation1833 is not { } evaluation
+                || Environment.CurrentManagedThreadId != sheetSourceThread10809)
+                return snapshot.Deserialize<CharacterCreationLifestylesAuthority>();
+
+            lock (_completionProjectionSync)
+            {
+                if (_retainedLifestylesAuthoritySnapshot is { } cached
+                    && ReferenceEquals(cached.Evaluation, evaluation)
+                    && cached.Snapshot.Equals(snapshot)) return cached.Authority;
+                var detached = snapshot.Deserialize<CharacterCreationLifestylesAuthority>();
+                if (detached is null) return null;
+                var frozen = FreezeLifestylesAuthority(detached);
+                _retainedLifestylesAuthoritySnapshot = (evaluation, snapshot, frozen);
+                return frozen;
+            }
+        }
+
+        private static CharacterCreationLifestylesAuthority FreezeLifestylesAuthority(
+            CharacterCreationLifestylesAuthority source) => source with
+        {
+            LifestyleOptions = Array.AsReadOnly(source.LifestyleOptions.Select(option => option with
+            {
+                BuiltInQualities = Array.AsReadOnly(option.BuiltInQualities.Select(quality => quality with
+                {
+                    SourceAnchorIds = Array.AsReadOnly(quality.SourceAnchorIds.ToArray())
+                }).ToArray()),
+                Blockers = Array.AsReadOnly(option.Blockers.ToArray()),
+                SourceAnchorIds = Array.AsReadOnly(option.SourceAnchorIds.ToArray())
+            }).ToArray()),
+            QualityOptions = Array.AsReadOnly(source.QualityOptions.Select(option => option with
+            {
+                AllowedFreeLifestyleNames = Array.AsReadOnly(option.AllowedFreeLifestyleNames.ToArray()),
+                Blockers = Array.AsReadOnly(option.Blockers.ToArray()),
+                SourceAnchorIds = Array.AsReadOnly(option.SourceAnchorIds.ToArray()),
+                Mechanics = option.Mechanics is not { } mechanics ? null : mechanics with
+                {
+                    Required = FreezeLifestylePredicates(mechanics.Required),
+                    Forbidden = FreezeLifestylePredicates(mechanics.Forbidden),
+                    Prompt = mechanics.Prompt is not { } prompt ? null : prompt with
+                    {
+                        Choices = Array.AsReadOnly(prompt.Choices.ToArray())
+                    }
+                }
+            }).ToArray()),
+            SourceAnchorIds = Array.AsReadOnly(source.SourceAnchorIds.ToArray()),
+            Blockers = Array.AsReadOnly(source.Blockers.ToArray()),
+            PurchasedQualityCosts = source.PurchasedQualityCosts is not { } purchased ? null : purchased with
+            {
+                Sources = Array.AsReadOnly(purchased.Sources.Select(selection => selection with
+                {
+                    SourceAnchorIds = Array.AsReadOnly(selection.SourceAnchorIds.ToArray())
+                }).ToArray()),
+                Occurrences = Array.AsReadOnly(purchased.Occurrences.Select(occurrence => occurrence with
+                {
+                    SourceAnchorIds = Array.AsReadOnly(occurrence.SourceAnchorIds.ToArray())
+                }).ToArray())
+            },
+            WareCosts = source.WareCosts is not { } ware ? null : ware with
+            {
+                Occurrences = Array.AsReadOnly(ware.Occurrences.ToArray())
+            },
+            RetainedQualityCosts = source.RetainedQualityCosts is not { } retained ? null : retained with
+            {
+                Occurrences = Array.AsReadOnly(retained.Occurrences.ToArray())
+            },
+            LocationCatalog = source.LocationCatalog is not { } locations ? null : locations with
+            {
+                Cities = FreezeLifestyleLocations(locations.Cities)
+            },
+            Categories = source.Categories is null ? null : Array.AsReadOnly(source.Categories.ToArray()),
+            Mechanics = source.Mechanics is not { } facts ? null : facts with
+            {
+                CharacterQualities = Array.AsReadOnly(facts.CharacterQualities.ToArray())
+            }
+        };
+
+        private static IReadOnlyList<CharacterCreationLifestylePredicate> FreezeLifestylePredicates(
+            IReadOnlyList<CharacterCreationLifestylePredicate> predicates)
+            => Array.AsReadOnly(predicates.Select(predicate => predicate with
+            {
+                Children = FreezeLifestylePredicates(predicate.Children)
+            }).ToArray());
+
+        private static IReadOnlyList<CharacterCreationLifestyleLocationNode> FreezeLifestyleLocations(
+            IReadOnlyList<CharacterCreationLifestyleLocationNode> locations)
+            => Array.AsReadOnly(locations.Select(location => location with
+            {
+                Children = FreezeLifestyleLocations(location.Children)
+            }).ToArray());
 
         private bool TryResolveSavedLifestyleQualitySources(
             IReadOnlyList<XElement> improvements,

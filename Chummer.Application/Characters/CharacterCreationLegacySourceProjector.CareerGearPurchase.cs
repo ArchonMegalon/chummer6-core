@@ -14,19 +14,19 @@ public static partial class CharacterCreationLegacySourceProjector
     // source admission or mutation authority; every call still validates and projects its row.
     internal sealed class CareerGearPricePolicyEvaluation
     {
-        private readonly CharacterCareerGearPurchaseRules.PricePolicy policy;
+        internal CharacterCareerGearPurchaseRules.PricePolicy Policy { get; }
 
         internal CareerGearPricePolicyEvaluation(string settingsXml)
-            => policy = CharacterCareerGearPurchaseRules.PricePolicy.Parse(settingsXml);
+            => Policy = CharacterCareerGearPurchaseRules.PricePolicy.Parse(settingsXml);
 
         internal bool TryReadPrecision(string legality, out int? decimals)
-            => policy.TryRead(legality, out _, out decimals);
+            => Policy.TryRead(legality, out _, out decimals);
 
         internal bool TryBuildPurchasedGear(CharacterCareerGearPurchaseSource authority,
             CharacterCareerGearPurchaseRequest request, Guid gearId,
             out string payload, out decimal unitCost, out decimal total, out int availability,
             out string legality, out string error)
-            => TryBuildCareerPurchasedGearCore(authority, request, null, policy, gearId,
+            => TryBuildCareerPurchasedGearCore(authority, request, null, Policy, gearId,
                 out payload, out unitCost, out total, out availability, out legality, out error);
 
         // One exact settings string is parsed by this catalog-local value owner.
@@ -36,19 +36,19 @@ public static partial class CharacterCreationLegacySourceProjector
             CharacterCareerGearPurchaseRequest request, Guid gearId,
             out string payload, out decimal unitCost, out decimal total, out int availability,
             out string legality, out string error)
-            => TryBuildCareerGearFromSource(source, request, null, policy, gearId,
+            => TryBuildCareerGearFromSource(source, request, null, Policy, gearId,
                 out payload, out unitCost, out total, out availability, out legality, out error);
 
         internal bool TryBuildPurchasedGear(CareerGearRowEvaluation row,
             CharacterCareerGearPurchaseRequest request, Guid gearId,
             out string payload, out decimal unitCost, out decimal total, out int availability,
             out string legality, out string error)
-            => row.TryBuildPurchasedGear(request, null, policy, gearId,
+            => row.TryBuildPurchasedGear(request, null, Policy, gearId,
                 out payload, out unitCost, out total, out availability, out legality, out error);
 
         internal bool ValidateCatalogRating(CareerGearRowEvaluation row,
             CharacterCareerGearPurchaseRequest request)
-            => row.TryEvaluate(request, null, policy, request.SourceId, materialize: false,
+            => row.TryEvaluate(request, null, Policy, request.SourceId, materialize: false,
                 out _, out _, out _, out _, out _, out _);
     }
 
@@ -170,16 +170,20 @@ public static partial class CharacterCreationLegacySourceProjector
             if (!TryCareerAutosoftChoices(authority, out autosofts)) return Blocked("gear_autosoft_choices_unavailable");
             options = options with { ParentGear = new(true) };
         }
-        if (!TryReadCareerGearRatings(source!, out int minimum, out int maximum, out _, out _, out error)) return Blocked(error);
+        if (!TryReadCareerGearRatings(source!, out int minimum, out int maximum,
+            out string ratingExpression, out string minimumExpression, out error)) return Blocked(error);
         // A huge custom range is unknown to this bounded query, never silently truncated or declared eligible.
         if ((long)maximum - minimum + 1 > MaximumCareerGearCatalogRatingChoices)
             return Blocked("gear_catalog_rating_range_limit", new(minimum, maximum, []));
-        var values = new List<CharacterCareerGearPurchaseCatalogRating>();
+        // Only composite purchases need a serialized probe for their child or selection checks.
+        bool scalar = choices is null && authority.Autosoft is null && authority.Included is null;
+        var values = new List<CharacterCareerGearPurchaseCatalogRating>(maximum - minimum + 1);
         CharacterCareerGearPurchaseCatalogQuantity? quantity = null;
         for (long value = minimum; value <= maximum; value++)
         {
             int rating = (int)value;
-            if (!TryReadCareerGearDefinition(source!, rating, out var definition, out _, out _, out _, out string legality, out error))
+            if (!TryReadCareerGearDefinition(source!, rating, out var definition,
+                out string costExpression, out string availExpression, out _, out string legality, out error))
             { values.Add(new(rating, [error])); continue; }
             if (!pricing.TryReadPrecision(legality, out int? decimals))
             { values.Add(new(rating, ["gear_price_policy_unresolved"])); continue; }
@@ -191,12 +195,27 @@ public static partial class CharacterCreationLegacySourceProjector
                 : choices is not null ? CharacterCareerGearPurchaseQuantityUnit.Round : CharacterCareerGearPurchaseQuantityUnit.Item;
             var candidate = new CharacterCareerGearPurchaseCatalogQuantity(unit, places, increment,
                 autosofts is null ? CharacterGearQuantityRules.MaximumQuantity : 1m, increment, 1m, definition.PackageQuantity);
-            // Use the actual serializer/pricing/quantity authority at the minimum legal amount.
-            // These deterministic identifiers are used only to exercise serialization; nothing is dispatched or saved.
+            // Probe the minimum legal amount using the definition already verified for this rating.
             var request = new CharacterCareerGearPurchaseRequest(binding.WorkspaceId, authority.SourceId, authority.SourceId,
                 rating, increment, DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Unspecified))
                 { Ammunition = choices?.First(), Autosoft = autosofts?.First(), ParentGearId = authority.Autosoft?.Hosts.First().GearId };
-            if (!pricing.TryBuildPurchasedGear(authority, request, authority.SourceId,
+            if (scalar)
+            {
+                try
+                {
+                    if (!TryProjectCareerGearValue(definition, request, null, pricing.Policy, authority.SourceId,
+                        costExpression, availExpression, minimumExpression, ratingExpression, maximum, legality,
+                        out _, out _, out _, out error, materialize: false))
+                    { values.Add(new(rating, [error])); continue; }
+                }
+                catch (Exception ex) when (ex is XmlException or ArgumentException or InvalidOperationException or OverflowException)
+                {
+                    // Match TryBuildCareerGearFromSource: refuse only this rating.
+                    values.Add(new(rating, [error]));
+                    continue;
+                }
+            }
+            else if (!pricing.TryBuildPurchasedGear(authority, request, authority.SourceId,
                 out _, out _, out _, out _, out _, out error))
             { values.Add(new(rating, [error])); continue; }
             quantity = candidate;

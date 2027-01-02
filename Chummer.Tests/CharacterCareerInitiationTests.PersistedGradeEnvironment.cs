@@ -284,6 +284,53 @@ public sealed partial class CharacterCareerInitiationTests
     }
 
     [TestMethod]
+    public void Ordinary_cold_magic_read_authenticates_Quickening_after_a_second_grade_without_spending()
+    {
+        using var f = new Fixture();
+        var stamp = f.Owners.Capture();
+        var quote = f.Read(new(StockQuickening, AcceptObligations: true) { ArtSourceId = StockQuickeningArt });
+        Assert.IsTrue(quote.CanApply, string.Join(";", quote.Blockers));
+        var first = f.Service.Commit(stamp, new(Guid.NewGuid(), quote, Date));
+        Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, first.Outcome, first.Error);
+        var next = f.Service.Commit(stamp, f.Plan(Masking));
+        Assert.AreEqual(CharacterCareerInitiationOutcome.Applied, next.Outcome, next.Error);
+        var before = f.Saved();
+        var root = XElement.Parse(before.Document.Content);
+        Assert.AreEqual("71", root.Element("karma")!.Value);
+        Assert.AreEqual(2, root.Element("expenses")!.Elements().Count());
+        var flag = root.Element("improvements")!.Elements("improvement")
+            .Single(row => row.Element("improvementttype")?.Value == "QuickeningMetamagic");
+        var snapshot = SnapshotGradeFiles(f.StorePath);
+        var store = new FileWorkspaceStore(f.StorePath);
+        var sources = new FileSystemCharacterSourceDataResolver(new FileSystemContentOverlayCatalogService(f.Root, f.Root, null));
+        var reader = new OwnerBoundCharacterCareerMagicReader(store, f.Owners, sources,
+            new OwnerBoundCharacterCareerPowerService(store, f.Owners, new OwnerManagedCareerPowerAuthorityResolver(sources)));
+        var read = reader.Read(stamp, f.Id);
+        Assert.IsNotNull(read);
+        Assert.IsFalse(read.IsAdept);
+        Assert.AreEqual(0, read.Choices.Count);
+        Assert.IsNotNull(read.OwnedMetamagics);
+        Assert.AreEqual(2, read.OwnedMetamagics.Count);
+        var owned = read.OwnedMetamagics.Single(x => x.SourceId == StockQuickening);
+        Assert.AreEqual(flag.Element("sourcename")!.Value, owned.InstanceId.ToString("D"));
+        Assert.AreEqual("1", XElement.Parse(owned.InstanceXml).Element("grade")!.Value);
+        Assert.AreEqual(flag.ToString(SaveOptions.DisableFormatting), owned.EffectsAfter.Single());
+        CollectionAssert.AreEqual(owned.EffectsBefore.ToArray(), owned.EffectsAfter.ToArray());
+        AssertGradeFiles(snapshot, f.StorePath);
+
+        var catalog = XDocument.Load(f.MetamagicPath);
+        catalog.Descendants("metamagic").Single(x => x.Element("id")?.Value == StockQuickening.ToString("D"))
+            .Element("bonus")!.RemoveNodes();
+        catalog.Save(f.MetamagicPath);
+        var changed = reader.Read(stamp, f.Id);
+        Assert.IsNotNull(changed);
+        Assert.IsNull(changed.OwnedMetamagics);
+        f.Owners.Set(new OwnerScope("other-ordinary-magic-owner"));
+        Assert.IsNull(reader.Read(stamp, f.Id));
+        AssertGradeFiles(snapshot, f.StorePath);
+    }
+
+    [TestMethod]
     public void Magic_read_keeps_unavailable_owned_metamagics_distinct_from_an_empty_set()
     {
         using var f = new Fixture();

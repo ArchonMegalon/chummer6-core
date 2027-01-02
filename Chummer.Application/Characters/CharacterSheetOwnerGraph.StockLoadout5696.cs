@@ -113,10 +113,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         {
             if (stockGraphInvalid || !TryReadCurrentStockAuthority(out var observed, validate: false)
                 || !ReferenceEquals(observed, stockMatchedAuthority)) return false;
-            var expectedCurrent = new XElement(root);
-            expectedCurrent.Elements("improvements").Remove();
-            expectedCurrent.Add(new XElement("improvements", Effects.Select(row => new XElement(row))));
-            if (CharacterCreationOwnedGearGraph1233.GraphDigest(expectedCurrent) != matched)
+            if (CharacterCreationOwnedGearGraph1233.GraphDigestWithImprovements(root, Effects) != matched)
             {
                 stockGraphInvalid = true;
                 return false;
@@ -128,11 +125,8 @@ internal sealed partial class CharacterSheetOwnerGraph
         if (!CharacterCreationFinalizationDigest.IsCanonical(AuthorityDigest)
             || !Flag(root, "created")
             || !checks.All(check => check())) return false;
-        var expected = new XElement(root);
-        expected.Elements("improvements").Remove();
-        expected.Add(new XElement("improvements", Effects.Select(row => new XElement(row))));
-        if (CharacterCreationOwnedGearGraph1233.GraphDigest(expected)
-                != CharacterCreationOwnedGearGraph1233.GraphDigest(calculation)
+        string expectedDigest = CharacterCreationOwnedGearGraph1233.GraphDigestWithImprovements(root, Effects);
+        if (expectedDigest != CharacterCreationOwnedGearGraph1233.GraphDigest(calculation)
             || !TryReadCurrentStockAuthority(out var authority, validate: true)
             || authority.SettingsProfileId != Text(root, "settings")) return false;
         // Reference equality is only used after private issuance and validation.
@@ -170,7 +164,7 @@ internal sealed partial class CharacterSheetOwnerGraph
         {
             if (!TryReadCurrentStockAuthority(out var admitted, validate: false)
                 || !ReferenceEquals(admitted, authority)) return false;
-            stockMatchedGraphDigest = CharacterCreationOwnedGearGraph1233.GraphDigest(expected);
+            stockMatchedGraphDigest = expectedDigest;
             stockMatchedAuthority = admitted;
         }
         return matchedCurrent;

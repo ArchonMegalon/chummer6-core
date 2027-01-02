@@ -647,6 +647,205 @@ public sealed class FileSystemCharacterSourceDataResolverTests
     }
 
     [TestMethod]
+    public void Effective_policy_legacy_identity_reuse_preserves_canonical_output_and_context_isolation()
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLegacyPolicyIdentityFixture(root, "<private-parent><private-leaf>private-value</private-leaf>"
+                + "<private-leaf xmlns=\"urn:private-namespace\">private-path</private-leaf></private-parent>");
+            var context = CreateContext(root, CharacterXml())!;
+            var cache = LegacySettingIdentityCache(context);
+            Assert.HasCount(0, cache);
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var first));
+            AssertLegacySettingIdentities(context, first!);
+            var entries = cache.ToArray();
+            Assert.IsTrue(entries.Length > 0);
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var repeated));
+            foreach (var entry in entries)
+                Assert.AreSame(entry.Value.Digest, cache[entry.Key].Digest,
+                    "Unchanged identity must reuse its digest without a timing threshold.");
+            string json = System.Text.Json.JsonSerializer.Serialize(first);
+            Assert.AreEqual(json, System.Text.Json.JsonSerializer.Serialize(repeated));
+            Assert.IsFalse(json.Contains("private-", StringComparison.Ordinal));
+
+            var cold = CreateContext(root, CharacterXml())!;
+            Assert.AreNotSame(cache, LegacySettingIdentityCache(cold));
+            Assert.HasCount(0, LegacySettingIdentityCache(cold));
+            Assert.IsTrue(cold.TryResolveCreationEffectivePolicy(out var current));
+            Assert.AreEqual(json, System.Text.Json.JsonSerializer.Serialize(current));
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
+    [DataRow("name")]
+    [DataRow("parent")]
+    [DataRow("order")]
+    public void Effective_policy_legacy_identity_reuse_rechecks_each_preimage_before_a_hit(string change)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            WriteLegacyPolicyIdentityFixture(root, "<private-parent><private-leaf>private-value</private-leaf></private-parent>");
+            var context = CreateContext(root, CharacterXml())!;
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var before));
+            var cache = LegacySettingIdentityCache(context);
+            var slot = cache.Single(entry => entry.Value.Name == "private-leaf");
+            var compute = context.GetType().GetMethod("LegacySettingIdentity",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            string name = new string(slot.Value.Name.ToCharArray());
+            string? parent = new string(slot.Value.Parent!.ToCharArray());
+            Assert.AreSame(slot.Value.Digest, compute.Invoke(context, [slot.Key, name, parent]));
+            int order = change == "order" ? slot.Key + 1 : slot.Key;
+            if (change == "name") name = "private-other-leaf";
+            if (change == "parent") parent = "private-other-parent";
+            // Real source drift is rejected before reuse. Seed a different previous
+            // preimage here to exercise the comparison inside the real resolver too.
+            string changed = (string)compute.Invoke(context, [order, name, parent])!;
+            Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(new
+                { Order = order, Name = name, Parent = parent }), changed);
+            Assert.AreNotEqual(slot.Value.Digest, changed);
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var repeated));
+            Assert.AreEqual(before!.PolicyDigest, repeated!.PolicyDigest);
+            Assert.AreEqual(slot.Value.Digest, cache[slot.Key].Digest);
+            AssertLegacySettingIdentities(context, repeated);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
+    [DataRow("name")]
+    [DataRow("parent")]
+    [DataRow("order")]
+    [DataRow("namespace")]
+    [DataRow("value")]
+    [DataRow("authority")]
+    public void Effective_policy_legacy_identity_changes_require_cold_current_authority(string change)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            string path = WriteLegacyPolicyIdentityFixture(root, "<maxskillratingcreate>4</maxskillratingcreate>"
+                + "<private-parent><private-first>one</private-first><private-second>two</private-second></private-parent>");
+            // Policy sources include the exact XML bytes, including any encoding preamble.
+            byte[] original = File.ReadAllBytes(path);
+            var context = CreateContext(root, CharacterXml())!;
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var before));
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var warm));
+            Assert.AreEqual(before!.PolicyDigest, warm!.PolicyDigest);
+            var document = XDocument.Load(path);
+            var parent = document.Descendants("private-parent").Single();
+            var first = parent.Element("private-first")!;
+            switch (change)
+            {
+                case "name": first.Name = "private-renamed"; break;
+                case "parent": parent.Name = "private-renamed-parent"; break;
+                case "order": first.Remove(); parent.Add(first); break;
+                case "namespace": first.Name = XName.Get("private-first", "urn:private-changed"); break;
+                case "value": first.Value = "private-new-value"; break;
+                case "authority": document.Descendants("maxskillratingcreate").Single().Value = "5"; break;
+            }
+            document.Save(path);
+            Assert.IsFalse(context.TryResolveCreationEffectivePolicy(out _));
+            var cold = CreateContext(root, CharacterXml())!;
+            Assert.HasCount(0, LegacySettingIdentityCache(cold));
+            Assert.IsTrue(cold.TryResolveCreationEffectivePolicy(out var current));
+            AssertLegacySettingIdentities(cold, current!);
+            Assert.AreNotEqual(before.PolicyDigest, current!.PolicyDigest);
+            string[] oldIds = before.Settings.Skip(3).Select(row => row.SettingId).ToArray();
+            string[] newIds = current.Settings.Skip(3).Select(row => row.SettingId).ToArray();
+            if (change is "value" or "authority") CollectionAssert.AreEqual(oldIds, newIds);
+            else Assert.IsFalse(oldIds.SequenceEqual(newIds));
+            Assert.IsTrue(cold.TryResolveCreationSkillsAuthority(out var skills));
+            Assert.IsTrue(skills.IsAuthoritative, string.Join(",", skills.Blockers));
+            Assert.AreEqual(change == "authority" ? 5 : 4, skills.MaxActiveSkillRatingCreate);
+            Assert.AreEqual((int?)skills.MaxActiveSkillRatingCreate,
+                current.Settings.Single(row => row.SettingId == CharacterCreationEffectivePolicyContext.ActiveLimit).IntegerValue);
+            File.WriteAllBytes(path, original);
+            Assert.IsFalse(context.TryResolveCreationEffectivePolicy(out _));
+            Assert.IsFalse(cold.TryResolveCreationEffectivePolicy(out _));
+            Assert.IsTrue(CreateContext(root, CharacterXml())!.TryResolveCreationEffectivePolicy(out var restored));
+            Assert.AreEqual(before.PolicyDigest, restored!.PolicyDigest);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    [TestMethod]
+    [DataRow(256)]
+    [DataRow(257)]
+    public void Effective_policy_legacy_identity_reuse_bounds_names_and_orders_without_changing_digest(int length)
+    {
+        string root = CreateTempDirectory();
+        try
+        {
+            string name = "n" + new string('x', length - 1);
+            string parent = "p" + new string('x', length - 1);
+            WriteLegacyPolicyIdentityFixture(root, $"<{name}>private-value</{name}><{parent}><leaf>private-value</leaf></{parent}>");
+            var context = CreateContext(root, CharacterXml())!;
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var first));
+            AssertLegacySettingIdentities(context, first!);
+            var cache = LegacySettingIdentityCache(context);
+            Assert.AreEqual(length == 256, cache.Values.Any(entry => entry.Name == name));
+            Assert.AreEqual(length == 256, cache.Values.Any(entry => entry.Parent == parent));
+            Assert.IsTrue(cache.Keys.All(order => order >= 0 && order < CharacterCreationEffectivePolicyContext.MaximumSettings));
+            Assert.IsTrue(cache.Values.All(entry => entry.Name.Length <= 256 && (entry.Parent?.Length ?? 0) <= 256));
+            int retained = cache.Count;
+            var compute = context.GetType().GetMethod("LegacySettingIdentity",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            foreach (int order in new[] { -1, CharacterCreationEffectivePolicyContext.MaximumSettings })
+            {
+                Assert.AreEqual(CharacterCreationFinalizationDigest.Compute(new
+                    { Order = order, Name = "leaf", Parent = "setting" }),
+                    compute.Invoke(context, [order, "leaf", "setting"]));
+                Assert.IsFalse(cache.ContainsKey(order));
+                Assert.HasCount(retained, cache);
+            }
+            Assert.IsTrue(context.TryResolveCreationEffectivePolicy(out var repeated));
+            Assert.AreEqual(first!.PolicyDigest, repeated!.PolicyDigest);
+        }
+        finally { DeleteTempDirectory(root); }
+    }
+
+    private static string WriteLegacyPolicyIdentityFixture(string root, string fields)
+    {
+        WriteBaseContent(root, string.Empty, "<buildmethod>Priority</buildmethod><buildpoints>25</buildpoints>"
+            + "<priorityarray>ABCDE</priorityarray><prioritytable>Standard</prioritytable><sumtoten>10</sumtoten>");
+        WritePriorityFixture(root);
+        WriteSkillsAuthorityFixture(root);
+        string path = Path.Combine(root, "data", "settings.xml");
+        var document = XDocument.Load(path);
+        document.Descendants("setting").Single().Add(XElement.Parse("<fields>" + fields + "</fields>").Elements());
+        document.Save(path);
+        return path;
+    }
+
+    private static Dictionary<int, (string Name, string? Parent, string Digest)> LegacySettingIdentityCache(
+        ICharacterSourceDataContext context)
+        => (Dictionary<int, (string Name, string? Parent, string Digest)>)context.GetType()
+            .GetField("_legacySettingIdentities", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(context)!;
+
+    private static void AssertLegacySettingIdentities(ICharacterSourceDataContext context, CharacterCreationEffectivePolicyContext policy)
+    {
+        Assert.IsTrue(context.TryResolveCareerSettingsProfile(out string xml, out _));
+        string[] represented = ["id", "name", "buildmethod", "books", "customdatadirectorynames",
+            "maxskillratingcreate", "maxskillrating", "maxknowledgeskillratingcreate", "maxknowledgeskillrating"];
+        // Career export renames the selected <setting> row to <settings>.
+        // Restore only the wrapper so top-level leaves have their catalog parent.
+        var catalogRow = XElement.Parse(xml);
+        Assert.AreEqual(XName.Get("settings"), catalogRow.Name);
+        catalogRow.Name = "setting";
+        string[] expected = catalogRow.Elements()
+            .Where(node => node.Name.NamespaceName.Length != 0 || !represented.Contains(node.Name.LocalName, StringComparer.Ordinal))
+            .SelectMany(node => node.DescendantsAndSelf().Where(child => !child.HasElements))
+            .Select((node, order) => "legacy:" + CharacterCreationFinalizationDigest.Compute(new
+                { Order = order, Name = node.Name.ToString(), Parent = node.Parent?.Name.ToString() })).ToArray();
+        CollectionAssert.AreEqual(expected, policy.Settings.Skip(3).Select(row => row.SettingId).ToArray());
+        Assert.AreEqual(CharacterCreationEffectivePolicyContext.ComputeDigest(policy), policy.PolicyDigest);
+    }
+
+    [TestMethod]
     public void Selected_settings_reject_the_two_row_repeated_identifier_A_B_A_repro()
     {
         string root = CreateTempDirectory();

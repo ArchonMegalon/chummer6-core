@@ -42,6 +42,14 @@ internal sealed class CharacterCreationOwnedGearGraph1233
     internal static string GraphDigest(XElement root)
         => CharacterCreationFinalizationDigest.Compute(StructuralXml1277(root)!);
 
+    internal static string GraphDigestWithImprovements(XElement root, IEnumerable<XElement> effects)
+    {
+        var copy = new XElement(root);
+        copy.Elements("improvements").Remove();
+        copy.Add(new XElement("improvements", effects.Select(row => new XElement(row))));
+        return CharacterCreationFinalizationDigest.Compute(NormalizeDetachedXml1277(copy));
+    }
+
     // One structural representation for inventory capture, compiler verification
     // and retained-shape comparison. Only element-only indentation is ignored.
     // Leaf/player text, mixed content, CDATA, attributes and xml:space survive.
@@ -49,23 +57,36 @@ internal sealed class CharacterCreationOwnedGearGraph1233
     private static string? StructuralXml1277(XElement? root)
     {
         if (root is null) return null; // absence is not a fabricated empty node
-        var copy = new XElement(root);
+        return NormalizeDetachedXml1277(new XElement(root));
+    }
+
+    // Both entry points create their own detached tree before normalization.
+    private static string NormalizeDetachedXml1277(XElement copy)
+    {
         Normalize(copy, false);
         return copy.ToString(SaveOptions.DisableFormatting);
 
         static void Normalize(XElement element, bool preserve)
         {
+            if (!element.HasElements)
+            {
+                // Keep ordinary leaf text in XElement's compact string storage.
+                // Only a node-free, explicit empty tag needs its spelling normalized.
+                if (!element.IsEmpty && element.Value.Length == 0 && element.FirstNode is null)
+                    element.RemoveNodes();
+                return;
+            }
+
             preserve = (string?)element.Attribute(XNamespace.Xml + "space") switch
             {
                 "preserve" => true,
                 "default" => false,
                 _ => preserve
             };
-            if (!preserve && element.HasElements
+            if (!preserve
                 && !element.Nodes().OfType<XText>().Any(t => t is XCData || !string.IsNullOrWhiteSpace(t.Value)))
                 foreach (var text in element.Nodes().OfType<XText>().ToArray()) text.Remove();
             foreach (var child in element.Elements()) Normalize(child, preserve);
-            if (!element.Nodes().Any()) element.RemoveNodes(); // normalize empty tag spelling
         }
     }
 

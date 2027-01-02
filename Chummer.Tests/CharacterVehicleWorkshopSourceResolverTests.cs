@@ -11,6 +11,235 @@ public sealed class CharacterVehicleWorkshopSourceResolverTests
 {
     private const string StandardProfileId = "223a11ff-80e0-428b-89a9-6ef1c243b8b6";
     private const string FullHouseProfileId = "67e25032-2a4e-42ca-97fa-69f7f608236c";
+    private const string LegacyFactorySlotsWarning = "A nested factory add-slots instruction is not projected by this increment.";
+
+    [TestMethod]
+    public void Repeated_factory_rows_preserve_each_instruction_and_historical_variant()
+    {
+        var (vehicles, gear, modification) = RepeatedFactorySources();
+        CharacterVehicleWorkshopCatalog catalog = ProjectFactorySources(vehicles.Reverse().ToArray(), gear, modification);
+        Assert.HasCount(2, catalog.Chassis);
+        for (int vehicleIndex = 0; vehicleIndex < vehicles.Length; vehicleIndex++)
+        {
+            var chassis = catalog.Chassis[vehicleIndex];
+            Assert.AreEqual(Guid.Parse(vehicles[vehicleIndex].Element("id")!.Value), chassis.SourceId.Value);
+            Assert.AreEqual(chassis with
+            {
+                ModificationSlots = 6,
+                ProjectionStatus = CharacterVehicleWorkshopProjectionStatus.Exact,
+                UnsupportedReason = string.Empty,
+                LegacyVariantProjection = new(4, CharacterVehicleWorkshopProjectionStatus.Unsupported, LegacyFactorySlotsWarning),
+                LegacyCategoryProjection = new(6, CharacterVehicleWorkshopProjectionStatus.Exact, string.Empty)
+            }, chassis);
+            Assert.HasCount(3, chassis.FactoryGears);
+            Assert.HasCount(3, chassis.FactoryModifications);
+            XElement[] gearInstructions = vehicles[vehicleIndex].Element("gears")!.Elements().ToArray();
+            XElement[] modInstructions = vehicles[vehicleIndex].Element("mods")!.Elements()
+                .Where(element => element.Name != "addslots").ToArray();
+            for (int ordinal = 0; ordinal < 3; ordinal++)
+            {
+                bool alternate = ordinal == 2;
+                string gearInstructionDigest = XmlDigest(gearInstructions[ordinal]);
+                var gearId = new CharacterVehicleFactoryGearSourceId(Guid.Parse(gear.Element("id")!.Value));
+                var expectedGear = new CharacterVehicleWorkshopFactoryGearEntry(
+                    CharacterVehicleWorkshopRules.DeriveFactoryGearProjectionId(
+                        chassis.SourceId, gearId, ordinal, gearInstructionDigest),
+                    chassis.SourceId, ordinal, gearId, "Factory Gear", "General",
+                    alternate ? "5/[0]" : "8/[2]", alternate ? "[0]" : "[1]", "2", "6",
+                    alternate ? 6 : 2, alternate ? 1m : 2m,
+                    new(3, CharacterVehicleWorkshopLegality.Restricted, false), "0.25", "SR5", "42",
+                    !alternate, XmlDigest(gear), gearInstructionDigest,
+                    CharacterVehicleWorkshopProjectionStatus.Exact, string.Empty);
+                Assert.AreEqual(expectedGear, chassis.FactoryGears[ordinal]);
+
+                string modInstructionDigest = XmlDigest(modInstructions[ordinal]);
+                var modId = new CharacterVehicleFactoryModificationSourceId(Guid.Parse(modification.Element("id")!.Value));
+                var expectedMod = new CharacterVehicleWorkshopFactoryModificationEntry(
+                    CharacterVehicleWorkshopRules.DeriveFactoryModificationInstructionId(
+                        chassis.SourceId, modId, ordinal, modInstructionDigest),
+                    chassis.SourceId, ordinal, modId, "Factory Mod", "Body", "", "1", "[1]",
+                    alternate ? 4 : 2, "4", "String_Rating", 0,
+                    new(2, CharacterVehicleWorkshopLegality.Legal, false), "25", "", "SR5", "43", "", "",
+                    0m, 0m, "", false, XmlDigest(modification), modInstructionDigest,
+                    CharacterVehicleWorkshopProjectionStatus.Exact, string.Empty);
+                Assert.AreEqual(expectedMod, chassis.FactoryModifications[ordinal]);
+            }
+        }
+        Assert.AreEqual(6, catalog.Chassis.SelectMany(row => row.FactoryGears).Select(row => row.ProjectionId).Distinct().Count());
+        Assert.AreEqual(6, catalog.Chassis.SelectMany(row => row.FactoryModifications).Select(row => row.InstructionId).Distinct().Count());
+        Assert.AreEqual(catalog.DeclaredCatalogDigest, ProjectFactorySources(vehicles, gear, modification).DeclaredCatalogDigest);
+    }
+
+    [TestMethod]
+    public void Factory_reuse_observes_mutations_between_chassis_callbacks_and_projection_calls()
+    {
+        var (vehicles, gear, modification) = RepeatedFactorySources();
+        var before = ProjectFactorySources(vehicles, gear, modification);
+        string originalGearDigest = XmlDigest(gear);
+        string originalModDigest = XmlDigest(modification);
+        int observations = 0;
+        var changed = ProjectFactorySources(vehicles, gear, modification, _ =>
+        {
+            if (++observations == 4) // Gear, modification, first chassis, second chassis.
+            {
+                gear.Element("rating")!.Value = "3";
+                gear.Element("capacity")!.Value = "9/[3]";
+                modification.Element("slots")!.Value = "2";
+                modification.Element("rating")!.Value = "1";
+                modification.Element("cost")!.Value = "80";
+                vehicles[1].Element("gears")!.Elements().First().SetAttributeValue("qty", "4");
+            }
+            return true;
+        });
+        Assert.AreEqual(4, observations);
+        CollectionAssert.AreEqual(before.Chassis[0].FactoryGears.ToArray(), changed.Chassis[0].FactoryGears.ToArray());
+        CollectionAssert.AreEqual(before.Chassis[0].FactoryModifications.ToArray(), changed.Chassis[0].FactoryModifications.ToArray());
+        var second = changed.Chassis[1];
+        Assert.AreEqual("9/[3]", second.FactoryGears[0].Capacity);
+        Assert.AreEqual(4m, second.FactoryGears[0].Quantity);
+        Assert.AreEqual(2m, second.FactoryGears[1].Quantity);
+        Assert.AreEqual(3, second.FactoryGears[2].Rating);
+        Assert.AreNotEqual(before.Chassis[1].FactoryGears[0].InstructionNodeDigest, second.FactoryGears[0].InstructionNodeDigest);
+        Assert.AreNotEqual(before.Chassis[1].FactoryGears[0].ProjectionId, second.FactoryGears[0].ProjectionId);
+        foreach (var row in second.FactoryModifications)
+        {
+            Assert.AreEqual("2", row.Slots);
+            Assert.AreEqual("80", row.Cost);
+            Assert.AreEqual(1, row.Rating);
+            Assert.AreEqual(originalModDigest, row.SourceNodeDigest);
+        }
+        // Source digests are captured at source enumeration, while fields are
+        // read after each chassis callback. Preserve that existing distinction.
+        foreach (var row in second.FactoryGears) Assert.AreEqual(originalGearDigest, row.SourceNodeDigest);
+        var fresh = ProjectFactorySources(vehicles, gear, modification);
+        foreach (var chassis in fresh.Chassis)
+        {
+            Assert.AreEqual("9/[3]", chassis.FactoryGears[0].Capacity);
+            foreach (var row in chassis.FactoryGears) Assert.AreEqual(XmlDigest(gear), row.SourceNodeDigest);
+            foreach (var row in chassis.FactoryModifications) Assert.AreEqual(XmlDigest(modification), row.SourceNodeDigest);
+        }
+        Assert.AreNotEqual(originalGearDigest, XmlDigest(gear));
+        Assert.AreNotEqual(originalModDigest, XmlDigest(modification));
+        foreach (var compute in new Func<CharacterVehicleWorkshopCatalog, string>[]
+        {
+            CharacterVehicleWorkshopRules.ComputeCatalogDigest,
+            CharacterVehicleWorkshopRules.ComputeLegacySlotCatalogDigest,
+            CharacterVehicleWorkshopRules.ComputeLegacyVariantCatalogDigest,
+            CharacterVehicleWorkshopRules.ComputeLegacyCategoryCatalogDigest
+        })
+        {
+            Assert.AreNotEqual(compute(before), compute(changed));
+            Assert.AreNotEqual(compute(changed), compute(fresh));
+        }
+    }
+
+    [TestMethod]
+    public void Repeated_negative_factory_rows_keep_exact_warnings_in_every_variant()
+    {
+        var (vehicles, gear, modification) = RepeatedFactorySources();
+        gear.Element("rating")!.Value = "-1";
+        modification.Element("slots")!.Value = "-1";
+        foreach (var vehicle in vehicles)
+        {
+            foreach (var instruction in vehicle.Element("gears")!.Elements().Take(2)) instruction.SetAttributeValue("qty", "-1");
+            foreach (var instruction in vehicle.Element("mods")!.Elements("name")) instruction.SetAttributeValue("rating", "-1");
+        }
+        const string gearReason = "The factory gear maximum rating is not one fixed non-negative integer.";
+        const string quantityReason = "The factory gear quantity is not one fixed positive number.";
+        const string modReason = "The factory modification slots is not one fixed non-negative integer.";
+        const string ratingReason = "The factory modification rating is not one fixed non-negative integer.";
+        string[] gearReasons = [gearReason + " " + quantityReason, gearReason + " " + quantityReason, gearReason];
+        string[] modReasons = [ratingReason + " " + modReason, ratingReason + " " + modReason, modReason];
+        string common = string.Join(" ", gearReasons.Select((reason, index) => $"Factory gear #{index + 1} (Factory Gear) is unsupported: {reason}")
+            .Concat(modReasons.Select((reason, index) => $"Factory modification #{index + 1} (Factory Mod) is unsupported: {reason}")));
+        foreach (var chassis in ProjectFactorySources(vehicles, gear, modification).Chassis)
+        {
+            CollectionAssert.AreEqual(gearReasons, chassis.FactoryGears.Select(row => row.UnsupportedReason).ToArray());
+            CollectionAssert.AreEqual(modReasons, chassis.FactoryModifications.Select(row => row.UnsupportedReason).ToArray());
+            Assert.IsTrue(chassis.FactoryGears.All(row => row.ProjectionStatus == CharacterVehicleWorkshopProjectionStatus.Unsupported));
+            Assert.IsTrue(chassis.FactoryModifications.All(row => row.ProjectionStatus == CharacterVehicleWorkshopProjectionStatus.Unsupported));
+            Assert.AreEqual(chassis with
+            {
+                ProjectionStatus = CharacterVehicleWorkshopProjectionStatus.Unsupported,
+                UnsupportedReason = common,
+                LegacyVariantProjection = new(4, CharacterVehicleWorkshopProjectionStatus.Unsupported, LegacyFactorySlotsWarning + " " + common),
+                LegacyCategoryProjection = new(6, CharacterVehicleWorkshopProjectionStatus.Unsupported, common)
+            }, chassis);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Invalid_factory_containers_do_not_gain_the_legacy_nested_slots_warning(bool duplicate)
+    {
+        var (vehicles, gear, modification) = RepeatedFactorySources();
+        foreach (var vehicle in vehicles)
+        {
+            vehicle.Element("gears")!.SetAttributeValue("unexpected", "true");
+            if (duplicate) vehicle.Add(new XElement(vehicle.Element("mods")!));
+            else vehicle.Element("mods")!.SetAttributeValue("unexpected", "true");
+        }
+        const string containerWarnings = "The factory gear container is ambiguous or contains unsupported content. "
+            + "The factory modification container is ambiguous or contains unsupported content.";
+        string legacyReason = (duplicate ? "Source fields are ambiguous because they occur more than once: mods. " : "")
+            + containerWarnings;
+        foreach (var chassis in ProjectFactorySources(vehicles, gear, modification).Chassis)
+        {
+            Assert.HasCount(0, chassis.FactoryGears);
+            Assert.HasCount(0, chassis.FactoryModifications);
+            Assert.AreEqual(chassis with
+            {
+                ModificationSlots = 4,
+                ProjectionStatus = CharacterVehicleWorkshopProjectionStatus.Unsupported,
+                UnsupportedReason = legacyReason + " The source mods/addslots container is ambiguous or unsupported.",
+                LegacyVariantProjection = new(4, CharacterVehicleWorkshopProjectionStatus.Unsupported, legacyReason),
+                LegacyCategoryProjection = new(4, CharacterVehicleWorkshopProjectionStatus.Unsupported,
+                    legacyReason + " The source mods/addslots container is ambiguous or unsupported.")
+            }, chassis);
+        }
+    }
+
+    private static (XElement[] Vehicles, XElement Gear, XElement Modification) RepeatedFactorySources()
+    {
+        XElement first = XElement.Parse("""
+            <vehicle><id>11111111-1111-4111-8111-111111111111</id><name>Factory Vehicle</name>
+            <page>1</page><source>SR5</source><accel>1</accel><armor>1</armor><avail>0</avail><body>4</body>
+            <category>Cars</category><cost>1000</cost><handling>1</handling><pilot>1</pilot><sensor>1</sensor>
+            <speed>1</speed><seats>1</seats><gears>
+            <gear rating="1" qty="2" consumecapacity="true"><name>Factory Gear</name></gear>
+            <gear rating="1" qty="2" consumecapacity="true"><name>Factory Gear</name></gear>
+            <gear rating="9"><id>22222222-2222-4222-8222-222222222221</id><capacity>5/[3]</capacity></gear></gears>
+            <mods><name rating="2">Factory Mod</name><name rating="2">Factory Mod</name>
+            <mod><name>Factory Mod</name><rating>9</rating></mod><addslots>2</addslots></mods></vehicle>
+            """);
+        XElement second = new(first);
+        second.Element("id")!.Value = "11111111-1111-4111-8111-111111111112";
+        XElement gear = XElement.Parse("""
+            <gear><id>22222222-2222-4222-8222-222222222221</id><name>Factory Gear</name><category>General</category>
+            <rating>6</rating><minrating>2</minrating><source>SR5</source><page>42</page><avail>3R</avail>
+            <capacity>8/[2]</capacity><armorcapacity>[1]</armorcapacity><cost>10</cost><weight>0.25</weight></gear>
+            """);
+        XElement modification = XElement.Parse("""
+            <mod><id>33333333-3333-4333-8333-333333333331</id><name>Factory Mod</name><page>43</page>
+            <source>SR5</source><avail>2</avail><category>Body</category><cost>25</cost><rating>4</rating>
+            <slots>1</slots><capacity>[1]</capacity></mod>
+            """);
+        return ([first, second], gear, modification);
+    }
+
+    private static string XmlDigest(XElement element)
+        => CharacterVehicleWorkshopRules.ComputeCharacterDigest(element.ToString(SaveOptions.DisableFormatting));
+
+    private static CharacterVehicleWorkshopCatalog ProjectFactorySources(
+        XElement[] vehicles, XElement gear, XElement modification, Func<string, bool>? enabled = null)
+    {
+        string digest = new('a', 64);
+        Assert.IsTrue(CharacterVehicleWorkshopCatalogProjector.TryProject(
+            "profile", digest, digest, digest, digest, digest, false, false, 1m, false, 1m,
+            vehicles, [gear], [modification], [], enabled ?? (_ => true), out var catalog));
+        return catalog;
+    }
 
     [TestMethod]
     [DataRow("source")]
